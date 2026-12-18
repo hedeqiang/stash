@@ -99,7 +99,17 @@ struct Library: View {
     }
     func row(_ entry: Entry) -> some View {
         HStack {
-            EntryPreview(item: entry, store: model.store).frame(width: 60, height: 44)
+            Group {
+                if entry.kind.isPicture || entry.kind == .recording {
+                    EntryPreview(item: entry, store: model.store)
+                } else if entry.kind == .color {
+                    EntryPreview(item: entry, store: model.store).color
+                } else {
+                    let icon = [Kind.code: "chevron.left.forwardslash.chevron.right", .link: "link", .translation: "character.bubble", .file: "doc.fill"]
+                    Image(systemName: icon[entry.kind] ?? "text.alignleft").font(.title3)
+                        .foregroundStyle(entry.kind.tint).frame(maxWidth: .infinity, maxHeight: .infinity).background(Ink.fill)
+                }
+            }.frame(width: 60, height: 44).clipShape(RoundedRectangle(cornerRadius: 7))
             VStack(alignment: .leading, spacing: 4) {
                 Text(entry.title).lineLimit(1)
                 Text(entry.kind.title + " · " + entry.source).foregroundStyle(entry.kind.tint)

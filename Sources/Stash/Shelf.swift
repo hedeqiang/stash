@@ -126,6 +126,13 @@ struct Card: View {
     @ObservedObject var model: Browser
     let item: Entry
     var index: Int? = nil
+    private var age: String {
+        let seconds = max(0, Int(-item.date.timeIntervalSinceNow))
+        if seconds < 60 { return L("Just now", "刚刚") }
+        if seconds < 3600 { return "\(seconds / 60)" + L(" min", " 分钟") }
+        if seconds < 86400 { return "\(seconds / 3600)" + L(" h", " 小时") }
+        return item.date.formatted(.dateTime.month().day())
+    }
     var selected: Bool { item.id == model.selection || (model.library && model.multi.contains(item.id)) }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -136,7 +143,7 @@ struct Card: View {
                     if item.favorite { Image(systemName: "star.fill").foregroundStyle(.yellow) }
                     if let number = model.queue.firstIndex(of: item.id) {
                         Text("\(number+1)").bold().padding(.horizontal, 6).background(Ink.action, in: Capsule())
-                    } else { Text(item.date, style: .relative).foregroundStyle(.secondary) }
+                    } else { Text(age).foregroundStyle(.secondary) }
                 }.font(.system(size: 10)).lineLimit(1)
             }
             EntryPreview(item: item, store: model.store)
@@ -270,6 +277,13 @@ struct Shelf: View {
                         }
                     }.padding(3).background(Ink.fill, in: RoundedRectangle(cornerRadius: 8))
                 }.scrollIndicators(.hidden)
+                Menu {
+                    ForEach(filters, id: \.self) { filter in
+                        Button((model.filter == filter ? "✓ " : "") + filter.label) { model.filter = filter }
+                    }
+                } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 21)
+                    .accessibilityLabel(L("Filter by type", "按类型筛选"))
                 Symbol("list.number", L("Paste queue", "粘贴队列"), active: model.queuing) { model.queuing.toggle() }
                 Symbol(Action.library.icon, Action.library.label) { model.launch(.library) }
                 Symbol(Action.settings.icon, Action.settings.label) { model.launch(.settings) }
@@ -289,8 +303,9 @@ struct Shelf: View {
                 }
             }.frame(height: 28)
             if model.items.isEmpty {
-                ContentUnavailableView(model.query.isEmpty ? L("Your Shelf is empty", "Shelf 还是空的") : L("No matches", "未找到结果"),
-                                       systemImage: "square.stack", description: Text(L("Copy something or take a screenshot.", "复制内容或截取屏幕后会显示在这里。")))
+                let empty = model.query.isEmpty && model.filter == .all
+                ContentUnavailableView(empty ? L("Your Shelf is empty", "Shelf 还是空的") : L("No matches", "未找到结果"),
+                                       systemImage: "square.stack", description: Text(empty ? L("Copy something or take a screenshot.", "复制内容或截取屏幕后会显示在这里。") : L("Try a different search or select All.", "试试其他关键词，或选择全部类型。")))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
@@ -314,7 +329,7 @@ struct Shelf: View {
                 Spacer()
                 Text(model.message).lineLimit(1)
                 if model.selection != nil || !model.queue.isEmpty {
-                    Button(L("Paste  ↩", "粘贴  ↩")) { if let item = model.next { model.act(.paste, item) } }.buttonStyle(Primary())
+                    Button(model.queue.isEmpty ? L("Paste  ↩", "粘贴  ↩") : L("Paste next  ↩", "粘贴队首  ↩")) { if let item = model.next { model.act(.paste, item) } }.buttonStyle(Primary())
                 }
             }.font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
         }
