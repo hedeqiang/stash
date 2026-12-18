@@ -331,6 +331,32 @@ struct InterfaceTests {
         #expect(window.contentView == nil)
     }
 
+    @Test func quitAndUpdateWaitForImageWritesAndRespectUnsavedSettings() {
+        _ = NSApplication.shared
+        let app = App(isolated: true)
+        var messages = [String]()
+        app.panels.notificationHandler = { messages.append($0) }
+        let window = NSWindow(contentRect: .zero, styleMask: .closable, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var prompts = 0
+        let session = SettingsSession(page: .translate) { prompts += 1; return false }
+        window.delegate = session
+        app.settingsWindow = window
+        app.pendingImages = 1
+        #expect(app.applicationShouldTerminate(NSApp) == .terminateCancel)
+        #expect(!app.canEndSession(forUpdate: true))
+        app.pendingImages = 0
+        session.hasServiceEdits = true
+        #expect(!app.canEndSession(forUpdate: true))
+        #expect(prompts == 0 && messages.count == 3)
+        #expect(app.applicationShouldTerminate(NSApp) == .terminateCancel)
+        #expect(prompts == 1 && session.hasServiceEdits)
+        session.hasServiceEdits = false
+        #expect(app.canEndSession(forUpdate: true))
+        #expect(app.applicationShouldTerminate(NSApp) == .terminateNow)
+    }
+
     @Test func openingAccessibilitySettingsRequestsAccessBeforeOpeningThePane() {
         for permission in AppPermission.allCases {
             for granted in [false, true] {

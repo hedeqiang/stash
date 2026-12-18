@@ -350,6 +350,12 @@ enum Updater {
     }
 
     private static func install(_ candidate: URL) async {
+        // Recheck after the download. A cancelled quit after swapping would
+        // leave two copies running, each monitoring the same pasteboard.
+        guard let app = NSApp.delegate as? App, app.canEndSession(forUpdate: true) else {
+            try? FileManager.default.removeItem(at: candidate.deletingLastPathComponent())
+            return
+        }
         let current = Bundle.main.bundleURL
         guard current.lastPathComponent == "Stash.app",
               (try? current.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,

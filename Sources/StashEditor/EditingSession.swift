@@ -48,6 +48,7 @@ final class EditingSession: ObservableObject {
     }
 
     var dirty: Bool { markup != saved }
+    var hasPendingOperation: Bool { editingText || hasMaskDraft || exporting || window?.attachedSheet != nil }
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     var selected: Layer? { markup.layers.first { $0.id == selection } }

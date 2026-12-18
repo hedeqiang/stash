@@ -133,6 +133,19 @@ public final class CaptureController {
     public init() { authorization = .system }
     init(authorization: CaptureAuthorization) { self.authorization = authorization }
 
+    /// Setup and countdown can be cancelled safely. Captured frames need a decision.
+    public func revealUnsavedCapture() -> Bool {
+        if let recording, recording.hasUnsavedMovie {
+            recording.bringForward()
+            return true
+        }
+        if let scrolling, scrolling.height > 0 {
+            scrolling.bringForward()
+            return true
+        }
+        return false
+    }
+
     public func cancel() {
         job?.cancel()
         job = nil

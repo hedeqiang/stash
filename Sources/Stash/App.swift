@@ -45,6 +45,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let isolated: Bool
     lazy var clipboard = Clipboard(board: isolated ? .withUniqueName() : .general)
     var pendingPaste: Task<Void, Never>?
+    var pendingImages = 0
     var store: History!
     var model: Browser!
     var previous: NSRunningApplication?
@@ -497,7 +498,27 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        (settingsWindow?.delegate as? SettingsSession)?.canLeave() == false ? .terminateCancel : .terminateNow
+        canEndSession(forUpdate: false) ? .terminateNow : .terminateCancel
+    }
+
+    func canEndSession(forUpdate: Bool) -> Bool {
+        if capture.revealUnsavedCapture() {
+            panels.notify(L("Finish the recording or scrolling capture before quitting.",
+                            "请先处理录屏或滚动截图，再退出。"))
+            return false
+        }
+        if pendingImages > 0 {
+            panels.notify(L("Wait for the screenshot to finish saving.", "请等待截图保存完成。"))
+            return false
+        }
+        guard editor.canEndEditing(forUpdate: forUpdate) else { return false }
+        guard let window = settingsWindow, let settings = window.delegate as? SettingsSession else { return true }
+        if forUpdate && settings.hasServiceEdits {
+            if !isolated { window.makeKeyAndOrderFront(nil) }
+            panels.notify(L("Save or discard translation changes before updating.", "请先保存或放弃翻译服务的修改，再更新。"))
+            return false
+        }
+        return settings.canLeave()
     }
 
     func showSettings(_ page: Page? = nil) {

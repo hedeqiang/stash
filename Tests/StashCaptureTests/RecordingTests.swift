@@ -379,7 +379,9 @@ struct RecordingTests {
         await #expect(throws: CaptureFailure.self) { try await encoder.finish(at: time(9)) }
         let session = RecordingSession()
         defer { session.close() }
+        #expect(!session.hasUnsavedMovie)
         let movie = try await session.preparePreview(recording)
+        #expect(session.hasUnsavedMovie)
         #expect(abs(movie.duration - 1) < 0.05)
         #expect(session.warning != nil)
         let original = try Data(contentsOf: movie.file)
@@ -410,6 +412,7 @@ struct RecordingTests {
         try await save().value
         #expect(imports.count == 1)
         #expect(completions == 0)
+        #expect(session.hasUnsavedMovie)
         #expect(session.warning != nil)
         #expect(!session.busy)
         #expect(try Data(contentsOf: movie.file) == original)
@@ -417,6 +420,7 @@ struct RecordingTests {
         try await save().value
         #expect(imports.count == 2)
         #expect(completions == 1)
+        #expect(!session.hasUnsavedMovie)
         #expect(!fm.fileExists(atPath: movie.file.path))
         #expect(imports.allSatisfy { !fm.fileExists(atPath: $0.path) })
     }

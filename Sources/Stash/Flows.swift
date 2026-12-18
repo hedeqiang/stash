@@ -85,7 +85,9 @@ extension App {
         let stamp = captureStamp ?? clipboard.board.changeCount
         let entry = Entry(kind: .screenshot, text: title, source: captureTarget?.localizedName ?? "Stash",
                           detail: "\(image.width) × \(image.height) · PNG")
+        pendingImages += 1
         Task {
+            defer { pendingImages -= 1 }
             do {
                 let (png, thumb) = try await Task.detached(priority: .userInitiated) {
                     let data = try ImageFormat.png.encode(image)

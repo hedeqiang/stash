@@ -8,6 +8,21 @@ private func mark(_ tool: Tool = .rectangle) -> Layer {
     Layer(tool: tool, points: [CGPoint(x: 16, y: 12), CGPoint(x: 92, y: 40)])
 }
 
+@MainActor @Test func inProgressEditorOperationsPreventClosingEvenBeforeMarkupIsDirty() throws {
+    let session = EditingSession(image: try fixture()) { _, _ in Issue.record("Unexpected save") }
+    #expect(!session.dirty && !session.hasPendingOperation)
+    session.editingText = true
+    #expect(session.hasPendingOperation)
+    session.editingText = false
+    session.hasMaskDraft = true
+    #expect(session.hasPendingOperation)
+    session.hasMaskDraft = false
+    session.exporting = true
+    #expect(session.hasPendingOperation)
+    session.exporting = false
+    #expect(!session.hasPendingOperation)
+}
+
 @Test func layerRoundTrip() throws {
     var state = Markup(backdrop: Backdrop(paper: Ink(0x305080), padding: 14, radius: 5, shadow: .soft, aspect: .wide))
     for tool in Tool.allCases where tool != .select {

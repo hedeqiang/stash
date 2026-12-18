@@ -54,6 +54,7 @@ final class RecordingSession: ObservableObject {
     private var accrued = 0.0
     private var original: URL?
     private(set) var player: AVPlayer?
+    var hasUnsavedMovie: Bool { session != nil || original != nil }
 
     var elapsed: String {
         let seconds = Int(accrued + (paused || began == 0 ? 0 : ProcessInfo.processInfo.systemUptime - began))

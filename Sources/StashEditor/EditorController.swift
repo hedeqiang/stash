@@ -52,8 +52,26 @@ public final class EditorController: NSObject, NSWindowDelegate {
         return window
     }
 
+    public func canEndEditing(forUpdate: Bool) -> Bool {
+        for (window, session) in sessions where session.dirty || session.hasPendingOperation {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            if forUpdate {
+                session.notify(L("Save or close the editor before updating.", "请先保存标注或关闭编辑器，再更新。"))
+                return false
+            }
+            guard windowShouldClose(window) else { return false }
+        }
+        return true
+    }
+
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard let session = sessions[sender], session.dirty else { return true }
+        guard let session = sessions[sender] else { return true }
+        if session.hasPendingOperation {
+            session.notify(L("Finish editing or exporting before closing.", "请先完成当前编辑或导出。"))
+            return false
+        }
+        guard session.dirty else { return true }
         let alert = NSAlert()
         alert.messageText = L("Save changes to Shelf?", "将更改保存到 Shelf？")
         alert.addButton(withTitle: L("Save", "保存"))
