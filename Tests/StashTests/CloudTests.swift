@@ -113,3 +113,59 @@ func interruptedReplacementKeepsMatchingMetadataAndPixels(committed: Bool) throw
         #expect(try files.contentsOfDirectory(atPath: pending.path).isEmpty)
     }
 }
+
+@Test(arguments: [Kind.screenshot, .image, .rich, .recording])
+func incompleteLocalAssetsCannotBecomeCloudUpdates(kind: Kind) throws {
+    try temporaryHistory { store in
+        let files = FileManager.default
+        let entry = try store.insert(Entry(kind: kind, text: "Local", source: "Demo"), payload: Data([7]))
+        let asset = store.url(entry)
+        // Thumbnails are regenerable and must never be required.
+        #expect(try store.snapshot().first?.files == [entry.filename: asset])
+        try files.removeItem(at: asset)
+        #expect(throws: StorageError.self) { try store.snapshot() }
+        try Data().write(to: asset)
+        #expect(throws: StorageError.self) { try store.snapshot() }
+        try files.removeItem(at: asset)
+        let other = store.root.appendingPathComponent("other")
+        try Data([8]).write(to: other)
+        try files.createSymbolicLink(at: asset, withDestinationURL: other)
+        #expect(throws: StorageError.self) { try store.snapshot() }
+        try files.removeItem(at: asset)
+        try Data([9]).write(to: asset)
+        let directory = store.directory(entry.id)
+        let moved = store.root.appendingPathComponent("moved")
+        try files.moveItem(at: directory, to: moved)
+        try files.createSymbolicLink(at: directory, withDestinationURL: moved)
+        #expect(throws: StorageError.self) { try store.snapshot() }
+        try files.removeItem(at: directory)
+        try files.moveItem(at: moved, to: directory)
+        #expect(try store.snapshot().first?.files == [entry.filename: asset])
+        #expect(try store.item(entry.id) == entry)
+        #expect(try Data(contentsOf: other) == Data([8]))
+    }
+}
+
+@Test func editedCloudAssetsMustBeCompleteOnBothSides() throws {
+    try temporaryHistory { store in
+        var photo = Entry(kind: .screenshot, text: "Photo", source: "Demo")
+        try store.insert(photo, payload: Data([1]))
+        photo.edited = true
+        try store.update(photo)
+        for name in ["rendered.png", "layers.json"] {
+            #expect(throws: StorageError.self) { try store.snapshot() }
+            try Data([2]).write(to: store.url(photo, name))
+        }
+        let complete = try #require(store.snapshot().first)
+        #expect(complete.files.count == 3)
+        try temporaryHistory { destination in
+            var prior = photo
+            prior.edited = false
+            try destination.insert(prior, payload: Data([3]))
+            try Data().write(to: store.url(photo, "layers.json"))
+            #expect(throws: StorageError.self) { try destination.accept(.put(complete)) }
+            #expect(try destination.item(prior.id) == prior)
+            #expect(try Data(contentsOf: destination.url(prior)) == Data([3]))
+        }
+    }
+}

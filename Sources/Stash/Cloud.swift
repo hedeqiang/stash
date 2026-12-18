@@ -11,15 +11,37 @@ extension History {
         return item.kind == .rich ? ["content.rtf"] : []
     }
 
+    private func validAsset(_ file: URL) -> Bool {
+        guard file.isFileURL,
+              let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let bytes = attributes[.size] as? NSNumber else { return false }
+        return bytes.int64Value > 0
+    }
+
     func snapshot() throws -> [SyncItem] {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         var result = try boards().map { SyncItem(id: $0.id, kind: .board, data: try encoder.encode($0)) }
         for item in try list(limit: -1) where item.kind != .file {
+            try Task.checkCancellation()
+            // Skipping an entire entry would propagate a deletion. Sending it
+            // without its original would make the receiving Mac reject the page.
+            let names = media(item)
+            var incomplete: StorageError {
+                StorageError(L("Sync paused. Restore the missing or damaged attachment and retry.",
+                               "同步已暂停。请恢复缺失或损坏的附件后重试。") + " " + item.id.uuidString)
+            }
+            guard !item.edited || item.kind.isPicture else { throw incomplete }
+            if !names.isEmpty {
+                let attrs = try? FileManager.default.attributesOfItem(atPath: directory(item.id).path)
+                guard attrs?[.type] as? FileAttributeType == .typeDirectory else { throw incomplete }
+            }
             var assets = [String: URL]()
-            for name in media(item) {
+            for name in names {
                 let file = url(item, name)
-                if FileManager.default.fileExists(atPath: file.path) { assets[name] = file }
+                if validAsset(file) { assets[name] = file }
+                else if name != "thumb.png" { throw incomplete }
             }
             // Encode membership in a stable order across launches and machines.
             var data = try encoder.encode(item)
@@ -60,8 +82,7 @@ extension History {
                 let downloads = root.appendingPathComponent("Sync/downloads", isDirectory: true).standardizedFileURL
                 for (name, url) in remote.files {
                     try Task.checkCancellation()
-                    let meta = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                    guard url.isFileURL, meta.isRegularFile == true, meta.isSymbolicLink != true else { throw invalid }
+                    guard validAsset(url) else { throw invalid }
                     let target = destination.appendingPathComponent(name)
                     // Official downloads are immutable, verified temporary files on our own
                     // volume. Link them in constant time even for multi-gigabyte recordings.
