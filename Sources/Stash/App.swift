@@ -68,7 +68,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !demo {
             let previews = store.linkPreviews
             previews.connect(defaults)
-            store.didDelete = { [weak previews] ids in previews?.discard(ids) }
+            store.didDelete = { [weak previews, weak panels] ids in
+                previews?.discard(ids)
+                if let id = panels?.review?.item.id, ids.contains(id) { panels?.closePreview() }
+            }
         }
         model = Browser(store)
         model.enablePaste = { [weak self] in
@@ -353,6 +356,22 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard (panels.key || library), model.editingBoard == nil, NSApp.modalWindow == nil else { return false }
         let code = event.keyCode
         let flags = event.modifierFlags
+        // A context menu can preview a different item from the one selected
+        // behind it. Keep text selection, scrolling and other keys in the panel.
+        if let review = panels.review, review.window.isKeyWindow {
+            let modifiers = flags.intersection([.command, .option, .control, .shift])
+            if code == 53 || (code == 49 && modifiers.isEmpty) || (code == 13 && modifiers == .command) {
+                panels.closePreview()
+            } else if code == 8 && modifiers == .command {
+                guard !panels.previewHasSelection else { return false }
+                handle(.copy, item: review.item)
+            } else if (code == 36 || code == 76) && (modifiers.isEmpty || modifiers == .option) {
+                handle(modifiers == .option ? .plain : .paste, item: review.item, consumeQueue: false)
+            } else if code == 12 && modifiers == .command {
+                quit()
+            } else { return false }
+            return true
+        }
         let editing = panels.searching && !library || (library && libraryWindow?.firstResponder is NSTextView)
         if library && !model.library { model.library = true }
         if editing && (event.window?.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }

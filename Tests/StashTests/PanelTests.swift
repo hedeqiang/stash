@@ -3,9 +3,90 @@ import SwiftUI
 import Testing
 @testable import Stash
 
+/// Supply preview focus without bringing a real panel to the front.
+private final class PreviewKeyPanel: FloatingPanel {
+    var routed = false
+    var textResponder: NSTextView?
+    override var isKeyWindow: Bool { routed }
+    override var firstResponder: NSResponder? { textResponder ?? super.firstResponder }
+}
+
 @MainActor
 @Suite(.serialized)
 struct PanelTests {
+    @Test func previewKeysUseTheDisplayedItemAndPreserveTextSelectionAndQueue() throws {
+        _ = NSApplication.shared
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = App()
+        app.demo = true
+        app.store = try History(root: root)
+        let selected = try app.store.insert(Entry(kind: .text, text: "Selected", source: "Notes"))
+        let shown = try app.store.insert(Entry(kind: .link, text: "https://example.org/page?q=1", source: "Browser"))
+        let queued = try app.store.insert(Entry(kind: .text, text: "Queued", source: "Notes"))
+        let model = Browser(app.store)
+        app.model = model
+        model.selection = selected.id
+        model.multi = [selected.id, queued.id]
+        model.queue = [queued.id, shown.id]
+        model.transfer = .copy
+        app.panels.notificationHandler = { _ in }
+        let board = app.clipboard.board
+        #expect(board.name != .general)
+        let panel = PreviewKeyPanel(EmptyView(), size: CGSize(width: 360, height: 240))
+        defer {
+            panel.routed = false
+            app.panels.closePreview()
+            panel.close()
+            board.releaseGlobally()
+        }
+        panel.routed = true
+        app.panels.review = (panel, shown)
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], text: String = "") throws -> Bool {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: panel.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: code))
+            return app.key(event)
+        }
+        let text = NSTextView(frame: .zero)
+        text.string = shown.previewAddress
+        text.setSelectedRange(NSRange(location: 0, length: 5))
+        panel.textResponder = text
+        let stamp = board.changeCount
+        // Pass through to the native text responder without actually invoking system Copy.
+        #expect(try !key(8, .command, text: "c"))
+        #expect(try !key(124))
+        #expect(try !key(0, .command, text: "a"))
+        #expect(try !key(18, .command, text: "1"))
+        #expect(try !key(0, text: "a"))
+        #expect(board.changeCount == stamp)
+        #expect(app.panels.review?.item.id == shown.id)
+        text.setSelectedRange(NSRange(location: 0, length: 0))
+        #expect(try key(8, .command, text: "c"))
+        #expect(board.string(forType: .string) == shown.text)
+        #expect(board.string(forType: .URL) == shown.text)
+        #expect(app.panels.review == nil)
+        panel.textResponder = nil
+        for (code, flags) in [(UInt16(36), NSEvent.ModifierFlags()), (76, .option)] {
+            board.clearContents()
+            app.panels.review = (panel, shown)
+            #expect(try key(code, flags))
+            #expect(board.string(forType: .string) == shown.text)
+            #expect(board.string(forType: .URL) == (flags.isEmpty ? shown.text : nil))
+            #expect(app.panels.review == nil)
+        }
+        for code: UInt16 in [49, 53, 13] {
+            app.panels.review = (panel, shown)
+            #expect(try key(code, code == 13 ? .command : []))
+            #expect(app.panels.review == nil)
+        }
+        #expect(!panel.isVisible)
+        #expect(model.query.isEmpty)
+        #expect(model.selection == selected.id)
+        #expect(model.multi == [selected.id, queued.id])
+        #expect(model.queue == [queued.id, shown.id])
+    }
+
     @Test func keyboardAndRecentCommands() throws {
         _ = NSApplication.shared
         let rows = (0..<7).map { Entry(kind: .text, text: "Entry \($0)", source: "Example") }

@@ -32,7 +32,7 @@ final class Panels {
     let statusMenu = StatusPopup()
     var shortcutLabel: (Action) -> String? = { _ in nil }
     private var shelf: FloatingPanel?
-    private var review: FloatingPanel?
+    var review: (window: FloatingPanel, item: Entry)?
     private var toast: FloatingPanel?
     private var quick: FloatingPanel?
     private var previewPlayer: AVPlayer?
@@ -40,8 +40,8 @@ final class Panels {
     private var pins = [UUID: FloatingPanel]()
     var hasPins: Bool { !pins.isEmpty }
     var showing: Bool { shelf?.isVisible == true }
-    var showingPreview: Bool { review?.isVisible == true }
-    var key: Bool { shelf?.isKeyWindow == true || review?.isKeyWindow == true }
+    var showingPreview: Bool { review?.window.isVisible == true }
+    var key: Bool { shelf?.isKeyWindow == true || review?.window.isKeyWindow == true }
     var searching: Bool { shelf?.firstResponder is NSTextView }
     var quickChanged: ((Bool) -> Void)?
     var quickItem: Entry? { didSet { quickChanged?(quickItem != nil) } }
@@ -84,9 +84,23 @@ final class Panels {
     func closePreview() {
         previewPlayer?.pause()
         previewPlayer = nil
-        review?.orderOut(nil)
+        review?.window.orderOut(nil)
         review = nil
         if showing { shelf?.makeKey() }
+    }
+
+    var previewHasSelection: Bool {
+        guard let window = review?.window else { return false }
+        if let text = window.firstResponder as? NSTextInputClient {
+            return text.selectedRange().length > 0
+        }
+        // SwiftUI can host selectable Text without an NSTextView. Respect its
+        // Copy command, but never a responder in the Library or Shelf behind it.
+        let action = #selector(NSText.copy(_:))
+        guard let target = NSApp.target(forAction: action) as? NSView, target.window === window else { return false }
+        let copy = NSMenuItem(title: L("Copy", "复制"), action: action, keyEquivalent: "c")
+        if let validator = target as? NSMenuItemValidation { return validator.validateMenuItem(copy) }
+        return (target as? NSUserInterfaceValidations)?.validateUserInterfaceItem(copy) == true
     }
 
     func preview(_ item: Entry, store: History) {
@@ -121,8 +135,8 @@ final class Panels {
         let panel = FloatingPanel(view, size: size)
         panel.setFrameOrigin(CGPoint(x: frame.midX - size.width/2, y: frame.midY - size.height/2))
         panel.isMovableByWindowBackground = true
+        review = (panel, item)
         panel.makeKeyAndOrderFront(nil)
-        review = panel
     }
 
     var notificationHandler: ((String) -> Void)?

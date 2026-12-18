@@ -136,7 +136,7 @@ extension App {
         return formatter.string(from: Date())
     }
 
-    func indexImage(_ item: Entry, then action: ItemAction? = nil) {
+    func indexImage(_ item: Entry, then action: ItemAction? = nil, consumeQueue: Bool = true) {
         let target = previous
         let change = action == nil ? nil : clipboard.board.changeCount
         let file = store.url(item)
@@ -157,22 +157,25 @@ extension App {
                         return
                     }
                     if text.isEmpty { panels.notify(L("No text detected", "没有识别到文字")) }
-                    else { handle(action, item: current) }
+                    else { handle(action, item: current, consumeQueue: consumeQueue) }
                 }
             } catch { if action != nil { panels.notify(error.localizedDescription) } }
         }
     }
 
-    func handle(_ action: ItemAction, item: Entry) {
+    func handle(_ action: ItemAction, item: Entry, consumeQueue: Bool = true) {
         if action != .preview { panels.dismiss() }
         switch action {
         case .paste, .plain, .copy:
-            if action == .plain && item.kind.isPicture && item.ocr.isEmpty { indexImage(item, then: .plain); return }
+            if action == .plain && item.kind.isPicture && item.ocr.isEmpty {
+                indexImage(item, then: .plain, consumeQueue: consumeQueue)
+                return
+            }
             guard clipboard.write(item, url: store.url(item), plain: action == .plain) else {
                 panels.notify(L("Unable to copy this item", "无法复制此条目")); return
             }
             if action == .copy { panels.notify(L("Copied", "已复制")); return }
-            model.queue.removeAll { $0 == item.id }
+            if consumeQueue { model.queue.removeAll { $0 == item.id } }
             if model.transfer == .copy {
                 panels.notify(L("Copied · press ⌘V to paste", "已复制，按 ⌘V 粘贴"))
             } else {
