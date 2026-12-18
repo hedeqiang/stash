@@ -1,5 +1,9 @@
 # 更新日志
 
+## 0.1.0-beta.11
+
+- 清理已删除历史的索引和日志残留，修复忽略复制失效和搜索误贴，保护未保存的标注和录屏。[发布说明](https://github.com/hedeqiang/stash/releases/tag/v0.1.0-beta.11)
+
 ## 0.1.0-beta.10
 
 - 修复辅助功能授权入口、模型选择与密钥保存，优化搜索时的卡片刷新。[发布说明](https://github.com/hedeqiang/stash/releases/tag/v0.1.0-beta.10)
