@@ -3,7 +3,7 @@ import CoreImage
 import QuartzCore
 import ScreenCaptureKit
 
-struct RecordingOptions {
+struct RecordingOptions: Equatable {
     var mode: CaptureMode = .region
     var fps = 30
     var cursor = true
@@ -12,6 +12,32 @@ struct RecordingOptions {
     var microphone = false
     var systemAudio = false
     var camera = false
+}
+
+extension RecordingOptions {
+    static let defaultsKey = "recordingOptions"
+    private static let switches: [(String, WritableKeyPath<RecordingOptions, Bool>)] = [
+        ("cursor", \.cursor), ("clicks", \.clicks), ("shortcuts", \.shortcuts),
+        ("microphone", \.microphone), ("systemAudio", \.systemAudio), ("camera", \.camera)
+    ]
+
+    /// Restores the last choices. Unknown or missing values keep their defaults.
+    init(defaults: UserDefaults) {
+        self.init()
+        guard let stored = defaults.dictionary(forKey: Self.defaultsKey) else { return }
+        if let raw = stored["mode"] as? String, let mode = CaptureMode(rawValue: raw),
+           [.region, .window, .display].contains(mode) { self.mode = mode }
+        if let fps = stored["fps"] as? Int, [30, 60].contains(fps) { self.fps = fps }
+        for (key, path) in Self.switches {
+            if let value = stored[key] as? Bool { self[keyPath: path] = value }
+        }
+    }
+
+    func save(to defaults: UserDefaults) {
+        var stored: [String: Any] = ["mode": mode.rawValue, "fps": fps]
+        for (key, path) in Self.switches { stored[key] = self[keyPath: path] }
+        defaults.set(stored, forKey: Self.defaultsKey)
+    }
 }
 
 /// Only aggregate counts and relative times leave the encoder. An unchanged screen may

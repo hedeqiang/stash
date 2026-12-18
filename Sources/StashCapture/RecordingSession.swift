@@ -18,13 +18,28 @@ enum RecordingControl: CaseIterable {
 
 @MainActor
 final class RecordingSession: ObservableObject {
+    /// A source chosen in the capture overlay, recorded without selecting it again.
+    struct Preselection {
+        let source: CaptureSource
+        let content: SCShareableContent
+        var delay = 0
+    }
+
     var completion: (URL?) -> Void = { _ in }
     var saveVideo: (@MainActor (URL) async throws -> Void)?
     var error: (String) -> Void = { _ in }
     var permissionDenied: (CapturePermission) -> Void = { _ in }
     var onPrivacySettings: ((Bool) -> Void)?
+    /// The global Record shortcut, which also stops a live take.
+    var stopShortcut: String?
+    private let defaults: UserDefaults?
+    @Published private(set) var preselected: Preselection?
+    private var lastSource: Preselection?
+    /// A file export succeeded, so closing the preview loses nothing.
+    @Published private(set) var exported = false
     @Published var options = RecordingOptions() {
         didSet {
+            if let defaults { options.save(to: defaults) }
             guard let permission else { return }
             switch permission {
             case .microphone where !options.microphone, .camera where !options.camera,
@@ -54,17 +69,46 @@ final class RecordingSession: ObservableObject {
     private var accrued = 0.0
     private var original: URL?
     private(set) var player: AVPlayer?
-    var hasUnsavedMovie: Bool { session != nil || original != nil }
+    var hasUnsavedMovie: Bool { session != nil || (original != nil && !exported) }
+    /// Capturing right now, or paused mid-take, rather than in setup, countdown or preview.
+    var isLive: Bool { session != nil && !busy && initialOptions != nil }
+
+    /// Pass `defaults` to remember the recording options between sessions.
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        if let defaults { options = RecordingOptions(defaults: defaults) }
+    }
 
     var elapsed: String {
         let seconds = Int(accrued + (paused || began == 0 ? 0 : ProcessInfo.processInfo.systemUptime - began))
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
     }
 
-    func configure() {
+    func configure(preselected: Preselection? = nil) {
+        if let preselected { self.preselected = preselected }
         panel.level = .screenSaver
+        panel.isMovableByWindowBackground = true
         panel.escape = { [weak self] in self?.completion(nil) }
-        panel.show(at: center, screen: NSScreen.atMouse, key: true) { RecordingSetup(session: self) }
+        panel.show(at: center, screen: self.preselected?.source.screen ?? NSScreen.atMouse, key: true) {
+            RecordingSetup(session: self)
+        }
+    }
+
+    /// Return to choosing a source in the picker.
+    func clearPreselection() {
+        guard !busy, preselected != nil else { return }
+        preselected = nil
+        configure()
+    }
+
+    var preselectionLabel: String? {
+        guard let source = preselected?.source else { return nil }
+        if let window = source.window {
+            let name = CaptureOverlay.name(title: window.title, app: window.owningApplication?.applicationName)
+            return local("Window", "窗口") + (name.isEmpty ? "" : " · " + name)
+        }
+        guard let area = source.selection else { return local("Screen", "全屏") }
+        return local("Area", "区域") + " · \(Int(area.width.rounded())) × \(Int(area.height.rounded())) pt"
     }
 
     private var center: NSPoint {
@@ -121,7 +165,9 @@ final class RecordingSession: ObservableObject {
                 try await CaptureAuthorization.system.authorize(options, allowRequests: true)
                 try Task.checkCancellation()
                 panel.contentView = nil
-                if options.mode == .display {
+                if let preselected {
+                    begin(preselected.source, content: preselected.content, delay: preselected.delay)
+                } else if options.mode == .display {
                     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
                     try Task.checkCancellation()
                     guard let display = content.displays.first(where: { $0.displayID == NSScreen.atMouse?.displayID }) else {
@@ -129,9 +175,10 @@ final class RecordingSession: ObservableObject {
                     }
                     begin(CaptureSource(display: display), content: content)
                 } else {
-                    let picker = CapturePicker(mode: options.mode, cursor: options.cursor, shadow: false)
+                    let picker = CapturePicker(mode: options.mode, cursor: options.cursor, shadow: false,
+                                               freezeCursor: false)
                     picker.modes = [.region, .window, .display]
-                    picker.actionTitle = local("Record", "录制")
+                    picker.forRecording = true
                     picker.cancel = { [weak self] in self?.completion(nil) }
                     self.picker = picker
                     try await picker.present { [weak self, weak picker] choice, content in
@@ -159,6 +206,7 @@ final class RecordingSession: ObservableObject {
     }
 
     private func begin(_ source: CaptureSource, content: SCShareableContent, delay: Int = 0) {
+        lastSource = Preselection(source: source, content: content)
         job = Task { [self] in
             do {
                 if delay > 0 {
@@ -182,7 +230,8 @@ final class RecordingSession: ObservableObject {
                 if interrupted { stop(); return }
                 indicator = RecordingIndicator(source: source, pixels: live.dimensions, fps: options.fps)
                 let anchor = source.controlPosition
-                panel.show(at: .init(x: anchor.x, y: anchor.y - 30), screen: source.screen, bar: true) {
+                panel.show(at: .init(x: anchor.x, y: anchor.y - 30), screen: source.screen, bar: true,
+                           around: source.screenArea) {
                     RecordingControls(session: self)
                 }
             } catch {
@@ -249,8 +298,16 @@ final class RecordingSession: ObservableObject {
                 try Task.checkCancellation()
                 busy = false
                 player = AVPlayer(url: recording.file)
-                panel.show(at: center, screen: NSScreen.atMouse, key: true) {
-                    RecordingPreview(session: self, movie: movie, quality: recording.quality)
+                // Trim handles are dragged, so only the header moves the window.
+                panel.isMovableByWindowBackground = false
+                panel.escape = nil
+                let screen = NSScreen.atMouse
+                let visible = screen?.visibleFrame ?? .zero
+                let size = RecordingPreview.size(in: visible)
+                // The anchor is the top center of the panel.
+                panel.show(at: .init(x: visible.midX, y: visible.midY + size.height / 2 + 10), screen: screen,
+                           key: true, bar: true) {
+                    RecordingPreview(session: self, movie: movie, quality: recording.quality, size: size)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -301,11 +358,13 @@ final class RecordingSession: ObservableObject {
         }
     }
 
+    /// The Shelf only stores MP4 movies, so `format` applies to file exports.
     @discardableResult
     func export(movie: MovieExporter, range: ClosedRange<Double>, format: MovieExporter.Format,
-                toShelf: Bool) -> Task<Void, Never>? {
+                options: ExportOptions = .init(), toShelf: Bool) -> Task<Void, Never>? {
         guard !busy else { return nil }
         player?.pause()
+        let format = toShelf ? .mp4 : format
         let destination = toShelf ? nil : chooseDestination(format)
         guard toShelf || destination != nil else { return nil }
         busy = true
@@ -313,11 +372,12 @@ final class RecordingSession: ObservableObject {
         job = Task { [self] in
             do {
                 let url = try await movie.export(format, start: range.lowerBound, end: range.upperBound,
-                                                 directory: destination?.deletingLastPathComponent())
+                                                 options: options, directory: destination?.deletingLastPathComponent())
                 if let destination {
                     defer { try? FileManager.default.removeItem(at: url) }
                     try await MovieExporter.install(url, at: destination, keepSource: false)
                     busy = false
+                    exported = true
                     NSWorkspace.shared.activateFileViewerSelecting([destination])
                 } else if let saveVideo {
                     defer { try? FileManager.default.removeItem(at: url) }
@@ -339,6 +399,34 @@ final class RecordingSession: ObservableObject {
     }
 
     func cancelExport() { job?.cancel() }
+
+    /// Close the preview. Without a saved copy this discards the movie, so the view confirms first.
+    func finishPreview() {
+        guard !busy else { return }
+        completion(nil)
+    }
+
+    /// Discard this take and return to setup with the same source selected.
+    func recordAgain() {
+        guard !busy, session == nil else { return }
+        job?.cancel()
+        job = nil
+        player?.pause()
+        player = nil
+        if let original { try? FileManager.default.removeItem(at: original) }
+        original = nil
+        exported = false
+        paused = false
+        accrued = 0
+        began = 0
+        interrupted = false
+        initialOptions = nil
+        warning = nil
+        permission = nil
+        panel.orderOut(nil)
+        panel.contentView = nil
+        configure(preselected: lastSource)
+    }
 
     private func failed(_ issue: Error) {
         completion(nil)

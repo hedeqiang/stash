@@ -31,6 +31,14 @@ struct CaptureSource {
         return NSPoint(x: screen.frame.minX + rect.midX, y: screen.frame.maxY - rect.maxY)
     }
 
+    /// The captured region in AppKit screen coordinates, for placing controls beside it.
+    @MainActor var screenArea: CGRect? {
+        guard let screen else { return nil }
+        let rect = window?.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY) ?? area
+        return CGRect(x: screen.frame.minX + rect.minX, y: screen.frame.maxY - rect.maxY,
+                      width: rect.width, height: rect.height)
+    }
+
     func filter(excluding apps: [SCRunningApplication] = []) -> SCContentFilter {
         if let window { return SCContentFilter(desktopIndependentWindow: window) }
         return SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: [])

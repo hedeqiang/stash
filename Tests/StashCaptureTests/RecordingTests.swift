@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import ScreenCaptureKit
+import SwiftUI
 import Testing
 @testable import StashCapture
 
@@ -350,7 +351,23 @@ struct RecordingTests {
         defer { try? FileManager.default.removeItem(at: mp4) }
         let trimmed = try await MovieExporter(file: mp4)
         #expect(abs(trimmed.duration - 0.6) < 0.05)
-        let gif = try await movie.export(.gif, start: 0.1, end: 0.9)
+        #expect(abs(movie.frameRate - 30) < 1 && movie.recordedRate == 30)
+        var options = ExportOptions(fps: 15, fullSize: false)
+        #expect(!movie.isOriginal(start: 0, end: movie.duration, options: options))
+        #expect(movie.isOriginal(start: 0, end: movie.duration, options: .init()))
+        #expect(movie.estimatedBytes(.mp4, seconds: 1, options: options) < movie.estimatedBytes(.mp4, seconds: 1))
+        let small = try await movie.export(.mp4, start: 0, end: movie.duration, options: options)
+        defer { try? FileManager.default.removeItem(at: small) }
+        let half = try await MovieExporter(file: small)
+        #expect(half.size == .init(width: 160, height: 90))
+        #expect(abs(half.duration - 1) < 0.08)
+        let track = try #require(try await AVURLAsset(url: small).loadTracks(withMediaType: .video).first)
+        #expect(try await track.load(.nominalFrameRate) <= 15.5)
+        // A GIF never claims more frames than were recorded.
+        options.fps = 60
+        #expect(movie.outputRate(.gif, options: options) == 30)
+        #expect(movie.outputSize(.gif, options: options) == .init(width: 160, height: 90))
+        let gif = try await movie.export(.gif, start: 0.1, end: 0.9, options: .init(fps: 10))
         defer { try? FileManager.default.removeItem(at: gif) }
         let images = try #require(CGImageSourceCreateWithURL(gif as CFURL, nil))
         #expect(CGImageSourceGetCount(images) == 8)
@@ -358,6 +375,44 @@ struct RecordingTests {
         let last = try #require(CGImageSourceCreateImageAtIndex(images, 7, nil))
         #expect(try isRed(first))
         #expect(try !isRed(last))
+    }
+
+    @MainActor @Test func previewFillsItsPanelWithTrimAndExportControls() async throws {
+        _ = NSApplication.shared
+        let encoder = try await MovieEncoder.prepare(size: .init(width: 320, height: 180), options: .init()) { _ in }
+        let red = try pixelBuffer(red: true)
+        let blue = try pixelBuffer(red: false)
+        for index in 0..<30 {
+            encoder.queue.sync {
+                encoder.acceptScreen(index < 15 ? red : blue, at: CMTime(value: 900 + Int64(index), timescale: 30))
+            }
+            try await Task.sleep(for: .milliseconds(33))
+        }
+        let recording = try await encoder.finish(at: .init(value: 31, timescale: 1))
+        let session = RecordingSession()
+        defer { session.close() }
+        let movie = try await session.preparePreview(recording)
+        #expect(!session.exported && session.hasUnsavedMovie)
+        #expect(RecordingPreview.size(in: CGRect(x: 0, y: 0, width: 1440, height: 875)) == CGSize(width: 1240, height: 780))
+        let size = RecordingPreview.size(in: CGRect(x: 0, y: 0, width: 1280, height: 775))
+        let host = NSHostingView(rootView: RecordingPreview(session: session, movie: movie,
+                                                            quality: recording.quality, size: size))
+        #expect(host.fittingSize == size)
+        guard let folder = ProcessInfo.processInfo.environment["STASH_CAPTURE_STATES"], !folder.isEmpty else { return }
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        try await Task.sleep(for: .milliseconds(800))
+        host.layoutSubtreeIfNeeded()
+        let root = URL(fileURLWithPath: folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let output = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: output)
+        try #require(output.representation(using: .png, properties: [:]))
+            .write(to: root.appendingPathComponent("Preview.png"))
     }
 
     @MainActor @Test func interruptedMovieSurvivesCancelledAndFailedShelfImports() async throws {
@@ -389,6 +444,8 @@ struct RecordingTests {
         var completions = 0
         session.saveVideo = { file in
             imports.append(file)
+            // The Shelf only stores MP4, whatever format the file export uses.
+            #expect(file.pathExtension == "mp4")
             #expect(file != movie.file)
             #expect(try Data(contentsOf: file) == original)
             #expect(fm.fileExists(atPath: movie.file.path))
@@ -400,7 +457,7 @@ struct RecordingTests {
             session?.close()
         }
         func save() throws -> Task<Void, Never> {
-            try #require(session.export(movie: movie, range: 0...movie.duration, format: .mp4, toShelf: true))
+            try #require(session.export(movie: movie, range: 0...movie.duration, format: .gif, toShelf: true))
         }
         let cancelled = try save()
         session.cancelExport()
@@ -539,6 +596,17 @@ struct RecordingTests {
         let output = try await MovieExporter(file: mixed)
         #expect(output.audioCount == 1)
         #expect(abs(output.duration - 1) < 0.05)
+        let mute = ExportOptions(removeAudio: true)
+        #expect(!movie.hasAudio(.mp4, options: mute) && !movie.isOriginal(start: 0, end: movie.duration, options: mute))
+        let silent = try await movie.export(.mp4, start: 0, end: movie.duration, options: mute)
+        defer { try? FileManager.default.removeItem(at: silent) }
+        let muted = try await MovieExporter(file: silent)
+        #expect(muted.audioCount == 0)
+        #expect(abs(muted.duration - 1) < 0.05)
+        // A range after the last screen frame holds that frame instead of producing nothing.
+        let tail = try await movie.export(.mp4, start: 0.5, end: movie.duration, options: mute)
+        defer { try? FileManager.default.removeItem(at: tail) }
+        #expect(abs(try await MovieExporter(file: tail).duration - 0.5) < 0.05)
     }
 
     private func audio(channels: UInt32, at time: CMTime) throws -> CMSampleBuffer {

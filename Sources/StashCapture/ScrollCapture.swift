@@ -137,6 +137,7 @@ final class ScrollCapture: ObservableObject {
     @Published private(set) var finishing = false
     private var worker: Task<Void, Never>?
     private let controls = CapturePanel()
+    private var outline: ScrollOutline?
     private var assembler: ScrollAssembler?
     private var sample: (@MainActor () async throws -> CGImage)?
 
@@ -152,7 +153,10 @@ final class ScrollCapture: ObservableObject {
         try start(first: first) {
             try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         }
-        controls.show(at: source.controlPosition, screen: source.screen) { ScrollControls(session: self) }
+        outline = ScrollOutline(source)
+        controls.show(at: source.controlPosition, screen: source.screen, bar: true, around: source.screenArea) {
+            ScrollControls(session: self)
+        }
     }
 
     func start(first: CGImage, sample: @escaping @MainActor () async throws -> CGImage) throws {
@@ -163,6 +167,7 @@ final class ScrollCapture: ObservableObject {
     }
 
     func bringForward() {
+        outline?.bringForward()
         if controls.isVisible { controls.orderFrontRegardless() }
     }
 
@@ -246,25 +251,90 @@ final class ScrollCapture: ObservableObject {
         sample = nil
         controls.orderOut(nil)
         controls.contentView = nil
+        outline?.dismiss()
+        outline = nil
+    }
+
+    var status: String {
+        if finishing { return local("Finishing…", "正在拼接…") }
+        if let warning { return warning }
+        return local("Scroll or press ↓ to extend · \(height.formatted()) px so far",
+                     "滚动或按 ↓ 继续延长 · 已截取 \(height.formatted()) px")
+    }
+}
+
+/// Marks the captured region while the user scrolls. Stash is excluded from
+/// the samples and the window ignores the mouse, so scrolling reaches the app below.
+@MainActor
+private final class ScrollOutline {
+    private let panel = CapturePanel()
+
+    init?(_ source: CaptureSource) {
+        guard let screen = source.screen else { return nil }
+        panel.ignoresMouseEvents = true
+        panel.isMovableByWindowBackground = false
+        panel.hasShadow = false
+        panel.setAccessibilityElement(false)
+        panel.setFrame(screen.frame, display: false)
+        panel.contentView = OutlineView(size: screen.frame.size, area: source.area)
+        panel.orderFrontRegardless()
+    }
+
+    func bringForward() { panel.orderFrontRegardless() }
+
+    func dismiss() {
+        panel.orderOut(nil)
+        panel.contentView = nil
+    }
+
+    private final class OutlineView: NSView {
+        let area: CGRect
+        override var isFlipped: Bool { true }
+
+        init(size: CGSize, area: CGRect) {
+            self.area = area
+            super.init(frame: CGRect(origin: .zero, size: size))
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.clear.setFill()
+            dirtyRect.fill(using: .copy)
+            // Stroke just outside the area so the border never covers captured content.
+            let border = NSBezierPath(roundedRect: area.insetBy(dx: -2, dy: -2), xRadius: 3, yRadius: 3)
+            border.lineWidth = 2
+            CaptureDecoration.highlight.setStroke()
+            border.stroke()
+        }
     }
 }
 
 private struct ScrollControls: View {
     @ObservedObject var session: ScrollCapture
+
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "arrow.down").foregroundStyle(.orange)
-            Text("\(session.height) px").monospacedDigit()
-            HStack {
-                Text(session.finishing ? local("Finishing…", "正在拼接…") : session.warning ?? local("Scroll down slowly", "缓慢向下滚动"))
-                    .lineLimit(2, reservesSpace: true).frame(maxWidth: .infinity)
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.down").font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.captureAccentLight).accessibilityHidden(true)
+            // A fixed width keeps the panel from clipping a warning or the Retry button.
+            HStack(spacing: 8) {
+                Text(session.status).monospacedDigit()
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if session.warning != nil && !session.limited {
-                    Button(local("Retry", "重试")) { session.retry() }.disabled(session.finishing)
+                    Button(local("Retry", "重试")) { session.retry() }
+                        .buttonStyle(CaptureActionButton()).disabled(session.finishing)
                 }
-            }.frame(width: 270)
+            }.frame(width: 340)
+            Rectangle().fill(.white.opacity(0.14)).frame(width: 1, height: 22).padding(.horizontal, 2)
             Button(local("Cancel", "取消")) { session.completion(nil) }
+                .buttonStyle(CaptureActionButton())
             Button(session.warning == nil ? local("Done", "完成") : local("Keep", "保留")) { session.finish() }
-                .buttonStyle(.borderedProminent).disabled(session.finishing)
+                .buttonStyle(CaptureActionButton(primary: true)).disabled(session.finishing)
         }
+        .padding(.leading, 8)
+        .captureBar()
     }
 }
