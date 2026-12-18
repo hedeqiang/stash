@@ -92,7 +92,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, !self.demo else { return }
             self.panels.dismiss()
             self.permissionState.check()
-            self.permissionState.open(.accessibility)
+            self.permissionState.request(.accessibility)
+            self.refreshTransferMode()
             if self.permissionState.failedToOpen { self.showSettings(.privacy) }
         }
         model.launch = { [weak self] in self?.performAction($0) }

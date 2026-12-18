@@ -100,6 +100,9 @@ final class PermissionState: ObservableObject {
     @Published private(set) var allowed = Set<AppPermission>()
     @Published private(set) var requested = Set<AppPermission>()
     @Published var failedToOpen = false
+    private enum Outcome { case accepted, rejected, stillOff }
+    @Published private var feedback: (kind: AppPermission, outcome: Outcome)?
+    private var guiding: AppPermission?
     let appURL: URL?
     private let live: Bool
     private var panel: FloatingPanel?
@@ -142,6 +145,36 @@ final class PermissionState: ObservableObject {
             }
         }
         if grants != allowed { allowed = grants }
+        if let feedback, grants.contains(feedback.kind) { self.feedback = nil }
+        if let guiding, grants.contains(guiding) { dismiss() }
+    }
+
+    func finishedDrop(_ kind: AppPermission, accepted: Bool) {
+        guard kind.supportsAppDrop else { return }
+        check()
+        guard !allowed.contains(kind) else { return }
+        feedback = (kind, accepted ? .accepted : .rejected)
+        // The settings row can be dragged without first opening our floating guide.
+        if live, panel == nil { watch(kind) }
+    }
+
+    func recheck(_ kind: AppPermission) {
+        check()
+        if !allowed.contains(kind) { feedback = (kind, .stillOff) }
+    }
+
+    func dropFeedback(_ kind: AppPermission) -> String? {
+        guard let feedback, feedback.kind == kind, !allowed.contains(kind) else { return nil }
+        if feedback.outcome == .stillOff {
+            return L("Access is still off. Turn on Stash and reopen the app if macOS asks.",
+                     "仍未授权。请打开 Stash 的开关，如系统提示，请退出并重新打开应用。")
+        }
+        if feedback.outcome == .accepted {
+            return L("Drop received. Turn on Stash in the list. If it’s missing, use + to add it.",
+                     "已接收拖放。请在列表中打开 Stash 的开关，找不到时点 ＋ 添加。")
+        }
+        return L("Drop not accepted. Turn on Stash if listed, or use + to add it from Applications.",
+                 "未接收拖放。已有 Stash 请直接打开开关，否则点 ＋ 从「应用程序」添加。")
     }
 
     func request(_ kind: AppPermission) {
@@ -166,22 +199,31 @@ final class PermissionState: ObservableObject {
     func open(_ kind: AppPermission) {
         guard live else { return }
         dismiss()
+        check()
         let screen = FloatingPanel.screen
         failedToOpen = !NSWorkspace.shared.open(kind.settingsURL)
         guard !failedToOpen, kind.supportsAppDrop, let appURL, !allowed.contains(kind) else { return }
-        let guide = PermissionGuide(kind: kind, appURL: appURL, request: { [weak self] in self?.request(kind) }, close: { [weak self] in self?.dismiss() })
+        let guide = PermissionGuide(kind: kind, appURL: appURL,
+                                    request: { [weak self] in self?.request(kind) },
+                                    close: { [weak self] in self?.dismiss() }, state: self)
         let helper = FloatingPanel(guide, size: PermissionGuide.size, interactive: false)
         helper.setFrameOrigin(NSPoint(x: screen.minX + 16, y: screen.midY - PermissionGuide.size.height / 2))
         helper.isMovableByWindowBackground = true
         helper.title = kind.title
         helper.orderFrontRegardless()
         panel = helper
+        watch(kind)
+    }
+
+    private func watch(_ kind: AppPermission) {
+        refresh?.cancel()
+        guiding = kind
         refresh = Task { [weak self] in
             for _ in 0..<180 {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
                 self.check()
-                if self.allowed.contains(kind) { self.dismiss(); return }
+                if self.allowed.contains(kind) { return }
             }
             self?.dismiss()
         }
@@ -190,6 +232,8 @@ final class PermissionState: ObservableObject {
     func dismiss() {
         refresh?.cancel()
         refresh = nil
+        guiding = nil
+        feedback = nil
         panel?.orderOut(nil)
         panel = nil
     }
@@ -200,6 +244,7 @@ final class PermissionState: ObservableObject {
 @MainActor
 final class PermissionDragSource: NSView, NSDraggingSource {
     var url: URL?
+    var completed: (Bool) -> Void = { _ in }
     private var start: NSPoint?
     override var acceptsFirstResponder: Bool { false }
     override var mouseDownCanMoveWindow: Bool { false }
@@ -214,17 +259,19 @@ final class PermissionDragSource: NSView, NSDraggingSource {
             ?? NSWorkspace.shared.icon(forFile: url.path)
     }
 
-    static func item(for url: URL) -> NSPasteboardItem? {
-        guard url.isFileURL, url.pathExtension.lowercased() == "app" else { return nil }
-        let writer = NSPasteboardItem()
-        return writer.setString(url.absoluteString, forType: .fileURL) ? writer : nil
+    // Give AppKit the file object itself, so it can vend the native file
+    // representations and access metadata to another process.
+    static func item(for url: URL) -> NSURL? {
+        guard url.isFileURL, let bundle = Bundle(url: url),
+              let app = PermissionState.appLocation(bundle) else { return nil }
+        return app as NSURL
     }
 
     override func mouseDragged(with event: NSEvent) {
         let point = event.locationInWindow
-        guard let start, hypot(point.x - start.x, point.y - start.y) >= 4, let url,
-              let item = Self.item(for: url) else { return }
+        guard let start, hypot(point.x - start.x, point.y - start.y) >= 4 else { return }
         self.start = nil
+        guard let url, let item = Self.item(for: url) else { completed(false); return }
         let center = convert(point, from: nil)
         let dragging = NSDraggingItem(pasteboardWriter: item)
         dragging.setDraggingFrame(NSRect(x: center.x - 26, y: center.y - 26, width: 52, height: 52),
@@ -235,17 +282,26 @@ final class PermissionDragSource: NSView, NSDraggingSource {
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         [.copy, .link, .generic]
     }
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        completed(!operation.isEmpty)
+    }
+
     func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
 }
 
 private struct PermissionDragArea: NSViewRepresentable {
     let appURL: URL
+    let completed: (Bool) -> Void
     func makeNSView(context: Context) -> PermissionDragSource { PermissionDragSource() }
-    func updateNSView(_ view: PermissionDragSource, context: Context) { view.url = appURL }
+    func updateNSView(_ view: PermissionDragSource, context: Context) {
+        view.url = appURL
+        view.completed = completed
+    }
 }
 
 struct AppDragChip: View {
     let url: URL
+    let completed: (Bool) -> Void
     @Local private var hovered = false
     var body: some View {
         HStack(spacing: 7) {
@@ -256,7 +312,7 @@ struct AppDragChip: View {
             .background(Ink.orange.opacity(hovered ? 0.19 : 0.07), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.orange.opacity(hovered ? 1 : 0.65),
                      style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-            .overlay(PermissionDragArea(appURL: url))
+            .overlay(PermissionDragArea(appURL: url, completed: completed))
             .onHover { hovered = $0 }
             .help(L("Drag this app to the permission list", "将此应用拖进权限列表") + "\n" + url.path)
             .accessibilityElement(children: .ignore)
@@ -268,12 +324,14 @@ struct AppDragChip: View {
 }
 
 struct PermissionGuide: View {
-    static let size = CGSize(width: 318, height: 249)
+    static let size = CGSize(width: 330, height: 252)
     let kind: AppPermission
     let appURL: URL
     let request: () -> Void
     let close: () -> Void
+    @ObservedObject var state = PermissionState(preview: nil)
     var body: some View {
+        let feedback = state.dropFeedback(kind)
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: kind.icon).foregroundStyle(Ink.orange)
@@ -281,16 +339,18 @@ struct PermissionGuide: View {
                 Spacer(minLength: 0)
                 Symbol("xmark", L("Close", "关闭"), close)
             }
-            Text(L("Drag Stash into the list, then turn it on. If it’s already listed, just turn it on.",
-                   "将 Stash 拖入系统设置的权限列表，打开开关。如果已有 Stash，直接打开开关即可。"))
+            Text(feedback ?? L("If Stash is listed, turn it on. Otherwise drag the app into the list or add it with +.",
+                               "列表里已有 Stash 时，直接打开开关。没有时请拖入下方应用，或点 ＋ 添加。"))
                 .font(.system(size: 13)).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(feedback == nil ? Ink.text : Ink.orange)
             HStack(spacing: 9) {
-                AppDragChip(url: appURL)
+                AppDragChip(url: appURL) { state.finishedDrop(kind, accepted: $0) }
                 Image(systemName: "arrow.right").foregroundStyle(Ink.orange)
             }.frame(maxWidth: .infinity)
             Spacer(minLength: 0)
             HStack {
-                Text(L("Can’t drop? Use the + button.", "拖不进去？点列表下方的 ＋。"))
+                Button(L("Check again", "重新检查")) { state.recheck(kind) }
+                    .buttonStyle(.plain).foregroundStyle(Ink.orange)
                 Spacer(minLength: 2)
                 Button(L("Show in Finder", "在访达中显示")) {
                     NSWorkspace.shared.activateFileViewerSelecting([appURL])
@@ -310,7 +370,7 @@ struct PermissionRow: View {
     let kind: AppPermission
     var granted: Bool { state.allowed.contains(kind) }
     private var detail: String {
-        guard granted else { return kind.detail }
+        guard granted else { return state.dropFeedback(kind) ?? kind.detail }
         switch kind {
         case .screen: return L("Capture, record and read text on screen.", "可截图、录屏和读取屏幕上的文字。")
         case .accessibility: return L("Paste into the previous app and translate selected text.", "可直接粘贴回原应用，也可以翻译选中的文字。")
@@ -342,7 +402,7 @@ struct PermissionRow: View {
                     if let url = state.appURL {
                         Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(Ink.muted)
                         Text(L("Drag to list", "拖入列表")).foregroundStyle(Ink.muted)
-                        AppDragChip(url: url)
+                        AppDragChip(url: url) { state.finishedDrop(kind, accepted: $0) }
                     }
                 }.font(.system(size: 12)).padding(.leading, 42)
             }

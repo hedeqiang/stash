@@ -127,6 +127,12 @@ struct InterfaceTests {
         let guide = PermissionGuide(kind: .accessibility, appURL: appURL, request: {}, close: {})
         try await render("PermissionGuide", Int(PermissionGuide.size.width), Int(PermissionGuide.size.height), guide, defaults)
         try await render("PermissionGuide-Light", Int(PermissionGuide.size.width), Int(PermissionGuide.size.height), guide, defaults, appearance: .aqua)
+        let rejected = PermissionState(preview: appURL)
+        rejected.finishedDrop(.accessibility, accepted: false)
+        let feedback = PermissionGuide(kind: .accessibility, appURL: appURL, request: {}, close: {}, state: rejected)
+        try await render("PermissionRejected", Int(PermissionGuide.size.width), Int(PermissionGuide.size.height), feedback, defaults)
+        rejected.finishedDrop(.accessibility, accepted: true)
+        try await render("PermissionWaiting", Int(PermissionGuide.size.width), Int(PermissionGuide.size.height), feedback, defaults, appearance: .aqua)
         let screenGuide = PermissionGuide(kind: .screen, appURL: appURL, request: {}, close: {})
         try await render("PermissionScreenGuide", Int(PermissionGuide.size.width), Int(PermissionGuide.size.height), screenGuide, defaults)
         let initial = Welcome(permissions: permissions, stage: 0, done: { _ in })
@@ -299,6 +305,25 @@ struct InterfaceTests {
         return app
     }
 
+    @Test func dragOutcomesNeverGrantPermissionsOrReportSuccessOnAnotherRow() {
+        let state = PermissionState(preview: nil, allowed: [.screen])
+        state.finishedDrop(.accessibility, accepted: false)
+        let rejected = state.dropFeedback(.accessibility)
+        #expect(rejected != nil)
+        #expect(state.dropFeedback(.screen) == nil)
+        state.finishedDrop(.accessibility, accepted: true)
+        #expect(state.dropFeedback(.accessibility) != nil)
+        #expect(state.dropFeedback(.accessibility) != rejected)
+        let accepted = state.dropFeedback(.accessibility)
+        state.recheck(.accessibility)
+        #expect(state.dropFeedback(.accessibility) != accepted)
+        #expect(state.allowed == [.screen])
+        state.finishedDrop(.screen, accepted: true)
+        #expect(state.dropFeedback(.screen) == nil)
+        state.dismiss()
+        #expect(state.dropFeedback(.accessibility) == nil)
+    }
+
     @Test func permissionDragOnlyExportsTheApplicationURL() throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -312,10 +337,12 @@ struct InterfaceTests {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let item = try #require(PermissionDragSource.item(for: url))
-        #expect(item.types == [.fileURL])
+        #expect(item.writableTypes(for: board).contains(.fileURL))
         #expect(board.writeObjects([item]))
         let urls = try #require(board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])
         #expect(urls.map(\.path) == [app.path])
+        #expect(board.propertyList(forType: .init("NSFilenamesPboardType")) as? [String] == [app.path])
+        #expect(PermissionDragSource.item(for: root.appendingPathComponent("Missing.app")) == nil)
         #expect(AppPermission.allCases.filter(\.supportsAppDrop) == [.screen, .accessibility])
         #expect(AppPermission.screen.settingsURL.absoluteString.hasSuffix("Privacy_ScreenCapture"))
         #expect(AppPermission.accessibility.settingsURL.absoluteString.hasSuffix("Privacy_Accessibility"))
