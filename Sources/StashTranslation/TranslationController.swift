@@ -14,7 +14,8 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     public var shortcutLabels: () -> [String] = { ["⌥D", "⇧⌘T", "⌥⌘T"] }
     public var settingsView: some View { TranslationSettings(preferences: preferences) }
 
-    private let preferences = TranslationPreferences()
+    private let preferences: TranslationPreferences
+    private let sample: SampleTranslation?
     private var panel: TranslationPanel?
     private var modeBar: NSPanel?
     private var enginePopup: NSPanel?
@@ -23,7 +24,22 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     private var workspace: TranslationWorkspace?
     private var reading = false
 
-    public override init() { super.init() }
+    public override convenience init() { self.init(demo: false) }
+
+    public init(demo: Bool) {
+        if demo {
+            let domain = "Stash.Demo.Translation." + UUID().uuidString
+            let defaults = UserDefaults(suiteName: domain)!
+            preferences = TranslationPreferences(defaults: defaults)
+            preferences.options = TranslationOptions()
+            defaults.removePersistentDomain(forName: domain)
+            sample = SampleTranslation()
+        } else {
+            preferences = TranslationPreferences()
+            sample = nil
+        }
+        super.init()
+    }
 
     /// Register a linked translation plugin before displaying settings.
     /// It remains unavailable until explicitly enabled by the user.
@@ -39,6 +55,10 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     }
 
     public func translateSelection() {
+        if sample != nil {
+            present(SampleTranslation.source, target: nil, selection: true)
+            return
+        }
         guard !reading, let app = NSWorkspace.shared.frontmostApplication else { return }
         reading = true
         let reader = SelectionReader(ignored: isIgnored, suspend: setCopySuspended)
@@ -57,7 +77,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     private func present(_ text: String, target: NSRunningApplication?, selection: Bool,
                          screenshot: Bool = false, error: String? = nil) {
         close()
-        let workspace = TranslationWorkspace(preferences: preferences, text: text, isSelection: selection, onSave: onSave)
+        let workspace = TranslationWorkspace(preferences: preferences, text: text, isSelection: selection, local: sample, onSave: onSave)
         workspace.result.onTranslated = onTranslated
         self.workspace = workspace
         workspace.notice = error
@@ -84,7 +104,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
             },
             manage: onManageServices,
             close: { [weak self] in self?.close() },
-            screenshot: screenshot,
+            screenshot: screenshot, demo: sample != nil,
             showEngines: { [weak self] in self?.toggleEngines() },
             expandComparison: { [weak self] in self?.setComparison($0) }
         ))
@@ -169,6 +189,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     }
 
     private func toggleEngines() {
+        guard sample == nil else { return }
         guard enginePopup == nil else { dismissEngines(); return }
         guard let panel, let workspace, let screen = panel.screen?.visibleFrame else { return }
         let menu = EngineMenuState(workspace)
@@ -277,5 +298,19 @@ private final class TranslationPanel: NSPanel {
 
     override func keyDown(with event: NSEvent) {
         if handleKey?(event) != true { super.keyDown(with: event) }
+    }
+}
+
+/// No selection reader, language packs, network requests or credentials in --demo.
+@MainActor final class SampleTranslation: TranslationEngine {
+    static let source = "Offline edits now merge automatically when you reconnect. If two people changed the same line, the newer edit wins and the older one is kept in version history."
+    static let output = "重新联网后，离线编辑会自动合并。如果两个人修改了同一行，以较新的修改为准，较早的修改会保留在版本历史中。"
+
+    func translate(_ request: TranslationRequest, receive: @escaping @MainActor (String) -> Void) async throws {
+        switch (request.text, request.target) {
+        case (Self.source, "zh-Hans"): receive(Self.output)
+        case (Self.output, "en"): receive(Self.source)
+        default: throw TranslationFailure.unsupportedPair
+        }
     }
 }

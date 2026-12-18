@@ -52,7 +52,7 @@ extension App {
             guard let self else { return }
             if self.writeText(text) { self.paste(to: target) }
         }
-        translation.onManageServices = { [weak self] in self?.showSettings(.translate) }
+        if !demo { translation.onManageServices = { [weak self] in self?.showSettings(.translate) } }
     }
 
     @discardableResult
@@ -171,6 +171,7 @@ extension App {
         case .pin: panels.pin(item, store: store)
         case .preview: panels.preview(item, store: store)
         case .translate, .ocr:
+            if demo && action == .translate { translation.translateSelection(); return }
             if item.kind.isPicture && item.ocr.isEmpty {
                 panels.notify(L("Reading text on this Mac…", "正在本机识别文字…"))
                 indexImage(item, then: action)

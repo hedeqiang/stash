@@ -25,7 +25,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let panels = Panels()
     let capture = CaptureController()
     let editor = EditorController()
-    let translation = TranslationController()
+    lazy var translation = TranslationController(demo: demo)
     let defaults = UserDefaults.standard
     var demo = CommandLine.arguments.contains("--demo")
     lazy var clipboard = Clipboard(board: demo ? .withUniqueName() : .general)
@@ -239,7 +239,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             line(.library)
         } else { add(L("Set up Stash…", "设置 Stash…"), #selector(welcome)) }
         line(.settings)
-        add(L("Check for updates…", "检查更新…"), #selector(checkUpdates))
+        if !demo { add(L("Check for updates…", "检查更新…"), #selector(checkUpdates)) }
         menu.addItem(.separator())
         add(L("Quit Stash", "退出 Stash"), #selector(quit))
     }
@@ -256,6 +256,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func performAction(_ action: Action) {
         if let app = foreground { previous = app }
         if action != .shelf { panels.dismiss() }
+        if demo {
+            switch action {
+            case .selection, .input, .translate:
+                translation.translateSelection()
+                return
+            case .region, .window, .display, .record, .scroll, .text, .pause, .skip, .settings:
+                panels.notify(L("Demo mode uses sample data. Relaunch normally to use this action.", "演示模式仅使用示例数据，请正常启动后使用此功能。"))
+                return
+            default: break
+            }
+        }
         switch action {
         case .shelf:
             if !panels.showing {

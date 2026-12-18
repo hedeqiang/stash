@@ -72,3 +72,16 @@ import Testing
     }
     #expect(board.string(forType: .string) == "original")
 }
+
+@MainActor @Test func demoOnlyTranslatesTheBuiltInExample() async throws {
+    let sample = SampleTranslation()
+    var results = [String]()
+    let example = TranslationRequest(text: SampleTranslation.source, source: "en", target: "zh-Hans")
+    try await sample.translate(example) { results.append($0) }
+    #expect(results == [SampleTranslation.output])
+    let other = TranslationRequest(text: "Not the built-in example", source: "en", target: "zh-Hans")
+    await #expect(throws: TranslationFailure.unsupportedPair) {
+        try await sample.translate(other) { results.append($0) }
+    }
+    #expect(results.count == 1)
+}

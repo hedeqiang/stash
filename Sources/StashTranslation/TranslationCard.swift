@@ -7,6 +7,7 @@ struct TranslationCard: View {
     let manage: (() -> Void)?
     let close: () -> Void
     var screenshot = false
+    var demo = false
     var showEngines: (() -> Void)?
     var expandComparison: ((Bool) -> Void)?
     @FocusState private var focused: Bool
@@ -84,7 +85,9 @@ struct TranslationCard: View {
                 Text(localized("Auto-detected", "自动检测")).font(.system(size: 12)).foregroundStyle(Style.muted)
             }
             Spacer(minLength: 0)
-            if let showEngines {
+            if demo {
+                Text(localized("Demo", "示例")).foregroundStyle(Style.muted)
+            } else if let showEngines {
                 Button(action: showEngines) { engineLabel }.buttonStyle(.plain)
                     .accessibilityLabel(localized("Change translation service", "切换翻译服务"))
             } else {
@@ -282,6 +285,7 @@ struct TranslationCard: View {
     }
 
     private var privacyStatus: String {
+        if demo { return localized("Offline demo · sample text only", "离线演示 · 仅支持示例原文") }
         if local {
             return workspace.result.complete ?
                 localized("Translated on this Mac. Nothing was sent anywhere.", "翻译已在本机完成，未向外部发送内容。") :
