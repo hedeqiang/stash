@@ -3,7 +3,7 @@ import SwiftUI
 @MainActor
 final class EditingSession: ObservableObject {
     let image: CGImage
-    private let onSave: (CGImage, Data) -> Void
+    private let onSave: (CGImage, Data) throws -> Void
     private var saved: Markup
     private var undoStack = [Markup]()
     private var redoStack = [Markup]()
@@ -29,7 +29,7 @@ final class EditingSession: ObservableObject {
     private var messageTimer: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
 
-    init(image: CGImage, markup: Markup = Markup(), onSave: @escaping (CGImage, Data) -> Void) {
+    init(image: CGImage, markup: Markup = Markup(), onSave: @escaping (CGImage, Data) throws -> Void) {
         self.image = image
         self.markup = markup
         self.saved = markup
@@ -251,7 +251,7 @@ final class EditingSession: ObservableObject {
         do {
             let rendered = try renderer.render()
             let layers = try JSONEncoder().encode(markup)
-            onSave(rendered, layers)
+            try onSave(rendered, layers)
             saved = markup
             window?.isDocumentEdited = false
             notify(L("Saved to Shelf", "已保存到 Shelf"))

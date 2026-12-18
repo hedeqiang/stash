@@ -8,7 +8,7 @@ public final class EditorController: NSObject, NSWindowDelegate {
 
     /// Re-open against the untouched original. The callback supplies a flattened preview
     /// and independent editable layer data. Retain the controller while its windows are open.
-    public func open(image: CGImage, layers: Data?, onSave: @escaping (CGImage, Data) -> Void) {
+    public func open(image: CGImage, layers: Data?, onSave: @escaping (CGImage, Data) throws -> Void) {
         guard let markup = try? Markup.restore(layers) else {
             let alert = NSAlert()
             alert.messageText = L("Could not open these annotations.", "无法打开标注图层。")

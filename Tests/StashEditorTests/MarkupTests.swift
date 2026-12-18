@@ -126,3 +126,21 @@ private func mark(_ tool: Tool = .rectangle) -> Layer {
     #expect(session.suggestions.isEmpty)
     #expect(session.message == nil)
 }
+
+@MainActor
+@Test func saveFailureKeepsChangesAvailableForRetry() throws {
+    var fail = true
+    let session = EditingSession(image: try fixture()) { _, _ in
+        if fail { throw CocoaError(.fileWriteOutOfSpace) }
+    }
+    session.choose(.counter)
+    session.add(at: CGPoint(x: 44, y: 44))
+    let before = session.markup
+    #expect(!session.save())
+    #expect(session.message != nil)
+    #expect(session.dirty)
+    #expect(session.markup == before)
+    fail = false
+    #expect(session.save())
+    #expect(!session.dirty)
+}
