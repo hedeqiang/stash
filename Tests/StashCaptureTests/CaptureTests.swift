@@ -1018,6 +1018,14 @@ struct RecordingSetupPreview {
             #expect(session.warning == nil)
             session.options[keyPath: option] = true
         }
+        guard ProcessInfo.processInfo.environment["STASH_CAPTURE_STATES"] != nil else { return }
+        try await inPreviewLanguage("zh-Hans") {
+            try await renderSetup("Setup-zh", RecordingSession())
+            let denied = RecordingSession()
+            denied.options.microphone = true
+            denied.setupFailed(CapturePermission.microphone)
+            try await renderSetup("Setup-Microphone-zh", denied)
+        }
     }
 
     private func renderSetup(_ name: String, _ session: RecordingSession) async throws {

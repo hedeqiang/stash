@@ -404,15 +404,22 @@ struct RecordingTests {
         window.isReleasedWhenClosed = false
         defer { window.contentView = nil; window.close() }
         window.appearance = NSAppearance(named: .darkAqua)
-        window.contentView = host
-        try await Task.sleep(for: .milliseconds(800))
-        host.layoutSubtreeIfNeeded()
         let root = URL(fileURLWithPath: folder, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let output = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: output)
-        try #require(output.representation(using: .png, properties: [:]))
-            .write(to: root.appendingPathComponent("Preview.png"))
+        for language in ["en", "zh-Hans"] {
+            try await inPreviewLanguage(language) {
+                // A fresh view reads its labels in the current language.
+                window.contentView = NSHostingView(rootView: RecordingPreview(session: session, movie: movie,
+                                                                              quality: recording.quality, size: size))
+                try await Task.sleep(for: .milliseconds(800))
+                let view = try #require(window.contentView)
+                view.layoutSubtreeIfNeeded()
+                let output = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: output)
+                try #require(output.representation(using: .png, properties: [:]))
+                    .write(to: root.appendingPathComponent(language == "en" ? "Preview.png" : "Preview-zh.png"))
+            }
+        }
     }
 
     @MainActor @Test func interruptedMovieSurvivesCancelledAndFailedShelfImports() async throws {
