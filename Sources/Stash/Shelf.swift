@@ -523,6 +523,10 @@ struct Shelf: View {
         }.frame(height: 34)
     }
 
+    private var showPausedEmptyState: Bool {
+        model.historyPaused && model.items.isEmpty && model.query.isEmpty && model.filter == .all
+    }
+
     private var pinboards: some View {
         HStack(spacing: 10) {
             Text(L("Pinboards", "固定板")).foregroundStyle(Ink.muted)
@@ -536,6 +540,15 @@ struct Shelf: View {
                     }.buttonStyle(HoverButton()).accessibilityLabel(L("New pinboard", "新建固定板"))
                 }
             }.scrollIndicators(.hidden)
+            if model.historyPaused && !showPausedEmptyState {
+                Button(action: model.resumeHistory) {
+                    Label(L("History paused", "记录已暂停"), systemImage: "pause.circle.fill")
+                        .foregroundStyle(Ink.orange).padding(.horizontal, 8).frame(height: 26)
+                        .background(Ink.card, in: RoundedRectangle(cornerRadius: 6))
+                }.buttonStyle(HoverButton()).fixedSize()
+                    .help(L("Resume clipboard history", "继续记录剪贴板"))
+                    .accessibilityLabel(L("History paused. Resume clipboard history", "记录已暂停。继续记录剪贴板"))
+            }
             if model.queuing || !model.queue.isEmpty {
                 Text(L("Queue", "队列") + " · \(model.queue.count)").foregroundStyle(Ink.orange)
                 Symbol("xmark", L("Clear queue", "清空队列")) { model.queue.removeAll(); model.queuing = false }
@@ -547,15 +560,24 @@ struct Shelf: View {
         if model.items.isEmpty {
             let empty = model.query.isEmpty && model.filter == .all
             ContentUnavailableView {
-                Label(empty ? L("Your Shelf is empty", "Shelf 还是空的") : L("No matches", "未找到结果"),
-                      systemImage: empty ? "square.stack" : "magnifyingglass")
+                if showPausedEmptyState {
+                    Label(L("Clipboard history is paused", "剪贴板记录已暂停"), systemImage: "pause.circle")
+                } else {
+                    Label(empty ? L("Your Shelf is empty", "Shelf 还是空的") : L("No matches", "未找到结果"),
+                          systemImage: empty ? "square.stack" : "magnifyingglass")
+                }
             } description: {
-                Text(empty ? L("Copy something or take a screenshot.", "复制内容或截取屏幕后会显示在这里。")
+                Text(showPausedEmptyState ? L("Screenshots still appear here. Only new copies will be saved after you resume.",
+                                               "截图仍会保存在这里。恢复后只记录新复制的内容。")
+                     : empty ? L("Copy something or take a screenshot.", "复制内容或截取屏幕后会显示在这里。")
                      : model.query.isEmpty ? L("Choose a different filter.", "试试其他筛选条件。")
                      : L("Try a different search.", "试试其他关键词。"))
                     .foregroundStyle(Ink.muted)
             } actions: {
-                if !model.query.isEmpty {
+                if showPausedEmptyState {
+                    Button(L("Resume clipboard history", "继续记录剪贴板"), action: model.resumeHistory)
+                        .buttonStyle(Primary())
+                } else if !model.query.isEmpty {
                     Button(L("Clear search", "清除搜索")) { model.query = "" }
                         .buttonStyle(.plain).foregroundStyle(Ink.orange)
                 } else if !empty {

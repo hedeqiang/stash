@@ -32,6 +32,10 @@ struct InterfaceTests {
         defaults.set("/Pictures/Stash", forKey: "folder")
         defaults.set(true, forKey: "grid")
         let store = try History(root: root)
+        let empty = Browser(store)
+        try await render("Shelf-FirstCopy", 900, 440, Shelf(model: empty), defaults)
+        empty.historyPaused = true
+        try await render("Shelf-Paused", 900, 440, Shelf(model: empty), defaults)
         try seed(store)
         let browser = Browser(store)
         #expect(browser.selected?.kind == .screenshot)
@@ -43,6 +47,9 @@ struct InterfaceTests {
         try await render("Shelf-Queue", 1024, 440, Shelf(model: browser), defaults)
         browser.transfer = .copy
         try await render("Shelf-CopyQueue", 730, 440, Shelf(model: browser), defaults)
+        browser.historyPaused = true
+        try await render("Shelf-PausedQueue", 730, 440, Shelf(model: browser), defaults)
+        browser.historyPaused = false
         browser.queue.removeAll()
         browser.queuing = false
         try await render("Shelf-CopyOnly", 1024, 440, Shelf(model: browser), defaults)

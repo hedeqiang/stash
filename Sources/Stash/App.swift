@@ -75,6 +75,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         model = Browser(store)
+        model.resumeHistory = { [weak self] in
+            guard let self, self.monitoring, self.clipboard.paused else { return }
+            self.pauseHistory(false)
+        }
         model.enablePaste = { [weak self] in
             guard let self, !self.demo else { return }
             self.panels.dismiss()
@@ -169,11 +173,21 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateStatusIcon() {
+        model.historyPaused = clipboard.paused
         let label = clipboard.paused ? L("Stash · History paused", "Stash · 记录已暂停") : "Stash"
         status.button?.image = clipboard.paused
             ? NSImage(systemSymbolName: "pause.circle", accessibilityDescription: label)
             : StashBrand.status
         status.button?.toolTip = label + L(" · Right-click for all actions", " · 右键查看全部操作")
+    }
+
+    private func pauseHistory(_ paused: Bool) {
+        // Changing this flag resets the pasteboard stamp. Copies made before
+        // the user resumed history must stay out of the next poll.
+        clipboard.paused = paused
+        lastSource = NSWorkspace.shared.frontmostApplication
+        defaults.set(paused, forKey: "paused")
+        updateStatusIcon()
     }
 
     private func installMenus() {
@@ -319,10 +333,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             libraryWindow = showWindow(libraryWindow, title: L("Stash Library", "Stash 资料库"), size: CGSize(width: 1380, height: 846), unified: true, content: Library(model: model))
         case .settings: showSettings()
         case .pause:
-            clipboard.paused.toggle()
-            lastSource = NSWorkspace.shared.frontmostApplication
-            defaults.set(clipboard.paused, forKey: "paused")
-            updateStatusIcon()
+            pauseHistory(!clipboard.paused)
         case .skip: clipboard.skipNext.toggle()
         case .selection: translation.translateSelection()
         case .input: translation.open(target: previous)

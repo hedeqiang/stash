@@ -125,6 +125,8 @@ final class Browser: ObservableObject {
     private var fileDrop: (token: Data, drag: Drag)?
     @Published var hasMore = false
     @Published var transfer = TransferMode.paste
+    @Published var historyPaused = false
+    var resumeHistory: () -> Void = {}
     var enablePaste: () -> Void = {}
     var library = false
     var launch: (Action) -> Void = { _ in }
