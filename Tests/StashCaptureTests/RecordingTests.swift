@@ -352,6 +352,59 @@ struct RecordingTests {
         await #expect(throws: CapturePermission.screen) { try await encoder.finish() }
     }
 
+    @Test func lowSpaceRequiresTwoReliableSamplesAndExportsBesideDestination() async throws {
+        let fm = FileManager.default
+        let encoder = try await MovieEncoder.prepare(size: .init(width: 320, height: 180), options: .init()) { _ in }
+        defer { try? fm.removeItem(at: encoder.file) }
+        let frame = try pixelBuffer(red: true)
+        let start = CMClockGetTime(CMClockGetHostTimeClock())
+        encoder.queue.sync { encoder.acceptScreen(frame, at: start) }
+        let reserve = RecordingSpace.reserve
+        let readings: [Int64?] = [0, nil, reserve - 1, -1, reserve, 100, 200, reserve + 20, 50, 45]
+        var index = 0
+        var delays = [Duration]()
+        await RecordingSpace.monitor(encoder) { directory in
+            #expect(directory == encoder.file.deletingLastPathComponent())
+            guard index < readings.count else { return nil }
+            defer { index += 1 }
+            return readings[index]
+        } wait: { interval in
+            delays.append(interval)
+            if index >= readings.count { throw CancellationError() }
+        }
+        #expect(index == readings.count)
+        #expect(delays.count == readings.count - 1)
+        #expect(delays.first == .milliseconds(500))
+        #expect(delays.dropFirst().first == .seconds(2))
+        #expect(delays.last == .milliseconds(500))
+        let recording = try await encoder.finish()
+        #expect(recording.warning == RecordingSpace.low.localizedDescription)
+        #expect(recording.quality.screen.written == 1)
+        let movie = try await MovieExporter(file: recording.file)
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: folder) }
+        let output = try await movie.export(.mp4, start: 0, end: movie.duration, directory: folder)
+        #expect(output.deletingLastPathComponent() == folder)
+        #expect(try Data(contentsOf: output) == Data(contentsOf: recording.file))
+        let destination = folder.appendingPathComponent("saved.mp4")
+        try await MovieExporter.install(output, at: destination, keepSource: false)
+        #expect(try fm.contentsOfDirectory(atPath: folder.path) == ["saved.mp4"])
+    }
+
+    @Test func cancelledSpaceCheckDoesNotStopTheWriter() async throws {
+        let encoder = try await MovieEncoder.prepare(size: .init(width: 320, height: 180), options: .init()) { _ in
+            Issue.record("Cancelled capacity monitor stopped the movie")
+        }
+        defer { try? FileManager.default.removeItem(at: encoder.file) }
+        await RecordingSpace.monitor(encoder, read: { _ in 0 }, wait: { _ in throw CancellationError() })
+        let frame = try pixelBuffer(red: false)
+        encoder.queue.sync { encoder.acceptScreen(frame, at: .zero) }
+        let movie = try await encoder.finish(at: CMTime(value: 1, timescale: 1))
+        #expect(movie.warning == nil)
+        #expect(movie.quality.screen.written == 1)
+    }
+
     @Test func exportReplacesOnlyAfterCompleteCopy() async throws {
         let fm = FileManager.default
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)

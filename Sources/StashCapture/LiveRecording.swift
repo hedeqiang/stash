@@ -2,6 +2,51 @@ import AppKit
 import AVFoundation
 import ScreenCaptureKit
 
+/// Leave room for pending samples and final MP4 metadata. At the encoder's
+/// 50 Mbit/s ceiling this reserve covers about 20 seconds of video.
+struct RecordingSpace {
+    static let reserve: Int64 = 128 * 1024 * 1024
+    static let low = CaptureFailure("Low disk space. Try exporting to another drive.",
+                                    "磁盘空间不足，请尝试导出到其他磁盘。")
+    private var previousLow: Int64?
+
+    mutating func confirmedLow(_ bytes: Int64?) -> Bool {
+        guard let bytes, bytes >= 0, bytes < Self.reserve else {
+            previousLow = nil
+            return false
+        }
+        // A transient low reading, or space being reclaimed, is not a stop.
+        defer { previousLow = bytes }
+        return previousLow.map { bytes <= $0 } ?? false
+    }
+
+    static func monitor(_ encoder: MovieEncoder,
+                        read: (URL) -> Int64? = available,
+                        wait: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
+        var space = RecordingSpace()
+        let directory = encoder.file.deletingLastPathComponent()
+        while !Task.isCancelled {
+            let low = space.confirmedLow(read(directory))
+            guard !Task.isCancelled else { return }
+            if low {
+                encoder.interrupt(Self.low)
+                return
+            }
+            do { try await wait(space.previousLow == nil ? .seconds(2) : .milliseconds(500)) }
+            catch { return }
+        }
+    }
+
+    private static func available(_ directory: URL) -> Int64? {
+        // URL resource values are cached. Never reuse an old capacity sample.
+        var location = directory
+        location.removeAllCachedResourceValues()
+        guard let free = try? location.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+        else { return nil }
+        return Int64(free)
+    }
+}
+
 /// The only path that asks for device access starts at the user's Record/Select button.
 /// Preflight and denial recovery must never bring up a prompt of their own.
 struct CaptureAuthorization {
@@ -81,6 +126,7 @@ final class LiveRecording {
     var dimensions: CGSize { .init(width: configuration.width, height: configuration.height) }
     private let camera: CameraFeed?
     private var monitor: Any?
+    private var spaceCheck: Task<Void, Never>?
     private var started = false
     private var cancelled = false
 
@@ -136,7 +182,12 @@ final class LiveRecording {
             throw CancellationError()
         }
         if options.shortcuts { beginShortcutMonitor() }
+        spaceCheck = Task.detached(priority: .utility) { [encoder] in
+            await RecordingSpace.monitor(encoder)
+        }
     }
+
+    deinit { spaceCheck?.cancel() }
 
     private func beginShortcutMonitor() {
         monitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak encoder] event in
@@ -198,6 +249,7 @@ final class LiveRecording {
     }
 
     func finish() async throws -> RecordedMovie {
+        spaceCheck?.cancel()
         endShortcutMonitor()
         let end = CMClockGetTime(CMClockGetHostTimeClock())
         await camera?.stop()
@@ -213,6 +265,7 @@ final class LiveRecording {
 
     func cancel() {
         cancelled = true
+        spaceCheck?.cancel()
         endShortcutMonitor()
         encoder.cancel()
         let shouldStop = started

@@ -289,7 +289,8 @@ final class RecordingSession: ObservableObject {
         warning = nil
         job = Task { [self] in
             do {
-                let url = try await movie.export(format, start: range.lowerBound, end: range.upperBound)
+                let url = try await movie.export(format, start: range.lowerBound, end: range.upperBound,
+                                                 directory: destination?.deletingLastPathComponent())
                 if let destination {
                     defer { try? FileManager.default.removeItem(at: url) }
                     try await MovieExporter.install(url, at: destination, keepSource: false)

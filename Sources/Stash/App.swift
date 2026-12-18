@@ -342,12 +342,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 capture.playsSound = !defaultsValueOff("sound")
                 captureTarget = previous
                 captureStamp = clipboard.board.changeCount
-                if mode == .record {
-                    let source = captureTarget?.localizedName ?? "Stash"
-                    capture.saveVideo = { [weak self] url in
-                        guard let self else { throw CancellationError() }
-                        try await self.receiveMovie(url, source: source)
-                    }
+                // The region picker can switch to recording without another
+                // call to performAction. Bind the importer for every entry point.
+                let source = captureTarget?.localizedName ?? "Stash"
+                capture.saveVideo = { [weak self] url in
+                    guard let self else { throw CancellationError() }
+                    try await self.receiveMovie(url, source: source)
                 }
                 capture.start(mode)
             }

@@ -51,13 +51,16 @@ struct MovieExporter {
     }
 
     /// Always create a fresh file. Clients can move it on success without risking the source.
-    func export(_ format: Format, start: Double, end: Double) async throws -> URL {
+    func export(_ format: Format, start: Double, end: Double, directory: URL? = nil) async throws -> URL {
         try Task.checkCancellation()
         guard start.isFinite, end.isFinite, start >= 0, end > start, end <= duration else {
             throw CaptureFailure("Choose a valid trim range.", "请选择有效的裁剪范围。")
         }
-        let output = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Stash-\(UUID().uuidString).\(format.rawValue.lowercased())")
+        // An external drive must remain a viable rescue destination when the
+        // recording volume no longer has space for a second full-size file.
+        let folder = directory ?? FileManager.default.temporaryDirectory
+        let prefix = directory == nil ? "Stash-" : ".Stash-"
+        let output = folder.appendingPathComponent("\(prefix)\(UUID().uuidString).\(format.rawValue.lowercased())")
         let asset = AVURLAsset(url: file)
         do {
             if format == .gif {
