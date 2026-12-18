@@ -1,0 +1,251 @@
+import SwiftUI
+
+@MainActor
+final class EditingSession: ObservableObject {
+    let image: CGImage
+    private let onSave: (CGImage, Data) -> Void
+    private var saved: Markup
+    private var undoStack = [Markup]()
+    private var redoStack = [Markup]()
+    private var starting: Markup?
+    weak var window: NSWindow?
+
+    @Published private(set) var markup: Markup
+    @Published var selection: UUID?
+    @Published var tool = Tool.arrow
+    @Published var ink = Ink.paints[0]
+    @Published var width: CGFloat = 4
+    @Published var magnification: CGFloat = 0
+    @Published var pan = CGSize.zero
+    @Published var format = ImageFormat.png
+    @Published var scale = 1
+    @Published var editingText = false
+    @Published var text = ""
+    @Published var message: String?
+    @Published var exporting = false
+    private var textLayer: Layer?
+    private var messageTimer: Task<Void, Never>?
+
+    init(image: CGImage, markup: Markup = Markup(), onSave: @escaping (CGImage, Data) -> Void) {
+        self.image = image
+        self.markup = markup
+        self.saved = markup
+        self.onSave = onSave
+    }
+
+    var dirty: Bool { markup != saved }
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+    var selected: Layer? { markup.layers.first { $0.id == selection } }
+    var renderer: Renderer { Renderer(image, markup) }
+
+    func choose(_ tool: Tool) {
+        self.tool = tool
+        if tool != .select { selection = nil }
+    }
+
+    func select(_ layer: Layer?) {
+        selection = layer?.id
+        if let layer {
+            ink = layer.ink
+            width = layer.width
+            tool = .select
+        }
+    }
+
+    func setInk(_ new: Ink) {
+        ink = new
+        if var layer = selected {
+            layer.ink = new
+            edit { $0.put(layer) }
+        }
+    }
+
+    func setWidth(_ new: CGFloat) {
+        width = max(1, min(48, new))
+        if var layer = selected {
+            layer.width = width
+            edit { $0.put(layer) }
+        }
+    }
+
+    /// A drag or a slider gesture is one undo step, independent of refresh rate.
+    func beginEdit() {
+        if starting == nil { starting = markup }
+    }
+
+    func endEdit(cancel: Bool = false) {
+        guard let before = starting else { return }
+        starting = nil
+        if cancel { markup = before }
+        else { record(before) }
+    }
+
+    func edit(_ change: (inout Markup) -> Void) {
+        let before = markup
+        var updated = before
+        change(&updated)
+        markup = updated
+        if starting == nil { record(before) }
+    }
+
+    private func record(_ before: Markup) {
+        guard markup != before else { return }
+        if undoStack.count == 100 { undoStack.removeFirst() }
+        undoStack.append(before)
+        redoStack.removeAll()
+        window?.isDocumentEdited = dirty
+        objectWillChange.send()
+    }
+
+    func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(markup)
+        restore(previous)
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(markup)
+        restore(next)
+    }
+
+    private func restore(_ doc: Markup) {
+        markup = doc
+        select(selected)
+        window?.isDocumentEdited = dirty
+    }
+
+    func removeSelected() {
+        guard let id = selection else { return }
+        edit { $0.layers.removeAll { $0.id == id } }
+        selection = nil
+    }
+
+    func nextLayer(step: Int) {
+        let choices = markup.layers.filter(\.visible)
+        guard !choices.isEmpty else { return }
+        let current = choices.firstIndex { $0.id == selection } ?? (step > 0 ? -1 : 0)
+        select(choices[(current + choices.count + step) % choices.count])
+    }
+
+    func add(at point: CGPoint) {
+        let diameter = 24 + width * 2
+        let next = CGPoint(x: point.x + diameter, y: point.y + diameter)
+        var layer = Layer(tool: tool, points: [point, next], ink: ink, width: width)
+        switch tool {
+        case .counter:
+            layer.label = String(markup.nextNumber)
+            layer = layer.moved(by: CGSize(width: -diameter / 2, height: -diameter / 2))
+        case .text:
+            askText(layer)
+            return
+        case .select:
+            if let selected, selected.tool == .text { askText(selected) }
+            else { nextLayer(step: 1) }
+            return
+        default:
+            let rect = renderer.composition.crop
+            let box = CGRect(x: point.x - rect.width / 6, y: point.y - rect.height / 6,
+                             width: rect.width / 3, height: rect.height / 3)
+            layer = layer.resized(to: box)
+        }
+        edit { $0.put(layer) }
+        selection = layer.id
+    }
+
+    func askText(_ layer: Layer) {
+        text = layer.label
+        textLayer = layer
+        editingText = true
+    }
+
+    func finishText() {
+        guard var layer = textLayer, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let wasEmpty = layer.label.isEmpty
+        layer.label = text
+        let bounds = renderer.composition.crop
+        let fontSize = wasEmpty ? 14 + width : max(8, layer.box.height * 0.6)
+        let measured = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize, weight: .semibold)])
+        let w = min(bounds.width, ceil(measured.width * 1.12 + 12))
+        let h = min(bounds.height, ceil(measured.height * 1.35))
+        let box = CGRect(x: min(layer.box.minX, bounds.maxX - w), y: min(layer.box.minY, bounds.maxY - h),
+                         width: w, height: h)
+        layer = layer.resized(to: box)
+        edit { $0.put(layer) }
+        selection = layer.id
+        textLayer = nil
+    }
+
+    func fit() {
+        magnification = 0
+        pan = .zero
+    }
+
+    func zoom(_ factor: CGFloat) {
+        let old = magnification == 0 ? 1 : magnification
+        magnification = min(32, max(0.1, old * factor))
+        pan = CGSize(width: pan.width * magnification / old, height: pan.height * magnification / old)
+    }
+
+    func notify(_ value: String) {
+        messageTimer?.cancel()
+        message = value
+        messageTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { self?.message = nil }
+        }
+    }
+
+    @discardableResult
+    func save() -> Bool {
+        do {
+            let rendered = try renderer.render()
+            let layers = try JSONEncoder().encode(markup)
+            onSave(rendered, layers)
+            saved = markup
+            window?.isDocumentEdited = false
+            notify(L("Saved to Shelf", "已保存到 Shelf"))
+            return true
+        } catch {
+            notify(error.localizedDescription)
+            return false
+        }
+    }
+
+    func copy() {
+        do {
+            let data = try ImageFormat.png.encode(renderer.render())
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            guard pasteboard.setData(data, forType: .png) else { throw ImageError.failed }
+            notify(L("Image copied", "已复制图片"))
+        } catch {
+            notify(error.localizedDescription)
+        }
+    }
+
+    func export() {
+        guard let window, !exporting else { return }
+        let panel = NSSavePanel()
+        let format = format, scale = scale
+        panel.allowedContentTypes = [format.contentType]
+        panel.nameFieldStringValue = "Stash.\(format.rawValue)"
+        panel.beginSheetModal(for: window) { [weak self] result in
+            guard let self, result == .OK, let url = panel.url else { return }
+            self.exporting = true
+            Task {
+                defer { self.exporting = false }
+                do {
+                    let image = try self.renderer.render(scale: scale)
+                    try await Task.detached(priority: .userInitiated) {
+                        try format.encode(image).write(to: url, options: .atomic)
+                    }.value
+                    self.notify(L("Exported", "已导出"))
+                } catch {
+                    self.notify(error.localizedDescription)
+                }
+            }
+        }
+    }
+}
