@@ -193,3 +193,21 @@ private struct ImageDraft {
     let prefix = String(repeating: "👩🏾‍💻", count: 96)
     #expect(title("\n" + prefix + "e\u{301} and more") == prefix)
 }
+
+@Test func successiveSearchesRecheckBytesAndMembershipEvenAcrossConnections() throws {
+    try temporaryHistory { store in
+        let writer = try History(root: store.root)
+        var entry = try writer.insert(Entry(kind: .text, text: "Clipboard text", source: "Test"))
+        #expect(try store.list("Clip") == [entry])
+        #expect(try store.list("Clipboard") == [entry])
+        entry.favorite = true
+        try writer.update(entry)
+        #expect(try store.list("Clipboard", filter: .favorites) == [entry])
+        try writer.delete([entry.id])
+        let replacement = try writer.insert(Entry(kind: .text, text: "Clipboard replacement", source: "Test"))
+        #expect(try store.list("Clipboard") == [replacement])
+        #expect(try store.list("Clipboard", filter: .favorites).isEmpty)
+        try store.delete([replacement.id])
+        #expect(try store.list().isEmpty)
+    }
+}

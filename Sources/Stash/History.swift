@@ -79,6 +79,7 @@ final class History {
     private let files = FileManager.default
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private var previousPage = [Int64: (bytes: Data, entry: Entry)]()
     private var cachedCounts: (revision: Int32, values: [Filter: Int])?
 
     init(root: URL) throws {
@@ -137,6 +138,7 @@ final class History {
 
     func transaction(_ body: () throws -> Void) throws {
         try run("BEGIN IMMEDIATE")
+        defer { previousPage.removeAll() }
         do {
             try body()
             try run("COMMIT")
@@ -273,7 +275,31 @@ final class History {
             args.append(contentsOf: previewMatches.map(\.uuidString))
         }
         let clause = predicates.isEmpty ? "" : " WHERE " + predicates.joined(separator: " AND ")
-        return try fetch("SELECT data FROM entries" + clause + " ORDER BY stamp DESC, rowid ASC LIMIT ?", args + [limit])
+        let sql = "SELECT data, rowid FROM entries" + clause + " ORDER BY stamp DESC, rowid ASC LIMIT ?"
+        // Consecutive keystrokes often return hundreds of the same rows.
+        // Always query SQLite for order and membership. A rowid can be reused
+        // after deletion, so only reuse the decoded value for identical bytes.
+        var rows = [Entry]()
+        var next = [Int64: (bytes: Data, entry: Entry)]()
+        var byteBudget = 2 * 1024 * 1024
+        try run(sql, args + [limit]) { stmt in
+            guard let bytes = sqlite3_column_blob(stmt, 0) else { throw self.error }
+            let id = sqlite3_column_int64(stmt, 1)
+            let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 0)))
+            let entry: Entry
+            if let previous = self.previousPage[id], previous.bytes == data {
+                entry = previous.entry
+            } else {
+                entry = try self.decoder.decode(Entry.self, from: data)
+            }
+            rows.append(entry)
+            if next.count < 512, data.count <= byteBudget {
+                next[id] = (data, entry)
+                byteBudget -= data.count
+            }
+        }
+        previousPage = next
+        return rows
     }
 
     func directory(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
