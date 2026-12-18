@@ -92,7 +92,7 @@ final class TranslationPreferences {
         options.approvedDestinations = approved
     }
 
-    func engine(id: String, system: SystemEngine) throws -> TranslationEngine {
+    func engine(id: String, system: TranslationEngine) throws -> TranslationEngine {
         guard choices.contains(where: { $0.id == id }) else { throw TranslationFailure.missingModel }
         if id == "apple" { return system }
         if let plugin = plugins.first(where: { $0.id == id }) { return plugin.engine }

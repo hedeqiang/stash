@@ -149,7 +149,7 @@ struct TranslationCard: View {
             HStack {
                 if lane.pending {
                     ProgressView().controlSize(.small)
-                    Text(lane.system.job?.needsDownload == true ? localized("Allow the language pack download", "请确认下载语言包") :
+                    Text(lane.system?.job?.needsDownload == true ? localized("Allow the language pack download", "请确认下载语言包") :
                             localized("Translating…", "正在翻译…")).foregroundStyle(.secondary)
                 }
                 if lane.fallback { Text(localized("Using Apple fallback", "已退回系统翻译")).foregroundStyle(.secondary) }
@@ -169,7 +169,7 @@ struct TranslationCard: View {
                 }
             }.font(.caption)
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background { lane.system.sessionView }
+            .background { lane.system?.sessionView }
     }
 
     private func privacyPrompt(_ choice: TranslationPreferences.Choice) -> some View {

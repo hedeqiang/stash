@@ -11,7 +11,7 @@ private final class SyntheticEngine: TranslationEngine {
     func translate(_ request: TranslationRequest, receive: @escaping @MainActor (String) -> Void) async throws {
         requests.append(request)
         responses.append(receive)
-        guard respond else { throw TranslationFailure.interrupted }
+        guard respond else { receive("partial"); throw TranslationFailure.interrupted }
         receive("早")
         receive("上好。")
     }
@@ -135,4 +135,34 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     workspace.request()
     #expect(workspace.consent?.destination == "New endpoint")
     workspace.reset()
+}
+
+@MainActor @Test func fallbackReplacesPartialOutputAndIgnoresLateChunks() async {
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let provider = SyntheticEngine()
+    provider.respond = false
+    let preferences = configured(provider, suite: suite)
+    preferences.options.ask = false
+    preferences.options.fallback = true
+
+    final class FakeLocal: TranslationEngine {
+        let provider: SyntheticEngine
+        init(_ provider: SyntheticEngine) { self.provider = provider }
+        func translate(_ request: TranslationRequest, receive: @escaping @MainActor (String) -> Void) async throws {
+            receive("local")
+            provider.responses.first?("stale")
+            receive(" result")
+        }
+    }
+
+    let lane = TranslationResult(local: FakeLocal(provider))
+    var saves: [String] = []
+    let request = TranslationRequest(text: "source", source: "en", target: "zh-Hans")
+    lane.run(request, preferences: preferences, provider: "first") { _, text in saves.append(text) }
+    for _ in 0..<40 where lane.pending { await Task.yield() }
+    #expect(lane.complete)
+    #expect(lane.fallback)
+    #expect(lane.text == "local result")
+    #expect(saves == ["local result"])
 }

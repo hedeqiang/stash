@@ -5,7 +5,12 @@ import SwiftUI
 /// when a third-party source keeps emitting events after cancellation.
 @Observable @MainActor
 final class TranslationResult {
-    let system = SystemEngine()
+    private let local: TranslationEngine
+    var system: SystemEngine? { local as? SystemEngine }
+
+    init(local: TranslationEngine? = nil) {
+        self.local = local ?? SystemEngine()
+    }
     private(set) var text = ""
     private(set) var pending = false
     private(set) var complete = false
@@ -35,7 +40,7 @@ final class TranslationResult {
             }
             do {
                 do {
-                    let engine = try preferences.engine(id: provider, system: system)
+                    let engine = try preferences.engine(id: provider, system: local)
                     try await engine.translate(request) { [weak self] chunk in
                         if self?.fallback == false { append(chunk) }
                     }
@@ -45,7 +50,7 @@ final class TranslationResult {
                     guard provider != "apple", preferences.options.fallback else { throw error }
                     fallback = true
                     text = ""
-                    try await system.translate(request, receive: append)
+                    try await local.translate(request, receive: append)
                 }
                 try Task.checkCancellation()
                 guard id == generation else { return }
@@ -83,7 +88,10 @@ final class TranslationWorkspace {
     let result = TranslationResult()
     let comparison = TranslationResult()
     let isSelection: Bool
-    var sourceText: String
+    private var automaticLanguage: String
+    var sourceText: String {
+        didSet { automaticLanguage = TranslationRequest.detect(sourceText) }
+    }
     var editing: Bool
     var source = ""
     var target = ""
@@ -98,6 +106,7 @@ final class TranslationWorkspace {
     init(preferences: TranslationPreferences, text: String, isSelection: Bool,
          onSave: @escaping (String, String) -> Void) {
         self.preferences = preferences
+        automaticLanguage = TranslationRequest.detect(text)
         sourceText = text
         editing = text.isEmpty
         self.isSelection = isSelection
@@ -105,7 +114,7 @@ final class TranslationWorkspace {
         provider = preferences.defaultID
     }
 
-    var detected: String { source.isEmpty ? TranslationRequest.detect(sourceText) : source }
+    var detected: String { source.isEmpty ? automaticLanguage : source }
 
     var destination: String {
         if !target.isEmpty { return target }
