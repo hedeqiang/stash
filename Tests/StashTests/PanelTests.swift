@@ -86,10 +86,11 @@ struct PanelTests {
         }
         panel.routed = true
         app.panels.review = (panel, shown)
-        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], text: String = "") throws -> Bool {
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], text: String = "",
+                 repeated: Bool = false) throws -> Bool {
             let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                 windowNumber: panel.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
-                isARepeat: false, keyCode: code))
+                isARepeat: repeated, keyCode: code))
             return app.key(event)
         }
         let text = NSTextView(frame: .zero)
@@ -97,6 +98,8 @@ struct PanelTests {
         text.setSelectedRange(NSRange(location: 0, length: 5))
         panel.textResponder = text
         let stamp = board.changeCount
+        #expect(try key(36, repeated: true))
+        #expect(try key(76, .option, repeated: true))
         // Pass through to the native text responder without actually invoking system Copy.
         #expect(try !key(8, .command, text: "c"))
         #expect(try !key(124))
@@ -141,10 +144,11 @@ struct PanelTests {
         #expect(model.title(.action(.pause)) != Action.pause.label)
         var result: StatusChoices.Command?
         model.choose = { result = $0 }
-        func send(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], _ text: String = "") throws {
+        func send(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], _ text: String = "",
+                  repeated: Bool = false) throws {
             let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                                                      windowNumber: 0, context: nil, characters: text,
-                                                     charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+                                                     charactersIgnoringModifiers: text, isARepeat: repeated, keyCode: code))
             #expect(model.key(event))
         }
         try send(125)
@@ -152,6 +156,9 @@ struct PanelTests {
         model.highlight = .action(.pasteNext)
         try send(125)
         try send(124)
+        try send(36, repeated: true)
+        try send(21, .command, "4", repeated: true)
+        #expect(result == nil)
         try send(36)
         #expect(result == .recent(rows[1].id))
         try send(125)

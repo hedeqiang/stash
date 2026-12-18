@@ -379,12 +379,12 @@ final class StatusChoices: ObservableObject {
         if let pressed = Shortcut(event: event), let pair = shortcuts.first(where: {
             $0.value.code == pressed.code && $0.value.modifiers == pressed.modifiers
         }) {
-            choose(.action(pair.key))
+            if !event.isARepeat { choose(.action(pair.key)) }
             return true
         }
         if event.modifierFlags.intersection([.control, .option, .shift, .command]) == .command {
             if let n = Int(event.charactersIgnoringModifiers ?? ""), (1...4).contains(n), n <= recent.count {
-                choose(.recent(recent[n - 1].id))
+                if !event.isARepeat { choose(.recent(recent[n - 1].id)) }
             } else if code == 43 { choose(.action(.settings)) }
             else if code == 12 { choose(.quit) }
             else { return false }
@@ -394,7 +394,8 @@ final class StatusChoices: ObservableObject {
         let commands = main + tiles + history + footer
         switch code {
         case 36, 49, 76:
-            if let highlight { choose(highlight) }
+            guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
+            if !event.isARepeat, let highlight { choose(highlight) }
         case 48, 123...126:
             let forward = code == 124 || code == 125 || (code == 48 && !event.modifierFlags.contains(.shift))
             if let highlight, var index = commands.firstIndex(of: highlight) {

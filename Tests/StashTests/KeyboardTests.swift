@@ -57,14 +57,44 @@ struct KeyboardTests {
             try? FileManager.default.removeItem(at: root)
         }
 
-        @MainActor func key(_ code: Int, _ flags: NSEvent.ModifierFlags = [], text: String = "") throws -> Bool {
+        @MainActor func key(_ code: Int, _ flags: NSEvent.ModifierFlags = [], text: String = "",
+                            repeated: Bool = false) throws -> Bool {
             let event = try #require(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 1,
                 windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
-                isARepeat: false, keyCode: UInt16(code)
+                isARepeat: repeated, keyCode: UInt16(code)
             ))
             return app.key(event)
         }
+    }
+
+    @Test func heldKeysAndUnrelatedModifiersCannotSendAnotherItem() throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let app = f.app
+        let model = try #require(app.model)
+        model.transfer = .copy
+        let first = model.items[0]
+        model.enqueue(first)
+        let stamp = app.clipboard.board.changeCount
+        for code in [kVK_Return, kVK_ANSI_KeypadEnter] {
+            #expect(try f.key(code, repeated: true))
+            #expect(try f.key(code, .option, repeated: true))
+            #expect(try !f.key(code, .control))
+            #expect(try !f.key(code, [.shift, .option]))
+        }
+        #expect(try f.key(kVK_ANSI_1, .command, text: "1", repeated: true))
+        #expect(try !f.key(kVK_ANSI_1, [.control, .command], text: "1"))
+        #expect(try !f.key(kVK_ANSI_1, [.option, .command], text: "1"))
+        #expect(try !f.key(kVK_Space, .control))
+        #expect(try !f.key(kVK_Delete, .option))
+        #expect(app.clipboard.board.changeCount == stamp && f.alerts.isEmpty)
+        #expect(model.queue == [first.id])
+        #expect(try f.key(kVK_RightArrow, repeated: true))
+        #expect(model.selected?.text == "Two")
+        #expect(try f.key(kVK_LeftArrow))
+        #expect(try f.key(kVK_Return, .numericPad))
+        #expect(model.queue.isEmpty && f.alerts.count == 1)
     }
 
     @Test func navigationAndDismissal() throws {

@@ -367,16 +367,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard (panels.key || library), model.editingBoard == nil, NSApp.modalWindow == nil else { return false }
         let code = event.keyCode
         let flags = event.modifierFlags
+        let modifiers = flags.intersection([.command, .option, .control, .shift])
         // A context menu can preview a different item from the one selected
         // behind it. Keep text selection, scrolling and other keys in the panel.
         if let review = panels.review, review.window.isKeyWindow {
-            let modifiers = flags.intersection([.command, .option, .control, .shift])
             if code == 53 || (code == 49 && modifiers.isEmpty) || (code == 13 && modifiers == .command) {
                 panels.closePreview()
             } else if code == 8 && modifiers == .command {
                 guard !panels.previewHasSelection else { return false }
                 handle(.copy, item: review.item)
             } else if (code == 36 || code == 76) && (modifiers.isEmpty || modifiers == .option) {
+                guard !event.isARepeat else { return true }
                 handle(modifiers == .option ? .plain : .paste, item: review.item, consumeQueue: false)
             } else if code == 12 && modifiers == .command {
                 quit()
@@ -394,7 +395,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return true
         }
         if flags.contains(.command) {
+            guard modifiers == .command else { return false }
             if let n = Int(event.charactersIgnoringModifiers ?? ""), (1...9).contains(n), n <= model.items.count {
+                guard !event.isARepeat else { return true }
                 handle(.paste, item: model.items[n - 1]); return true
             }
             if code == 3 { NotificationCenter.default.post(name: .init("FocusStashSearch"), object: library); return true }
@@ -408,6 +411,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return false
         }
         if code == 36 || code == 76 {
+            guard modifiers.isEmpty || modifiers == .option else { return false }
+            guard !event.isARepeat else { return true }
             // The library's inspector always promises to paste its visible selection.
             if let entry = library ? model.selected : model.next {
                 handle(flags.contains(.option) ? .plain : .paste, item: entry)
@@ -420,8 +425,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return true
         }
         if editing { return false }
-        if code == 49, let entry = model.selected { handle(.preview, item: entry); return true }
-        if code == 51, let entry = model.selected { handle(.delete, item: entry); return true }
+        if code == 49, modifiers.isEmpty, let entry = model.selected {
+            if !event.isARepeat { handle(.preview, item: entry) }
+            return true
+        }
+        if code == 51, modifiers.isEmpty, let entry = model.selected {
+            if !event.isARepeat { handle(.delete, item: entry) }
+            return true
+        }
         if (123...126).contains(code) {
             model.move(code == 123 || code == 126 ? -1 : 1, vertical: library && code >= 125,
                        extending: library && flags.contains(.shift))
