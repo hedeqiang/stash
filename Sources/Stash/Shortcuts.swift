@@ -85,7 +85,7 @@ struct SystemHotKey: Equatable {
     init(defaults: UserDefaults = .standard, register: Register? = nil, system: (() -> [SystemHotKey])? = nil) {
         self.defaults = defaults
         self.register = register
-        // Tests that stub registration don't read this Mac's settings.
+        // Tests that replace registration don't read this Mac's settings.
         self.system = system ?? (register == nil ? SystemHotKey.enabled : { [] })
     }
 
@@ -211,9 +211,8 @@ struct ShortcutSettings: View {
     var body: some View {
         Form {
             Section {
-                EmptyView()
-            } header: {
                 Text(L("Include ⌘, ⌥ or ⌃. Press Esc to cancel. If macOS already uses a combination, choose another or change it in System Settings → Keyboard → Keyboard Shortcuts.", "需包含 ⌘、⌥ 或 ⌃，按 Esc 取消。如组合已被 macOS 占用，请更换，或前往系统设置 → 键盘 → 键盘快捷键修改。"))
+                    .font(.system(size: 12)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(Self.sections, id: \.title) { section in
                 Section(section.title) {
