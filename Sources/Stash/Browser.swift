@@ -58,7 +58,7 @@ enum ItemAction {
 
 enum Filter: Hashable {
     case all, captures, clipboard, text, links, colors, files, recordings, translations, favorites
-    case board(UUID), source(String), ocr
+    case board(UUID), source(String), ocr, smart(SmartFilter)
 
     var label: String {
         switch self {
@@ -73,6 +73,7 @@ enum Filter: Hashable {
         case .translations: L("Translations", "译文")
         case .favorites: L("Favorites", "收藏")
         case .source(let s): s
+        case .smart(let rule): rule.name
         case .ocr: L("Text in image", "含识别文字")
         case .board: L("Pinboard", "固定板")
         }

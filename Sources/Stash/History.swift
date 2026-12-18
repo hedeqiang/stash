@@ -97,6 +97,7 @@ final class History {
         try run("CREATE INDEX IF NOT EXISTS by_ocr ON entries(stamp DESC) WHERE json_extract(CAST(data AS TEXT), '$.ocr')!=''")
         try run("CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(body, tokenize='unicode61')")
         try run("CREATE TABLE IF NOT EXISTS boards(id TEXT PRIMARY KEY, data BLOB)")
+        try run("CREATE TABLE IF NOT EXISTS smart_filters(id TEXT PRIMARY KEY, data BLOB NOT NULL)")
         try run("CREATE TABLE IF NOT EXISTS committed_imports(id TEXT PRIMARY KEY)")
         try recoverImports()
         try recoverMedia()
@@ -196,6 +197,12 @@ final class History {
                 values[filter] = Int(sqlite3_column_int64($0, 0))
             }
         }
+        for rule in try smartFilters() {
+            let conditions = smartConditions(rule)
+            try run("SELECT count(*) FROM entries WHERE " + conditions.sql, conditions.arguments) { statement in
+                values[.smart(rule)] = Int(sqlite3_column_int64(statement, 0))
+            }
+        }
         cachedCounts = (revision, values)
         return values
     }
@@ -224,6 +231,10 @@ final class History {
         case .source(let name):
             predicates.append("json_extract(CAST(data AS TEXT), '$.source')=?")
             args.append(name)
+        case .smart(let rule):
+            let conditions = smartConditions(rule)
+            predicates.append(conditions.sql)
+            args += conditions.arguments
         case .board(let id):
             predicates.append("pinned=1 AND EXISTS (SELECT 1 FROM json_each(CAST(entries.data AS TEXT), '$.boards') WHERE value=?)")
             args.append(id.uuidString)
@@ -327,6 +338,62 @@ final class History {
     }
 
     func update(_ entry: Entry) throws { try transaction { try replace(entry) } }
+
+    // Share the exact WHERE clause between sidebar totals and paginated results.
+    private func smartConditions(_ rule: SmartFilter) -> (sql: String, arguments: [Any]) {
+        var parts = [String](), arguments = [Any]()
+        if let source = rule.source {
+            parts.append("json_extract(CAST(data AS TEXT), '$.source')=?")
+            arguments.append(source)
+        }
+        if let kind = rule.kind {
+            parts.append("json_extract(CAST(data AS TEXT), '$.kind')=?")
+            arguments.append(kind.rawValue)
+        }
+        if rule.requiresOCR { parts.append("json_extract(CAST(data AS TEXT), '$.ocr')!=''") }
+        if rule.favoritesOnly { parts.append("json_extract(CAST(data AS TEXT), '$.favorite')=1") }
+        return (parts.isEmpty ? "0" : parts.joined(separator: " AND "), arguments)
+    }
+
+    func smartFilters() throws -> [SmartFilter] {
+        try fetch("SELECT data FROM smart_filters ORDER BY rowid")
+    }
+
+    @discardableResult
+    func saveFilter(_ draft: SmartFilter) throws -> SmartFilter {
+        let rule = try draft.validated(against: smartFilters())
+        try run("""
+            INSERT INTO smart_filters(id,data) VALUES(?,?)
+            ON CONFLICT(id) DO UPDATE SET data=excluded.data
+            """, [rule.id.uuidString, try encoder.encode(rule)])
+        return rule
+    }
+
+    func removeFilter(_ id: UUID) throws {
+        try run("DELETE FROM smart_filters WHERE id=?", [id.uuidString])
+    }
+
+    /// Versions through beta.8 saved sources as a newline-separated preference.
+    /// Keep it until commit and tolerate a crash between commit and removal.
+    func importSourceFilters(_ defaults: UserDefaults) throws {
+        guard let old = defaults.string(forKey: "smartSources") else { return }
+        try transaction {
+            var existing = try smartFilters()
+            for source in old.split(whereSeparator: \.isNewline).map(String.init) {
+                var rule = SmartFilter.from(source)
+                guard !existing.contains(where: { $0.source == source && $0.kind == nil && !$0.requiresOCR && !$0.favoritesOnly })
+                else { continue }
+                let title = rule.name
+                var number = 2
+                while existing.contains(where: { $0.name.localizedCaseInsensitiveCompare(rule.name) == .orderedSame }) {
+                    rule.name = "\(title) (\(number))"
+                    number += 1
+                }
+                existing.append(try saveFilter(rule))
+            }
+        }
+        defaults.removeObject(forKey: "smartSources")
+    }
 
     func boards() throws -> [Board] { try fetch("SELECT data FROM boards ORDER BY rowid") }
     func save(_ board: Board, pinning entryID: UUID? = nil) throws {
