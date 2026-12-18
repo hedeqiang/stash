@@ -56,6 +56,7 @@ final class Panels {
     private var previewPlayer: AVPlayer?
     private var monitor: Any?
     private(set) var pins = [UUID: FloatingPanel]()
+    private var pinStates = [UUID: PinState]()
     var hasPins: Bool { !pins.isEmpty }
     var showing: Bool { shelf?.isVisible == true }
     var showingPreview: Bool { review?.window.isVisible == true }
@@ -63,6 +64,8 @@ final class Panels {
     var searchEditor: NSTextView? { shelf?.firstResponder as? NSTextView }
     var quickChanged: ((Bool) -> Void)?
     var quickItem: Entry? { didSet { quickChanged?(quickItem != nil) } }
+    /// Copies without a toast. The quick panel confirms in place.
+    var copyQuick: ((Entry) -> Bool)?
 
     // Lay out the actual Shelf once, without ordering a window, attaching
     // a global event monitor or visiting links while the window is hidden.
@@ -108,6 +111,12 @@ final class Panels {
         monitor = nil
         closePreview()
         shelf?.orderOut(nil)
+    }
+
+    /// Return keyboard focus to the Shelf after a confirmation closes.
+    func refocusShelf() {
+        guard showing, NSApp.modalWindow == nil else { return }
+        shelf?.makeKey()
     }
 
     func closePreview() {
@@ -186,15 +195,38 @@ final class Panels {
     }
 
     var notificationHandler: ((String) -> Void)?
+
+    static let toastFont = NSFont.systemFont(ofSize: 13)
+    static let toastPadding = CGSize(width: 18, height: 12)
+
+    /// The toast hugs its text and wraps after about 400 points.
+    static func toastSize(_ text: String) -> CGSize {
+        let bounds = (text as NSString).boundingRect(
+            with: CGSize(width: 400, height: 2000), options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: toastFont])
+        // SwiftUI can break a line a little earlier than AppKit measures.
+        return CGSize(width: max(120, ceil(bounds.width) + 4 + toastPadding.width * 2),
+                      height: ceil(bounds.height) + 2 + toastPadding.height * 2)
+    }
+
     func notify(_ text: String) {
         if let notificationHandler { notificationHandler(text); return }
         toast?.orderOut(nil)
         let frame = FloatingPanel.screen
-        let panel = FloatingPanel(Text(text).font(.body).lineLimit(4).padding().frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Ink.card), size: CGSize(width: 410, height: 94), interactive: false)
-        panel.setFrameOrigin(CGPoint(x: frame.midX - 205, y: frame.maxY - 116))
+        let size = Self.toastSize(text)
+        let view = Text(text).font(Font(Self.toastFont)).multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, Self.toastPadding.width).padding(.vertical, Self.toastPadding.height)
+            .frame(width: size.width, height: size.height).foregroundStyle(Ink.text).background(Ink.card)
+            .accessibilityHidden(true)
+        let panel = FloatingPanel(view, size: size, interactive: false, radius: 12)
+        panel.setFrameOrigin(CGPoint(x: frame.midX - size.width / 2, y: frame.maxY - 22 - size.height))
         panel.orderFrontRegardless()
         toast = panel
+        // The panel never takes focus. Read the message to VoiceOver directly.
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue
+        ])
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak panel] in panel?.orderOut(nil) }
     }
 
@@ -209,7 +241,11 @@ final class Panels {
         let size = QuickActions.size
         let frame = FloatingPanel.screen
         let panel = FloatingPanel(QuickActions(model: model, item: item, shortcut: shortcutLabel(.shelf),
-                                               close: { [weak self] in self?.hideQuick() }),
+                                               shortcuts: shortcutLabel, copy: copyQuick,
+                                               close: { [weak self] in
+                                                   // A newer capture may have replaced this panel meanwhile.
+                                                   if self?.quickItem?.id == item.id { self?.hideQuick() }
+                                               }),
                                   size: size, interactive: false, radius: 13)
         panel.setFrameOrigin(CGPoint(x: frame.minX + 32, y: frame.minY + 32))
         panel.orderFrontRegardless()
@@ -231,10 +267,13 @@ final class Panels {
         let frame = FloatingPanel.screen
         let ratio = min(1, frame.width * 0.6 / image.size.width, frame.height * 0.7 / image.size.height)
         let size = CGSize(width: max(300, image.size.width * ratio + 18), height: image.size.height * ratio + 44)
-        let panel = FloatingPanel(PinView(title: item.title, image: image) { [weak self] value, through in
+        let state = PinState()
+        // A click makes the pin key without activating Stash, so Esc and ⌘W can close it.
+        let panel = FloatingPanel(PinView(title: item.title, image: image, state: state) { [weak self] value, through in
             self?.pins[item.id]?.alphaValue = value
             self?.pins[item.id]?.ignoresMouseEvents = through
-        } close: { [weak self] in self?.unpin(item.id) }, size: size, interactive: false, radius: 12)
+        } close: { [weak self] in self?.unpin(item.id) }, size: size, radius: 12)
+        pinStates[item.id] = state
         panel.isMovableByWindowBackground = true
         panel.setFrameOrigin(CGPoint(x: frame.midX - size.width/2, y: frame.midY - size.height/2))
         setPin(panel, for: item.id)
@@ -252,8 +291,21 @@ final class Panels {
         for id in pins.keys.filter({ ids.contains($0) }) { unpin(id) }
     }
 
-    func unpin(_ id: UUID) { pins.removeValue(forKey: id)?.orderOut(nil) }
-    func restorePins() { for panel in pins.values { panel.ignoresMouseEvents = false } }
+    var keyPin: UUID? { pins.first { $0.value.isKeyWindow }?.key }
+
+    func unpin(_ id: UUID) {
+        pinStates.removeValue(forKey: id)
+        pins.removeValue(forKey: id)?.orderOut(nil)
+    }
+    func restorePins() {
+        for panel in pins.values { panel.ignoresMouseEvents = false }
+        for state in pinStates.values { state.through = false }
+    }
+}
+
+/// Shared with Panels so the menu bar can turn click-through off again.
+final class PinState: ObservableObject {
+    @Published var through = false
 }
 
 struct PinView: View {
@@ -261,24 +313,35 @@ struct PinView: View {
     let image: NSImage
     let update: (Double, Bool) -> Void
     let close: () -> Void
+    @ObservedObject var state: PinState
     @Local var opacity = 1.0
     @Local private var adjusting = false
 
-    init(title: String, image: NSImage, update: @escaping (Double, Bool) -> Void, close: @escaping () -> Void) {
+    init(title: String, image: NSImage, state: PinState = PinState(),
+         update: @escaping (Double, Bool) -> Void, close: @escaping () -> Void) {
         self.title = title
         self.image = image
+        self.state = state
         self.update = update
         self.close = close
+    }
+
+    private func clickThrough(_ on: Bool) {
+        state.through = on
+        update(opacity, on)
     }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: "pin").foregroundStyle(Ink.orange)
-                if adjusting {
+                Image(systemName: state.through ? "cursorarrow.rays" : "pin").foregroundStyle(Ink.orange)
+                if adjusting && !state.through {
                     Slider(value: $opacity, in: 0.15...1).controlSize(.small).tint(Ink.orange)
                         .accessibilityLabel(L("Opacity", "透明度"))
                         .onChange(of: opacity) { _, value in update(value, false) }
+                } else if state.through {
+                    Text(L("Click-through · restore from the menu bar", "点击穿透 · 可从菜单栏恢复")).lineLimit(1)
+                        .truncationMode(.tail).foregroundStyle(Ink.orange)
                 } else {
                     Text(L("Pinned · ", "已固定 · ") + title).lineLimit(1).truncationMode(.middle)
                 }
@@ -290,15 +353,27 @@ struct PinView: View {
                     }.frame(height: 28).contentShape(Rectangle())
                 }.help(L("Opacity", "透明度")).accessibilityLabel(L("Opacity", "透明度"))
                     .accessibilityValue(opacity.formatted(.percent))
-                Symbol("cursorarrow.rays", L("Click through · restore from menu bar", "点击穿透 · 从菜单栏恢复")) { update(opacity, true) }
-                Symbol("xmark", L("Close", "关闭"), close)
+                Symbol("cursorarrow.rays", L("Click through · restore from menu bar", "点击穿透 · 从菜单栏恢复")) { clickThrough(true) }
+                Symbol("xmark", L("Close", "关闭"), shortcut: "Esc", close)
             }.font(.system(size: 12)).padding(.leading, 12).padding(.trailing, 6).frame(height: 35)
             Image(nsImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 8))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, 9).padding(.bottom, 9)
         }.buttonStyle(.plain).foregroundStyle(Ink.text)
             .background(Ink.base, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
+            .overlay {
+                // Clicks pass to the app below. Mark the pin so it does not look stuck.
+                if state.through {
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.orange, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                } else {
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line)
+                }
+            }
+            .contextMenu {
+                Toggle(L("Click through", "点击穿透"), isOn: Binding(get: { state.through }, set: clickThrough))
+                Button(L("Close", "关闭"), action: close)
+            }
+            .accessibilityAction(named: Text(L("Close", "关闭")), close)
     }
 }
 
@@ -307,18 +382,44 @@ struct QuickActions: View {
     @ObservedObject var model: Browser
     let item: Entry
     var shortcut: String?
+    var shortcuts: (Action) -> String? = { _ in nil }
+    var copy: ((Entry) -> Bool)?
     var close: () -> Void
     @Local var hovering = false
     @Local var selected = ItemAction.copy
+    @Local var copied = false
+
+    private func perform(_ command: ItemAction) {
+        guard command == .copy, let copy else { close(); model.act(command, item); return }
+        guard !copied else { return }
+        // Fall back to the regular command, which explains a failure.
+        guard copy(item) else { close(); model.act(.copy, item); return }
+        // Confirm in place, then get out of the way.
+        copied = true
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: L("Copied", "已复制"), .priority: NSAccessibilityPriorityLevel.high.rawValue
+        ])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { close() }
+    }
+
+    /// Only shortcuts that work while this panel is showing.
+    private func help(_ label: String, _ command: ItemAction) -> String {
+        switch command {
+        case .edit: Symbol.help(label, shortcuts(.edit))
+        case .pin: Symbol.help(label, shortcuts(.pin))
+        default: label
+        }
+    }
 
     private func action(_ icon: String, _ label: String, _ command: ItemAction) -> some View {
         let active = selected == command
-        return Button { close(); model.act(command, item) } label: {
-            Image(systemName: icon).font(.system(size: 13, weight: .medium))
-                .foregroundStyle(active ? Ink.orange : Ink.text)
+        let done = command == .copy && copied
+        return Button { perform(command) } label: {
+            Image(systemName: done ? "checkmark" : icon).font(.system(size: 13, weight: done ? .bold : .medium))
+                .foregroundStyle(done ? Ink.success : active ? Ink.orange : Ink.text)
                 .frame(maxWidth: .infinity).frame(height: 32).contentShape(Rectangle())
-                .background(active ? Ink.adaptive(0x35221B, 0xFFE9DB) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-        }.accessibilityLabel(label).help(label)
+                .background(active ? Ink.engaged : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+        }.accessibilityLabel(done ? L("Copied", "已复制") : label).help(help(label, command))
             .onHover { inside in
                 if inside { selected = command }
                 else if selected == command { selected = .copy }
@@ -342,13 +443,15 @@ struct QuickActions: View {
                 action("square.on.square", L("Copy", "复制"), .copy)
                 action("arrow.down.to.line", L("Save", "保存"), .save)
                 action("pencil", Action.edit.label, .edit)
-                action("pin", Action.pin.label, .pin)
+                action(Action.pin.icon, Action.pin.label, .pin)
                 action("text.alignleft", Action.text.label, .ocr)
                 action("character.bubble", Action.translate.label, .translate)
             }
             HStack(spacing: 7) {
-                Circle().fill(Ink.success).frame(width: 7)
-                Text(L("On your Shelf · drag into any app", "已加入 Shelf · 可直接拖出")).lineLimit(1)
+                if copied { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Ink.success) }
+                else { Circle().fill(Ink.success).frame(width: 7) }
+                Text(copied ? L("Copied · on your Shelf", "已复制 · 已在 Shelf 中")
+                     : L("On your Shelf · drag into any app", "已加入 Shelf · 可直接拖出")).lineLimit(1)
                 Spacer(minLength: 0)
                 if let shortcut { Text(shortcut).foregroundStyle(Ink.muted) }
             }.font(.system(size: 11.5)).frame(height: 18).padding(.horizontal, 6)
@@ -397,13 +500,22 @@ final class StatusChoices: ObservableObject {
     func title(_ choice: Command) -> String {
         switch choice {
         case .action(.text): L("Grab text (OCR)", "屏幕取字 (OCR)")
-        case .action(.pause): paused ? L("Resume clipboard history", "继续记录剪贴板") : L("Pause clipboard history", "暂停记录剪贴板")
+        case .action(.pause): L("Pause clipboard history", "暂停记录剪贴板")
         case .action(.pasteNext): transfer.title(queued: true, deleted: queueHeadDeleted)
         case .action(.library): Action.library.label + "…"
         case .action(let action): action.label
         case .restore: L("Restore pinned controls", "恢复悬浮窗口操作")
         case .quit: L("Quit Stash", "退出 Stash")
         case .recent: ""
+        }
+    }
+
+    /// Pause and Ignore next copy are switches, shown with a checkmark.
+    func isOn(_ choice: Command) -> Bool? {
+        switch choice {
+        case .action(.pause): paused
+        case .action(.skip): skip
+        default: nil
         }
     }
 
@@ -540,18 +652,22 @@ struct StatusSheet: View {
     @ViewBuilder private func row(_ command: StatusChoices.Command, icons: Bool = false) -> some View {
         let action: Action? = { if case .action(let value) = command { return value }; return nil }()
         let selected = choices.highlight == command
+        let on = choices.isOn(command)
         Button { choices.choose(command) } label: {
             HStack(spacing: 8) {
                 Group {
                     if icons, let action {
                         if action == .text { Text("T").font(.system(size: 15, weight: .medium)) }
-                        else { Image(systemName: action == .selection ? "character.bubble" : action.icon) }
-                    } else if action == .skip && choices.skip { Image(systemName: "checkmark") }
-                    else { Color.clear }
+                        else { Image(systemName: action.icon) }
+                    } else if on == true {
+                        Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(Ink.orange)
+                    } else { Color.clear }
                 }.frame(width: 18, height: 18).foregroundStyle(Ink.text.opacity(0.88))
                 Text(choices.title(command)).font(.system(size: 13)).foregroundStyle(Ink.text)
                 Spacer(minLength: 4)
-                if let action, let shortcut = choices.shortcuts[action]?.label ?? (action == .settings ? "⌘," : nil) {
+                if command == .action(.pause) && choices.paused {
+                    Text(L("until resumed", "直到恢复")).font(.system(size: 12)).foregroundStyle(Ink.muted).lineLimit(1)
+                } else if let action, let shortcut = choices.shortcuts[action]?.label ?? (action == .settings ? "⌘," : nil) {
                     Text(shortcut).font(.system(size: 12)).foregroundStyle(Ink.muted).lineLimit(1)
                 }
             }.padding(.horizontal, 8).frame(height: rowHeight)
@@ -559,6 +675,8 @@ struct StatusSheet: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(choices.title(command))
+        .accessibilityAddTraits(on == nil ? [] : .isToggle)
+        .accessibilityValue(on.map { $0 ? L("On", "开") : L("Off", "关") } ?? "")
         .stashSelection(selected)
         .onHover { hover(command, $0) }
         .id(command)

@@ -393,3 +393,43 @@ struct PanelTests {
         return try #require(canvas.cgImage(forProposedRect: nil, context: nil, hints: nil))
     }
 }
+
+extension PanelTests {
+    @Test func escapeAndCommandWCloseOnlyTheFocusedPin() throws {
+        _ = NSApplication.shared
+        let app = App(isolated: true)
+        let first = PreviewKeyPanel(EmptyView(), size: CGSize(width: 200, height: 120))
+        let second = PreviewKeyPanel(EmptyView(), size: CGSize(width: 200, height: 120))
+        defer { first.close(); second.close() }
+        let a = UUID(), b = UUID()
+        app.panels.setPin(first, for: a)
+        app.panels.setPin(second, for: b)
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws -> Bool {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: code))
+            return app.key(event)
+        }
+        #expect(try !key(53))
+        first.routed = true
+        #expect(try !key(53, .shift))
+        #expect(try key(53))
+        #expect(app.panels.pins[a] == nil && app.panels.pins[b] === second)
+        first.routed = false
+        second.routed = true
+        #expect(try key(13, .command))
+        #expect(!app.panels.hasPins)
+    }
+
+    @Test func toastsFitTheirTextAndStatusSwitchesReportTheirState() {
+        let short = Panels.toastSize("Copied")
+        let long = Panels.toastSize(String(repeating: "Clipboard history paused — copies aren’t saved. ", count: 4))
+        #expect(short.width < 200 && short.height < 50)
+        #expect(long.width <= 400 + 4 + 36)
+        #expect(long.height >= short.height + 30, "\(short) \(long)")
+        let paused = StatusChoices(recent: [], paused: true, skip: false, history: true, pins: false, queued: false)
+        #expect(paused.isOn(.action(.pause)) == true && paused.isOn(.action(.skip)) == false)
+        #expect(paused.isOn(.action(.library)) == nil)
+        #expect(paused.title(.action(.pause)) == L("Pause clipboard history", "暂停记录剪贴板"))
+    }
+}

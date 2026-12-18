@@ -38,7 +38,7 @@ enum Action: String, CaseIterable {
         case .record: "record.circle"
         case .text: "text.viewfinder"
         case .translate: "character.bubble"
-        case .selection: "selection.pin.in.out"
+        case .selection: "text.cursor"
         case .input: "keyboard"
         case .library: "square.grid.2x2"
         case .pause: "pause.circle"
@@ -46,7 +46,7 @@ enum Action: String, CaseIterable {
         case .settings: "slider.horizontal.3"
         case .edit: "pencil"
         case .preview: "eye"
-        case .pin: "pin"
+        case .pin: "pip"
         case .pasteNext: "list.number"
         }
     }
@@ -78,6 +78,38 @@ enum Filter: Hashable {
         case .board: L("Pinboard", "固定板")
         }
     }
+
+    /// Captures are everything Stash or the screen produced as media: screenshots,
+    /// recordings and copied images. Clipboard is every other copy except
+    /// translations, so no item counts in both groups.
+    static let captureKinds: [Kind] = [.screenshot, .image, .recording]
+    static let typeFilters: [Filter] = [.captures, .clipboard, .text, .links, .colors, .files, .recordings, .translations]
+
+    var kinds: [Kind]? {
+        switch self {
+        case .captures: Self.captureKinds
+        case .clipboard: Kind.allCases.filter { !Self.captureKinds.contains($0) && $0 != .translation }
+        case .text: Kind.allCases.filter(\.isText)
+        case .links: [.link]
+        case .colors: [.color]
+        case .files: [.file]
+        case .recordings: [.recording]
+        case .translations: [.translation]
+        default: nil
+        }
+    }
+
+    /// Type totals from per-kind counts. Empty groups are left out.
+    static func totals(_ kinds: [Kind: Int]) -> [Filter: Int] {
+        var values = [Filter: Int]()
+        let all = kinds.values.reduce(0, +)
+        if all > 0 { values[.all] = all }
+        for filter in typeFilters {
+            let count = filter.kinds?.reduce(0) { $0 + kinds[$1, default: 0] } ?? 0
+            if count > 0 { values[filter] = count }
+        }
+        return values
+    }
 }
 
 enum TransferMode {
@@ -100,6 +132,8 @@ final class Browser: ObservableObject {
     private var switchingScope = false
     @Published var query = "" { didSet { if !switchingScope && oldValue != query { reload(reset: true) } } }
     @Published var filter = Filter.all { didSet { if !switchingScope && oldValue != filter { reload(reset: true) } } }
+    /// The Shelf's pinboard scope. Its type segments filter within this board.
+    @Published var pinboard: UUID? { didSet { if !switchingScope && oldValue != pinboard { reload(reset: true) } } }
     @Published private(set) var items: [Entry] = []
     @Published var selection: UUID?
 
@@ -113,6 +147,8 @@ final class Browser: ObservableObject {
     var scrollTarget: ScrollTarget { ScrollTarget(page: pageRevision, selection: selection) }
     @Published var boards: [Board] = []
     @Published private(set) var counts = [Filter: Int]()
+    /// Shelf segment totals for the current pinboard and search.
+    @Published private(set) var scopedCounts = [Filter: Int]()
     @Published var queue: [UUID] = [] {
         didSet { if queueHeadDeleted && oldValue.first != queue.first { queueHeadDeleted = false } }
     }
@@ -144,7 +180,12 @@ final class Browser: ObservableObject {
     @Published var historyPaused = false
     var resumeHistory: () -> Void = {}
     var enablePaste: () -> Void = {}
-    var library = false
+    /// Fixed per instance. The Shelf and the Library each own one Browser.
+    var library: Bool
+    /// The Library's context menu queues items on the Shelf's paste queue.
+    weak var pasteQueue: Browser?
+    var queueOwner: Browser { pasteQueue ?? self }
+    var shortcutLabel: (Action) -> String? = { _ in nil }
     var launch: (Action) -> Void = { _ in }
     var act: (ItemAction, Entry) -> Void = { _, _ in }
     var failed: (String) -> Void = { _ in }
@@ -182,8 +223,9 @@ final class Browser: ObservableObject {
     }
     private var count = 100
     private var previewSearch: AnyCancellable?
-    init(_ store: History) {
+    init(_ store: History, library: Bool = false) {
         self.store = store
+        self.library = library
         reload(reset: true)
         previewSearch = store.linkPreviews.searchChanged.sink { [weak self] in
             guard let self, !query.isEmpty else { return }
@@ -196,9 +238,9 @@ final class Browser: ObservableObject {
     // Shelf starts from the newest page. Changing both fields independently
     // would first fetch an intermediate scope the user never sees.
     func openShelf() {
-        library = false
         switchingScope = true
         if filter != .all { filter = .all }
+        if pinboard != nil { pinboard = nil }
         if !query.isEmpty { query = "" }
         switchingScope = false
         reload(reset: true)
@@ -208,15 +250,26 @@ final class Browser: ObservableObject {
         do {
             let savedBoards = try store.boards()
             if boards != savedBoards { boards = savedBoards }
+            // Another window can remove the board this one is showing.
+            switchingScope = true
+            if let id = pinboard, !savedBoards.contains(where: { $0.id == id }) { pinboard = nil }
+            if case .board(let id) = filter, !savedBoards.contains(where: { $0.id == id }) { filter = .all }
+            switchingScope = false
             let totals = try store.counts()
             if counts != totals { counts = totals }
+            previewMatches = store.linkPreviews.matches(query)
+            if !library {
+                let scoped = query.isEmpty && pinboard == nil
+                    ? totals : try store.scopedCounts(query, board: pinboard, previewMatches: previewMatches)
+                if scopedCounts != scoped { scopedCounts = scoped }
+            }
             if reset {
                 count = library ? 500 : 100
                 if !multi.isEmpty { multi.removeAll() }
                 resetNavigation()
             }
-            previewMatches = store.linkPreviews.matches(query)
-            let filtered = try store.list(query, limit: count + 1, filter: filter, previewMatches: previewMatches)
+            let filtered = try store.list(query, limit: count + 1, filter: filter, board: pinboard,
+                                          previewMatches: previewMatches)
             if hasMore != (filtered.count > count) { hasMore = filtered.count > count }
             if reset { pageRevision &+= 1 }
             items = Array(filtered.prefix(count))
@@ -227,6 +280,7 @@ final class Browser: ObservableObject {
                 if selection != next { selection = next }
             }
         } catch {
+            switchingScope = false
             // Return and the numbered shortcuts must never send results from
             // an earlier query. An explicitly ordered paste queue is separate.
             resetNavigation()
@@ -319,17 +373,17 @@ final class Browser: ObservableObject {
         act(.paste, item)
     }
 
+    /// In queue mode a click only toggles queue membership. The keyboard
+    /// selection stays where it was, so Space and the arrows keep their place.
     func choose(_ item: Entry) {
-        library = false
         resetNavigation()
         multi.removeAll()
+        if queuing { enqueue(item); return }
         selection = item.id
-        if queuing { enqueue(item) }
     }
 
     func chooseInLibrary(_ item: Entry, extending: Bool = NSEvent.modifierFlags.contains(.command),
                          range: Bool = NSEvent.modifierFlags.contains(.shift)) {
-        library = true
         preferredColumn = nil
         if range, let index = items.firstIndex(where: { $0.id == item.id }) {
             extendSelection(to: index)
@@ -382,11 +436,13 @@ final class Browser: ObservableObject {
             if remove {
                 try store.removeBoard(board.id)
                 if filter == .board(board.id) { filter = .all }
+                if pinboard == board.id { pinboard = nil }
             } else {
                 try store.save(board, pinning: editingBoard?.id == board.id ? pinOnSave : nil)
             }
             editingBoard = nil
             reload()
+            onChange()
         } catch { failed(error.localizedDescription) }
     }
 
@@ -412,7 +468,7 @@ final class Browser: ObservableObject {
 
     private func drag(for item: Entry) -> Drag {
         let origin: UUID?
-        if case .board(let id) = filter { origin = id } else { origin = nil }
+        if case .board(let id) = filter { origin = id } else { origin = pinboard }
         return Drag(session: dragSession, item: item.id, origin: origin)
     }
 

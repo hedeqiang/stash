@@ -15,8 +15,9 @@ import Testing
             try store.insert(entry)
         }
         let cases: [(Filter, Set<Kind>)] = [
-            (.captures, [.screenshot, .image]), (.text, [.text, .rich, .code]),
-            (.clipboard, [.image, .text, .rich, .code, .link, .color, .file]),
+            // A copied image is a capture, never also a clipboard item.
+            (.captures, [.screenshot, .image, .recording]), (.text, [.text, .rich, .code]),
+            (.clipboard, [.text, .rich, .code, .link, .color, .file]),
             (.links, [.link]), (.colors, [.color]), (.files, [.file]),
             (.recordings, [.recording]), (.translations, [.translation]),
             (.ocr, [.image]), (.favorites, [.rich]), (.source(source), [.color]), (.board(board.id), [.screenshot])

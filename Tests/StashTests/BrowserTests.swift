@@ -159,8 +159,7 @@ import Testing
                                        text: "Day \(day) • \(i)", source: "Notes"))
             }
         }
-        let model = Browser(store)
-        model.library = true
+        let model = Browser(store, library: true)
         model.libraryColumns = 3
         let items = model.items
         model.selection = items[2].id
@@ -186,8 +185,10 @@ import Testing
 @MainActor @Test func openingShelfPublishesOneFreshPageWithoutResettingQueuedItems() throws {
     try temporaryHistory { store in
         let link = try store.insert(Entry(kind: .link, text: "https://example.org/reading", source: "Safari"))
+        let board = Board(name: "Reading", color: 2)
+        try store.save(board, pinning: link.id)
         let model = Browser(store)
-        model.library = true
+        model.pinboard = board.id
         model.filter = .links
         model.query = "reading"
         model.multi = [link.id]
@@ -201,7 +202,7 @@ import Testing
         #expect(model.queue == [link.id])
         #expect(model.multi.isEmpty)
         #expect(model.selection == newest.id)
-        #expect(!model.library && model.filter == .all && model.query.isEmpty)
+        #expect(model.pinboard == nil && model.filter == .all && model.query.isEmpty)
         model.query = "reading"
         #expect(model.selection == link.id)
         #expect(pages.count == 2)
@@ -270,4 +271,94 @@ import Testing
         browser.openShelf()
         #expect(browser.scrollTarget.selection == top.id && browser.scrollTarget.page != point.page)
     }
+}
+
+@MainActor @Test func shelfTypesFilterWithinThePinboardAndCountTheScope() throws {
+    try temporaryHistory { store in
+        let board = Board(name: "Bugs", color: 0)
+        try store.save(board)
+        let shot = try store.insert(Entry(kind: .screenshot, text: "Checkout shot", source: "Safari", boards: [board.id]))
+        let movie = try store.insert(Entry(kind: .recording, text: "Checkout repro", source: "Safari", boards: [board.id]))
+        let note = try store.insert(Entry(kind: .text, text: "Checkout steps", source: "Notes", favorite: true, boards: [board.id]))
+        try store.insert(Entry(kind: .text, text: "Groceries", source: "Notes"))
+        try store.insert(Entry(kind: .image, text: "Copied photo", source: "Preview"))
+        let shelf = Browser(store)
+        #expect(shelf.scopedCounts[.all] == 5 && shelf.scopedCounts[.captures] == 3 && shelf.scopedCounts[.clipboard] == 2)
+        shelf.pinboard = board.id
+        #expect(Set(shelf.items.map(\.id)) == [shot.id, movie.id, note.id])
+        #expect(shelf.scopedCounts[.all] == 3 && shelf.scopedCounts[.captures] == 2 && shelf.scopedCounts[.text] == 1)
+        #expect(shelf.scopedCounts[.favorites] == 1 && shelf.scopedCounts[.links] == nil)
+        shelf.filter = .captures
+        #expect(Set(shelf.items.map(\.id)) == [shot.id, movie.id])
+        shelf.query = "repro"
+        #expect(shelf.items.map(\.id) == [movie.id])
+        #expect(shelf.scopedCounts[.all] == 1 && shelf.scopedCounts[.captures] == 1 && shelf.scopedCounts[.text] == nil)
+        // Sidebar totals stay global.
+        #expect(shelf.counts[.all] == 5 && shelf.counts[.board(board.id)] == 3)
+        // Removing the board elsewhere returns the Shelf to its Inbox.
+        try store.removeBoard(board.id)
+        shelf.reload()
+        #expect(shelf.pinboard == nil && shelf.items.map(\.id) == [movie.id])
+    }
+}
+
+@MainActor @Test func shelfAndLibraryKeepIndependentScopes() throws {
+    try temporaryHistory { store in
+        let link = try store.insert(Entry(kind: .link, text: "https://example.org/a", source: "Safari"))
+        let note = try store.insert(Entry(kind: .text, text: "Note", source: "Notes"))
+        let shelf = Browser(store), library = Browser(store, library: true)
+        library.filter = .links
+        library.query = "example"
+        library.chooseInLibrary(link, extending: false)
+        shelf.filter = .text
+        shelf.openShelf()
+        #expect(library.filter == .links && library.query == "example" && library.multi == [link.id])
+        #expect(shelf.selection == note.id && shelf.filter == .all)
+        library.pasteQueue = shelf
+        library.queueOwner.enqueue(link)
+        #expect(shelf.queue == [link.id] && library.queue.isEmpty)
+    }
+}
+
+@MainActor @Test func queueModeClicksToggleMembershipWithoutMovingTheSelection() throws {
+    try temporaryHistory { store in
+        let first = try store.insert(Entry(kind: .text, text: "First", source: "Notes"))
+        let second = try store.insert(Entry(kind: .text, text: "Second", source: "Notes"))
+        let shelf = Browser(store)
+        #expect(shelf.selection == second.id)
+        shelf.queuing = true
+        shelf.choose(first)
+        shelf.choose(second)
+        #expect(shelf.queue == [first.id, second.id] && shelf.selection == second.id)
+        shelf.choose(first)
+        #expect(shelf.queue == [second.id] && shelf.selection == second.id)
+        let queued = Card(model: shelf, item: second, index: 0), unqueued = Card(model: shelf, item: first, index: 1)
+        #expect(queued.selected && queued.position == 0 && queued.cursor)
+        #expect(!unqueued.selected && !unqueued.cursor)
+        shelf.queuing = false
+        shelf.choose(first)
+        #expect(shelf.selection == first.id)
+    }
+}
+
+@Test func singleFileCardsUseTheSingularLabel() {
+    #expect(Entry(kind: .file, text: "/tmp/a.pdf", source: "Finder").kindLabel == L("File", "文件"))
+    #expect(Entry(kind: .file, text: "/tmp/a.pdf\n/tmp/b.pdf", source: "Finder").kindLabel == Kind.file.title)
+    #expect(Entry(kind: .text, text: "x", source: "Notes").kindLabel == Kind.text.title)
+}
+
+@MainActor @Test func inspectorDescribesUsageAndShowsContentByType() throws {
+    #expect(Detail.pasted(0) == L("Never", "从未") && Detail.pasted(1) == L("Once", "1 次"))
+    #expect(Detail.pasted(5) == "5" + L(" times", " 次"))
+    #expect(Detail.colorFormats("#5B8DEF") == "#5B8DEF\nrgb(91, 141, 239)\nhsl(220, 82%, 65%)")
+    #expect(Detail.colorFormats("#FFFFFF80")?.hasSuffix("hsl(0, 0%, 100%) · 50%") == true)
+    #expect(Detail.colorFormats("blue") == nil)
+    let code = Detail.content(Entry(kind: .code, text: "git switch -c", source: "Terminal"))
+    #expect(code.count == 1 && code[0].mono && code[0].text == "git switch -c")
+    let translation = Detail.content(Entry(kind: .translation, text: "你好", source: "Stash", original: "Hello"))
+    #expect(translation.map(\.text) == ["Hello", "你好"])
+    let files = Detail.content(Entry(kind: .file, text: "/a.pdf\n/b.pdf", source: "Finder"))
+    #expect(files.first?.title == L("Paths", "路径") && files.first?.mono == true)
+    #expect(Detail.content(Entry(kind: .screenshot, text: "Shot", source: "App")).isEmpty)
+    #expect(Detail.content(Entry(kind: .text, text: String(repeating: "a", count: 5000), source: "Notes"))[0].text.count == 4001)
 }
