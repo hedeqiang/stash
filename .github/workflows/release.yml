@@ -1,0 +1,95 @@
+name: Sign, notarize and release Stash
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag on the default branch, e.g. v1.0.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  test:
+    if: github.repository == 'hedeqiang/stash'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: source
+        name: Require a tagged commit from the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git merge-base --is-ancestor HEAD "refs/remotes/origin/$DEFAULT_BRANCH"
+          Scripts/release.sh preflight "$RELEASE_TAG"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Test Swift modules and the R2 download handler
+        run: |
+          Scripts/test.sh
+          node --test Sources/StashShare/Worker/worker.test.mjs
+
+  release:
+    needs: test
+    runs-on: macos-latest
+    timeout-minutes: 75
+    environment: release
+    permissions:
+      contents: write
+    env:
+      TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the tested commit
+        env:
+          TESTED_COMMIT: ${{ needs.test.outputs.commit }}
+        run: test "$(git rev-parse HEAD)" = "$TESTED_COMMIT"
+      - name: Build, sign, notarize, staple and verify universal app
+        env:
+          DEVELOPER_ID_P12_B64: ${{ secrets.DEVELOPER_ID_P12_B64 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_API_KEY_B64: ${{ secrets.NOTARY_API_KEY_B64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          CLOUD_PROFILE_B64: ${{ secrets.CLOUD_PROFILE_B64 }}
+        run: Scripts/release.sh package "$RELEASE_TAG"
+      - name: Verify release assets and publish to GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: Scripts/release.sh publish "$RELEASE_TAG"
+      - name: Update the Homebrew cask on the default branch when opted in
+        if: vars.PUBLISH_HOMEBREW == 'true' && !contains(env.RELEASE_TAG, '-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          test "$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)" = "$RELEASE_TAG"
+          path="repos/$GITHUB_REPOSITORY/contents/Casks/stash.rb"
+          options=()
+          if sha=$(gh api "$path" --jq '.sha' 2>/dev/null); then
+            options+=(-f "sha=$sha")
+          fi
+          gh api --silent --method PUT "$path" -f "branch=$DEFAULT_BRANCH" \
+            -f "message=brew: update Stash $RELEASE_TAG" \
+            -f "content=$(base64 < dist/stash.rb | tr -d '\n')" "${options[@]}"

@@ -1,5 +1,8 @@
 name: Build and test
 on: [push, pull_request]
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -10,4 +13,5 @@ jobs:
       - name: Check native-only dependency policy
         run: swift package dump-package | python3 -c 'import json,sys; assert not json.load(sys.stdin)["dependencies"], "review and allowlist licenses before adding dependencies"'
       - run: Scripts/test.sh
+      - run: node --test Sources/StashShare/Worker/worker.test.mjs
       - run: Scripts/build.sh

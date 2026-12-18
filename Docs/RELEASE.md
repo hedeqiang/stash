@@ -1,0 +1,45 @@
+# Stash 发布手册
+
+本地运行 `Scripts/build.sh` 默认使用临时签名。这个产物用于开发验证。公开下载版由 [release.yml](../.github/workflows/release.yml) 在 macOS 上生成。缺少签名或公证凭据时，流程会停止，不会发布开发版本。
+
+## 发布前
+
+1. 用 `Scripts/test.sh` 和 `node --test Sources/StashShare/Worker/worker.test.mjs` 验证候选提交，再按 [路线图](ROADMAP.md) 检查对应阶段的真机、权限、性能和升级结果。
+2. 在 `Resources/Info.plist` 中设置三段数字形式的 `CFBundleShortVersionString`，递增 `CFBundleVersion`。标签包含前缀 `v`。预发布标签可以添加 `-alpha.1`、`-beta.1` 或 `-rc.1` 等后缀，数字部分须与应用版本匹配。
+3. 新建 GitHub Actions 的 `release` 环境，限制可发布的分支和标签，并为签名环境设置审核。证书和密钥只存环境 Secrets。参阅 [GitHub 的 Apple 签名指南](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications)。
+
+| 名称 | 类型 | 值 |
+| --- | --- | --- |
+| `APPLE_TEAM_ID` | Variable | Apple Developer 团队的十位 ID |
+| `DEVELOPER_ID_P12_B64` | Secret | Developer ID Application 证书及私钥导出的加密 PKCS#12，Base64 编码 |
+| `DEVELOPER_ID_P12_PASSWORD` | Secret | PKCS#12 导出密码 |
+| `NOTARY_API_KEY_B64` | Secret | 可用于公证的 App Store Connect 团队 API 私钥文件，Base64 编码 |
+| `NOTARY_KEY_ID` | Secret | 上述 API 密钥 ID |
+| `NOTARY_ISSUER` | Secret | 上述团队 API 的签发者 UUID |
+| `CLOUD_PROFILE_B64` | 可选 Secret | 允许使用生产 CloudKit 容器的 Developer ID 描述文件，Base64 编码 |
+| `PUBLISH_HOMEBREW` | 可选 Variable | 值为 `true` 时，将最新稳定版的校验和与下载地址提交到默认分支的 `Casks/stash.rb` |
+
+CloudKit 版还需为 `com.hedeqiang.stash` 启用 iCloud 与 CloudKit，关联 `iCloud.com.hedeqiang.stash`，将 CloudKit 架构部署至生产，并确认两台 Mac 使用同一账号时能同步。传入描述文件后，发布脚本会检查已打包的文件和容器 entitlement。省略该 Secret 时不应将构建标为已验证支持 iCloud。
+
+## 构建与分发
+
+`Scripts/release.sh preflight v0.1.0` 只做本地标签格式与版本核对，请将示例版本替换为候选版本。将通过验证的提交合入默认分支后，推送对应版本标签将触发正式发布流程。也可在 Actions 手动运行发布工作流并填入现有标签。手动运行不会创建标签。
+
+测试通过后，签名任务在新的临时钥匙串中导入证书并匹配团队，构建 arm64 和 x86_64 通用应用。脚本检查签名、时间戳和加固运行时，使用 [Apple 公证服务](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) 并将公证票据装订至应用。它重新解压最终 ZIP，检查架构、Gatekeeper 和票据，再次确认远端标签指向已测试提交，最后通过 GitHub CLI 发布。预发布版本会标记为 prerelease，不会成为 Latest 或更新稳定版 Cask。
+
+每次发布包含 `Stash-<version>.zip`、`SHA256SUMS` 和 `stash.rb`。把前两个文件下载至同一目录后运行 `shasum -a 256 -c SHA256SUMS`。安装前检查解压出的应用，运行 `xcrun stapler validate Stash.app` 和 `spctl --assess --type execute --verbose Stash.app`。
+
+如果公证被拒，使用输出的提交 ID 和对应团队身份查看 `xcrun notarytool log`。若发布上传失败，先检查 GitHub 草稿及已有资产。脚本不会覆盖已发布的同名版本。修正应用后应使用新版本和新标签。
+
+## Homebrew
+
+所有版本都会生成带 SHA-256 的 [Homebrew Cask](https://docs.brew.sh/Cask-Cookbook)。默认只附在 Release 上，适合经审核后合入 `Casks/stash.rb`。若启用 `PUBLISH_HOMEBREW`，仓库需允许 Actions 在默认分支创建提交。保护规则阻止写入时，已发布的 Release 保留，可单独将其 `stash.rb` 作为变更提交审阅。
+
+首个稳定版 Cask 合入后，可将本仓库用作 [自定义 Tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap)。
+
+```sh
+brew tap hedeqiang/stash https://github.com/hedeqiang/stash.git
+brew install --cask hedeqiang/stash/stash
+```
+
+升级时使用 `brew update` 和 `brew upgrade --cask hedeqiang/stash/stash`。
