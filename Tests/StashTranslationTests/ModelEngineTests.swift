@@ -161,20 +161,25 @@ private final class LocalModelServer {
     func engine(_ service: ModelService) -> ModelEngine {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
-        config.timeoutIntervalForResource = 8
+        config.timeoutIntervalForResource = 45
         return ModelEngine(service: service, key: "fake-test-key", configuration: config)
     }
 
-    func wait(until condition: () throws -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(4)
+    // These functional checks share the main actor with Vision and first-window
+    // setup. A cold hosted Mac can spend several seconds in either operation.
+    func wait(_ phase: String, until condition: () throws -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(20)
         while try !condition() {
-            guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
+            guard ContinuousClock.now < deadline else {
+                Issue.record("Loopback timed out during \(phase)")
+                throw URLError(.timedOut)
+            }
             try await Task.sleep(for: .milliseconds(5))
         }
     }
 
     func readRequest(_ format: ModelService.Format, models: Bool = false) async throws -> Data {
-        try await wait {
+        try await wait("accept") {
             client = accept(listener, nil, nil)
             return client >= 0
         }
@@ -184,7 +189,7 @@ private final class LocalModelServer {
         var buffer = [UInt8](repeating: 0, count: 4096)
         var header = ""
         var body = Data()
-        try await wait {
+        try await wait("request body") {
             let size = recv(client, &buffer, buffer.count, MSG_DONTWAIT)
             if size < 0, errno == EWOULDBLOCK { return false }
             guard size > 0, bytes.count < 65536 else { throw URLError(.badServerResponse) }
@@ -220,7 +225,7 @@ private final class LocalModelServer {
     }
 
     func expectDisconnect() async throws {
-        try await wait {
+        try await wait("disconnect") {
             var byte: UInt8 = 0
             let count = recv(client, &byte, 1, MSG_DONTWAIT)
             return count == 0 || (count < 0 && errno == ECONNRESET)
@@ -281,7 +286,7 @@ func loopbackModelDiscoveryAndTranslation(format: ModelService.Format) async thr
     try await Task.sleep(for: .milliseconds(10))
     #expect(chunks.isEmpty)
     try server.send(first.suffix(from: split))
-    try await server.wait { chunks == ["你"] }
+    try await server.wait("first streaming event") { chunks == ["你"] }
     let terminal = format == .openAI ? "[DONE]" : #"{"type":"message_stop"}"#
     try server.send(event("好") + "data: \(terminal)\r\n\r\n")
     try await translation.value
@@ -319,7 +324,7 @@ func loopbackModelDiscoveryAndTranslation(format: ModelService.Format) async thr
     defer { task.cancel() }
     _ = try await server.readRequest(.openAI)
     try server.send(server.streamHeaders + "data: {\"choices\":[{\"delta\":{\"content\":\"early\"}}]}\n\n")
-    try await server.wait { received == "early" }
+    try await server.wait("first streaming event") { received == "early" }
     task.cancel()
     try await server.expectDisconnect()
     do {
