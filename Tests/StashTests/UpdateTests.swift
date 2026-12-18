@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Stash
 
@@ -596,4 +597,52 @@ private final class SigningFixture {
     // Changing the bundle after signing breaks the seal.
     let tampered = try fixture.archive("tampered", signedBy: first, marker: "0.1.0-beta.12\n", tamper: true)
     #expect(throws: UpdateIssue.invalidApplication) { try prepare(tampered, trust: .preview(leaf: first)) }
+}
+
+// MARK: - Interface
+
+@MainActor
+private func renderUpdateView<V: View>(_ name: String, _ view: V, appearance: NSAppearance.Name) async throws -> CGSize {
+    let size = NSHostingView(rootView: view).fittingSize
+    let panel = FloatingPanel(view, size: size, interactive: false, radius: 14)
+    panel.appearance = NSAppearance(named: appearance)
+    defer { panel.contentView = nil; panel.close() }
+    let host = try #require(panel.contentView)
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(60))
+    host.layoutSubtreeIfNeeded()
+    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let png = try #require(bitmap.representation(using: .png, properties: [:]))
+    #expect(png.count > 2_500)
+    if let folder = ProcessInfo.processInfo.environment["STASH_SNAPSHOTS"], !folder.isEmpty {
+        let directory = URL(fileURLWithPath: folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try png.write(to: directory.appendingPathComponent(name + ".png"), options: .atomic)
+    }
+    return size
+}
+
+@MainActor
+@Test func updateNoticeAndProgressRender() async throws {
+    let notice = UpdateNoticeView(title: "Stash 0.1.0-beta.12 is available",
+                                  detail: "You have 0.1.0-beta.11. Stash will verify the download and restart.",
+                                  primary: "Install and Restart", install: {}, later: {}, skip: {})
+    for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+        let size = try await renderUpdateView("UpdateNotice-\(appearance == .aqua ? "Light" : "Dark")", notice, appearance: appearance)
+        #expect(size.width == 420 && size.height > 90 && size.height < 220)
+    }
+    let progress = UpdateProgress()
+    progress.title = "Downloading Stash 0.1.0-beta.12…"
+    progress.fraction = 0
+    progress.downloading = true
+    progress.downloaded(4_200_000, of: 18_600_000)
+    #expect(progress.title == UpdateProgressText.downloading(4_200_000, of: 18_600_000))
+    #expect(abs((progress.fraction ?? 0) - 4.2 / 18.6) < 0.0001)
+    _ = try await renderUpdateView("UpdateProgress", UpdateProgressView(progress: progress) {}, appearance: .aqua)
+    // A late progress callback must not overwrite the verification step.
+    progress.downloading = false
+    progress.title = "Verifying the download…"
+    progress.downloaded(5_000_000, of: 18_600_000)
+    #expect(progress.title == "Verifying the download…")
 }

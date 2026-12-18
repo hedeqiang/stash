@@ -537,7 +537,7 @@ enum UpdateProgressText {
 final class UpdateProgress: ObservableObject {
     @Published var title = ""
     @Published var fraction: Double?
-    fileprivate var downloading = false
+    var downloading = false
 
     func downloaded(_ received: Int64, of total: Int64) {
         guard downloading, total > 0 else { return }
@@ -546,7 +546,7 @@ final class UpdateProgress: ObservableObject {
     }
 }
 
-private struct UpdateProgressView: View {
+struct UpdateProgressView: View {
     @ObservedObject var progress: UpdateProgress
     let cancel: () -> Void
 
@@ -565,7 +565,7 @@ private struct UpdateProgressView: View {
     }
 }
 
-private struct UpdateNoticeView: View {
+struct UpdateNoticeView: View {
     let title: String
     let detail: String
     let primary: String
@@ -586,7 +586,7 @@ private struct UpdateNoticeView: View {
                 Button(L("Skip This Version", "跳过此版本"), action: skip)
                 Spacer()
                 Button(L("Later", "稍后"), action: later).keyboardShortcut(.cancelAction)
-                Button(primary, action: install).keyboardShortcut(.defaultAction)
+                Button(primary, action: install).keyboardShortcut(.defaultAction).buttonStyle(Primary(height: 24))
             }
         }.padding(16).frame(width: 420).background(Ink.card)
             .accessibilityElement(children: .contain).accessibilityLabel(title)
