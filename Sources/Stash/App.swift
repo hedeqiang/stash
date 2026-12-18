@@ -234,7 +234,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .library:
             model.library = true
             model.reload(reset: true)
-            libraryWindow = showWindow(libraryWindow, title: L("Stash Library", "Stash 资料库"), size: CGSize(width: 1260, height: 785), content: Library(model: model))
+            libraryWindow = showWindow(libraryWindow, title: L("Stash Library", "Stash 资料库"), size: CGSize(width: 1380, height: 846), unified: true, content: Library(model: model))
         case .settings: showSettings()
         case .pause:
             clipboard.paused.toggle()
@@ -341,16 +341,24 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func showSettings(_ page: Page = .general) {
         let content = SettingsView(page: page, cloud: cloud, shortcuts: shortcuts, translation: translation, store: store,
                                    cleanup: { [weak self] in self?.cleanup($0) }, notify: { [weak self] in self?.panels.notify($0) })
-        settingsWindow = showWindow(settingsWindow, title: L("Stash Settings", "Stash 设置"), size: CGSize(width: 846, height: 650), content: content)
+        settingsWindow = showWindow(settingsWindow, title: L("Stash Settings", "Stash 设置"), size: CGSize(width: 1024, height: 782), unified: true, content: content)
     }
 
-    private func showWindow<V: View>(_ old: NSWindow?, title: String, size: CGSize, content: V) -> NSWindow {
+    private func showWindow<V: View>(_ old: NSWindow?, title: String, size: CGSize, unified: Bool = false, content: V) -> NSWindow {
         let frame = FloatingPanel.screen
         let size = CGSize(width: min(size.width, frame.width - 40), height: min(size.height, frame.height - 50))
         let window = old ?? NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.title = title
         let host = NSHostingView(rootView: content)
+        if unified {
+            window.styleMask.insert(.fullSizeContentView)
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
+            window.isMovableByWindowBackground = true
+            host.safeAreaRegions = []
+        }
         host.sizingOptions = [.minSize]
         window.contentView = host
         if old == nil { window.center() }

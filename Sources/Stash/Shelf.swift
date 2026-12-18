@@ -74,9 +74,10 @@ struct Symbol: View {
 }
 
 struct Primary: ButtonStyle {
+    var height: CGFloat = 30
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-            .padding(.horizontal, 14).frame(height: 30)
+            .padding(.horizontal, 14).frame(height: height)
             .background(Ink.action.opacity(configuration.isPressed ? 0.65 : 1), in: RoundedRectangle(cornerRadius: 7))
     }
 }
@@ -127,12 +128,9 @@ struct EntryPreview: View {
     }
     @ViewBuilder private var bitmap: some View {
         if let image = NSImage(contentsOf: full ? store.url(item) : store.url(item, "thumb.png")) {
-            if full { Image(nsImage: image).resizable().scaledToFit() }
-            else {
-                GeometryReader { bounds in
-                    Image(nsImage: image).resizable().scaledToFill()
-                        .frame(width: bounds.size.width, height: bounds.size.height).clipped()
-                }
+            GeometryReader { bounds in
+                Image(nsImage: image).resizable().scaledToFit()
+                    .frame(width: bounds.size.width, height: bounds.size.height)
             }
         } else if item.kind.isPicture { Image(systemName: "photo") }
     }
@@ -147,6 +145,7 @@ struct EntryPreview: View {
                 color
                 if compact {
                     Text(item.text).font(.system(size: 14, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white).shadow(color: .black.opacity(0.8), radius: 2)
                 } else {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.text); Text(colorInfo)

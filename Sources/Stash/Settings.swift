@@ -28,6 +28,15 @@ enum Preferences {
     static var days: Int { defaults.object(forKey: "retention") as? Int ?? 30 }
     static var folder: URL { URL(fileURLWithPath: defaults.string(forKey: "folder") ?? NSHomeDirectory() + "/Pictures/Stash") }
     static var format: ImageFormat { ImageFormat(rawValue: defaults.string(forKey: "format") ?? "") ?? .png }
+    static func storage(at root: URL) async -> String {
+        let size = await Task.detached { () -> Int64 in
+            let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey])
+            var total: Int64 = 0
+            while let url = files?.nextObject() as? URL { total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+            return total
+        }.value
+        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
     static func appearance(_ style: String) {
         switch style {
         case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -139,30 +148,42 @@ struct SettingsView: View {
     @AppStorage("onDemand") var onDemand = false
     @Local var launch = SMAppService.mainApp.status == .enabled
     @Local var diskUsage = ""
-
-    var body: some View {
+    @Environment(\.colorScheme) private var scheme
+    private var dark: Bool { scheme == .dark }
+    private var tabs: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            Text(page.title).font(.system(size: 13, weight: .semibold)).frame(height: 36)
+            HStack(spacing: 6) {
                 ForEach(Page.allCases, id: \.self) { tab in
                     Button { page = tab } label: {
                         VStack(spacing: 6) {
-                            Image(systemName: tab.icon).font(.system(size: 18))
-                            Text(tab.title).font(.system(size: 11))
-                        }.frame(width: 81, height: 58).contentShape(Rectangle())
-                            .background(page == tab ? Color.secondary.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                            Image(systemName: tab.icon).font(.system(size: 14))
+                            Text(tab.title).font(.system(size: 12))
+                        }.frame(width: 92, height: 56).contentShape(Rectangle())
+                            .foregroundStyle(page == tab ? Color.primary : dark ? Ink.muted : Color.secondary)
+                            .background(page == tab ? (dark ? Ink.selected : Color.black.opacity(0.08)) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 9))
                     }.buttonStyle(.plain).accessibilityAddTraits(page == tab ? .isSelected : [])
                 }
-            }.padding(.vertical, 10)
-            Divider()
+            }
+        }.padding(.bottom, 11).frame(maxWidth: .infinity)
+            .background(dark ? Ink.rgb(0x17181C) : Color(nsColor: .windowBackgroundColor))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            tabs
+            (dark ? Ink.rgb(0x24252A) : Color(nsColor: .separatorColor)).frame(height: 1)
             Group {
                 switch page {
                 case .translate: translation.settingsView
                 case .cloud: CloudView(link: cloud)
                 case .shortcuts: ShortcutSettings(shortcuts: shortcuts)
-                default: Form { form }.formStyle(.grouped)
+                default: Form { form }.formStyle(.grouped).scrollContentBackground(.hidden)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }.frame(minWidth: 790, minHeight: 560).tint(Ink.action)
+            .background(dark ? Ink.rgb(0x131418) : Color(nsColor: .windowBackgroundColor))
             .onAppear { permissions.check() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in permissions.check() }
     }
@@ -244,14 +265,7 @@ struct SettingsView: View {
                 Button(L("Reveal history folder", "显示历史目录")) { NSWorkspace.shared.open(store.root) }
                 Button(L("Clear unpinned history…", "清空未固定历史…"), role: .destructive) { cleanup(true) }
             }.task {
-                let root = store.root
-                let size = await Task.detached { () -> Int64 in
-                    let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey])
-                    var total: Int64 = 0
-                    while let url = files?.nextObject() as? URL { total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
-                    return total
-                }.value
-                diskUsage = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+                diskUsage = await Preferences.storage(at: store.root)
             }
         case .privacy:
             DiagnosticsView()
