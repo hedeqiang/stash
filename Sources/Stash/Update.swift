@@ -583,7 +583,7 @@ struct UpdateNoticeView: View {
                 }
             }
             HStack {
-                Button(L("Skip This Version", "跳过此版本"), action: skip)
+                Button(L("Skip this version", "跳过此版本"), action: skip)
                 Spacer()
                 Button(L("Later", "稍后"), action: later).keyboardShortcut(.cancelAction)
                 Button(primary, action: install).keyboardShortcut(.defaultAction).buttonStyle(Primary(height: 24))
@@ -613,6 +613,7 @@ struct UpdateSettingsRows: View {
 enum Updater {
     private static var checkTask: Task<Void, Never>?
     private static var automaticTask: Task<Void, Never>?
+    private static var automaticGeneration: UUID?
     private static var progressPanel: NSPanel?
     private static let progress = UpdateProgress()
     private static var notice: NSPanel?
@@ -639,11 +640,13 @@ enum Updater {
     /// Quiet when up to date or offline. Only a successful check counts toward the daily limit.
     static func checkAutomatically() {
         guard settings.isDue(), checkTask == nil, automaticTask == nil, notice == nil, pendingNotice == nil else { return }
+        let generation = UUID()
+        automaticGeneration = generation
         automaticTask = Task {
             let session = UpdateClient().session()
             defer {
                 session.invalidateAndCancel()
-                automaticTask = nil
+                if automaticGeneration == generation { automaticTask = nil }
             }
             guard let plan = try? await UpdatePlan.resolve(in: session), !Task.isCancelled else { return }
             settings.lastChecked = .now
@@ -658,6 +661,7 @@ enum Updater {
         guard checkTask == nil else { progressPanel?.makeKeyAndOrderFront(nil); return }
         automaticTask?.cancel()
         automaticTask = nil
+        automaticGeneration = nil
         dismissNotice()
         checkTask = Task {
             let session = UpdateClient().session()
@@ -786,10 +790,10 @@ enum Updater {
         switch plan {
         case .install:
             detail += " " + L("Stash will verify the download and restart.", "Stash 会验证下载的应用并重启。")
-            primary = L("Install and Restart", "安装并重启")
+            primary = L("Install and restart", "安装并重启")
         case .manual(_, let reason):
             detail += " " + reason
-            primary = L("Open Release Page", "打开发布页")
+            primary = L("Open release page", "打开发布页")
         case .current, .noStable:
             pendingNotice = nil
             return

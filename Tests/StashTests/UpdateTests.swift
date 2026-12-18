@@ -627,7 +627,7 @@ private func renderUpdateView<V: View>(_ name: String, _ view: V, appearance: NS
 @Test func updateNoticeAndProgressRender() async throws {
     let notice = UpdateNoticeView(title: "Stash 0.1.0-beta.12 is available",
                                   detail: "You have 0.1.0-beta.11. Stash will verify the download and restart.",
-                                  primary: "Install and Restart", install: {}, later: {}, skip: {})
+                                  primary: "Install and restart", install: {}, later: {}, skip: {})
     for appearance in [NSAppearance.Name.darkAqua, .aqua] {
         let size = try await renderUpdateView("UpdateNotice-\(appearance == .aqua ? "Light" : "Dark")", notice, appearance: appearance)
         #expect(size.width == 420 && size.height > 90 && size.height < 220)
