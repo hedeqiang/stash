@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 
 struct ServiceEditor: View {
@@ -36,7 +37,7 @@ struct ServiceEditor: View {
     private var changed: Bool { draft != stored || newKey != nil }
     private var valid: Bool {
         !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        (!draft.enabled || hasModel || eraseKey) && (try? draft.endpoint()) != nil && !catalog.loading
+        catalog.canSave(draft, newKey: newKey) && (try? draft.endpoint()) != nil
     }
     private var hasModel: Bool {
         !draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -92,7 +93,7 @@ struct ServiceEditor: View {
                         modelSelector
                     } accessory: {
                         if catalog.loading {
-                            icon("xmark", localized("Cancel loading", "取消加载")) { catalog.reset() }
+                            icon("xmark", localized("Cancel loading", "取消加载")) { catalog.cancel() }
                         } else {
                             icon("arrow.clockwise", localized("Refresh models", "刷新模型列表")) { loadModels(open: true) }
                         }
@@ -226,6 +227,7 @@ struct ServiceEditor: View {
     }
 
     private func save() {
+        guard valid else { return }
         do {
             var service = draft
             if makeDefault { service.enabled = true }
@@ -382,12 +384,13 @@ final class ModelCatalog {
     typealias Loader = @MainActor (ModelService, String) async throws -> [String]
 
     enum Problem: Equatable {
-        case key, access, unavailable, empty, invalidAddress, keychain, offline, connection
+        case key, access, unavailable, empty, invalidAddress, keychain, offline, rateLimit, connection
 
         init(_ error: Error) {
             switch error as? TranslationFailure {
             case .invalidKey, .http(401): self = .key
             case .http(403): self = .access
+            case .http(429): self = .rateLimit
             case .http(404), .http(405), .http(501): self = .unavailable
             case .missingModel: self = .empty
             case .invalidEndpoint: self = .invalidAddress
@@ -406,6 +409,7 @@ final class ModelCatalog {
             case .invalidAddress: localized("Enter a valid base URL.", "请先填写有效的接口地址。")
             case .keychain: TranslationFailure.keychain.localizedDescription
             case .offline: localized("Offline. Reconnect and try again.", "网络不可用，请联网后重试。")
+            case .rateLimit: localized("Too many requests. Try again later.", "请求过于频繁，请稍后重试。")
             case .connection: localized("Could not load models. Check the address and retry.", "获取模型失败，请检查地址后重试。")
             }
         }
@@ -416,17 +420,33 @@ final class ModelCatalog {
     private(set) var loading = false
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var account: String?
+    @ObservationIgnored private var keyDigest: SHA256.Digest?
 
     static func requiresKey(_ service: ModelService) -> Bool {
         guard let preset = service.preset else { return false }
         return preset.id != "ollama" && preset.keyAccount == service.keyAccount
     }
 
-    func reset() {
+    func canSave(_ service: ModelService, newKey: String?) -> Bool {
+        guard !loading else { return false }
+        if newKey == "" { return true } // Explicit removal also disables a service that requires a key.
+        if newKey != nil, problem == .key || problem == .access { return false }
+        let hasModel = !service.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasModel || (!service.enabled && newKey == nil)
+    }
+
+    func cancel() {
         task?.cancel()
         task = nil
         generation = UUID()
         loading = false
+    }
+
+    func reset() {
+        cancel()
+        account = nil
+        keyDigest = nil
         names = []
         problem = nil
     }
@@ -436,7 +456,17 @@ final class ModelCatalog {
                   let engine = ModelEngine(service: service, key: key)
                   return try await engine.models()
               }, completed: @escaping @MainActor () -> Void = {}) {
-        reset()
+        // Keep the last successful list through transient failures, scoped to
+        // this exact endpoint, format and credential without retaining the key.
+        let digest = SHA256.hash(data: Data(key.utf8))
+        if account != service.keyAccount || keyDigest != digest {
+            reset()
+            account = service.keyAccount
+            keyDigest = digest
+        } else {
+            cancel()
+            problem = nil
+        }
         guard (try? service.endpoint()) != nil else { problem = .invalidAddress; return }
         guard !key.isEmpty || !Self.requiresKey(service) else { problem = .key; return }
         loading = true
@@ -455,7 +485,12 @@ final class ModelCatalog {
                 completed()
             } catch {
                 guard let self, generation == token, !Task.isCancelled else { return }
-                problem = Problem(error)
+                let failure = Problem(error)
+                switch failure {
+                case .offline, .connection, .rateLimit: break
+                default: names = []
+                }
+                problem = failure
                 loading = false
                 task = nil
             }
@@ -517,6 +552,9 @@ struct ModelChoices: View {
                             }
                         }.padding(5)
                     }.frame(height: CGFloat(min(8, models.count) * 32 + 8))
+                        .onChange(of: query) {
+                            if let first = matches.first { proxy.scrollTo(first, anchor: .top) }
+                        }
                         .onChange(of: highlight, initial: true) { _, value in
                             if let value { proxy.scrollTo(value) }
                         }

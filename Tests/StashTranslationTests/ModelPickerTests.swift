@@ -92,4 +92,50 @@ struct ModelPickerTests {
         #expect(!sent)
         #expect(catalog.names.isEmpty && !catalog.loading)
     }
+
+    @Test func refreshingRetainsChoicesOnlyForTheSameAccountAndKey() async throws {
+        let catalog = ModelCatalog()
+        var service = ModelService.presets[0]
+        let success: ModelCatalog.Loader = { _, _ in ["alpha", "beta"] }
+        let limited: ModelCatalog.Loader = { _, _ in throw TranslationFailure.http(429) }
+        catalog.load(service, key: "one", loader: success)
+        try await ready(catalog)
+        catalog.load(service, key: "one", loader: limited)
+        #expect(catalog.names == ["alpha", "beta"])
+        catalog.cancel()
+        #expect(!catalog.loading && catalog.names == ["alpha", "beta"])
+        catalog.load(service, key: "one", loader: limited)
+        try await ready(catalog)
+        #expect(catalog.problem == .rateLimit)
+        #expect(catalog.names == ["alpha", "beta"])
+        catalog.load(service, key: "two", loader: success)
+        #expect(catalog.names.isEmpty)
+        try await ready(catalog)
+        service.baseURL = "https://proxy.invalid/v1"
+        catalog.load(service, key: "two", loader: success)
+        #expect(catalog.names.isEmpty)
+        try await ready(catalog)
+        service.format = .anthropic
+        catalog.load(service, key: "two", loader: limited)
+        try await ready(catalog)
+        #expect(catalog.names.isEmpty)
+    }
+
+    @Test func savingAReplacementKeyRequiresAChosenModelAndNoAuthenticationFailure() async throws {
+        let catalog = ModelCatalog()
+        var service = ModelService.presets[0]
+        #expect(!catalog.canSave(service, newKey: "replacement"))
+        service.model = "alpha"
+        catalog.load(service, key: "replacement", loader: { _, _ in ["alpha"] })
+        #expect(!catalog.canSave(service, newKey: "replacement"))
+        try await ready(catalog)
+        #expect(catalog.canSave(service, newKey: "replacement"))
+        for status in [401, 403] {
+            catalog.load(service, key: "replacement", loader: { _, _ in throw TranslationFailure.http(status) })
+            try await ready(catalog)
+            #expect(catalog.names.isEmpty)
+            #expect(!catalog.canSave(service, newKey: "replacement"))
+            #expect(catalog.canSave(service, newKey: ""))
+        }
+    }
 }
