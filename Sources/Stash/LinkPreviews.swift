@@ -41,6 +41,16 @@ final class LinkPreviews: ObservableObject {
     enum State {
         case loading, loaded(LinkMetadata), failed
     }
+    private struct Row {
+        let url: URL
+        let state: State
+        let previous: LinkMetadata?
+
+        var metadata: LinkMetadata? {
+            if case .loaded(let page) = state { return page }
+            return previous
+        }
+    }
     private struct Job {
         let id: UUID
         let url: URL
@@ -53,7 +63,7 @@ final class LinkPreviews: ObservableObject {
     private var waiting = [Job]()
     private var running = [UUID: (token: UUID, task: Task<Void, Never>)]()
     private var completed = [UUID]()
-    @Published private var rows = [UUID: (url: URL, state: State)]()
+    @Published private var rows = [UUID: Row]()
     @Published private(set) var automatic = false
     let searchChanged = PassthroughSubject<Void, Never>()
     private var labels = [UUID: String]()
@@ -92,8 +102,8 @@ final class LinkPreviews: ObservableObject {
     }
 
     func metadata(for item: Entry) -> LinkMetadata? {
-        if case .loaded(let value) = state(for: item) { return value }
-        return nil
+        guard let row = rows[item.id], row.url == item.webURL else { return nil }
+        return row.metadata
     }
 
     func request(_ item: Entry, manual: Bool = false) {
@@ -105,9 +115,12 @@ final class LinkPreviews: ObservableObject {
             guard automatic, url.query == nil, url.fragment == nil,
                   state(for: item) == nil, waiting.count < 48 else { return }
         }
-        remove(item.id)
+        // Keep the last successful result searchable while the same page
+        // refreshes. A different address must never reuse its predecessor.
+        let previous = metadata(for: item)
+        if previous == nil { remove(item.id) }
         let job = Job(id: item.id, url: url)
-        rows[item.id] = (url, .loading)
+        rows[item.id] = Row(url: url, state: .loading, previous: previous)
         if manual { waiting.insert(job, at: 0) } else { waiting.append(job) }
         drain()
     }
@@ -121,14 +134,16 @@ final class LinkPreviews: ObservableObject {
                 let result = try? await loader(job.url)
                 guard let self, !Task.isCancelled, self.running[job.id]?.token == job.token else { return }
                 self.running[job.id] = nil
-                self.rows[job.id] = (job.url, result.flatMap {
-                    $0 == LinkMetadata() ? nil : State.loaded($0)
-                } ?? .failed)
+                let page = result == LinkMetadata() ? nil : result
+                let previous = page == nil ? self.rows[job.id]?.metadata : nil
+                self.rows[job.id] = Row(url: job.url, state: page.map(State.loaded) ?? .failed,
+                                        previous: previous)
+                self.completed.removeAll { $0 == job.id }
                 self.completed.append(job.id)
-                if let result {
-                    let text = [result.title, result.summary].compactMap(Entry.safeLabel)
+                if let page {
+                    let text = [page.title, page.summary].compactMap(Entry.safeLabel)
                         .joined(separator: "\n").lowercased()
-                    if !text.isEmpty { self.labels[job.id] = text }
+                    self.labels[job.id] = text.isEmpty ? nil : text
                 }
                 self.trimCache()
                 self.searchChanged.send()
@@ -142,14 +157,18 @@ final class LinkPreviews: ObservableObject {
         var bytes = 0
         var retained = 0
         for id in completed.reversed() {
-            if case .loaded(let value) = rows[id]?.state {
+            if let value = rows[id]?.metadata {
                 bytes += (value.image?.count ?? 0) + (value.icon?.count ?? 0)
             }
             if bytes > 12 * 1024 * 1024 || retained == 64 { break }
             retained += 1
         }
         for id in completed.prefix(completed.count - retained) {
-            rows[id] = nil
+            if let row = rows[id], case .loading = row.state {
+                rows[id] = Row(url: row.url, state: .loading, previous: nil)
+            } else {
+                rows[id] = nil
+            }
             labels[id] = nil
         }
         completed.removeFirst(completed.count - retained)
@@ -290,7 +309,9 @@ struct WebActions: View {
                     Button(L("Open in browser", "浏览器打开")) { NSWorkspace.shared.open(url) }
                 }.buttonStyle(.link).foregroundStyle(Ink.rgb(0x9FBBFA)).font(.system(size: 12, weight: .medium))
                 if case .failed = previews.state(for: item) {
-                    Text(L("No preview available. You can still copy the link.", "未能获取预览，仍可复制链接。"))
+                    Text(previews.metadata(for: item) == nil
+                         ? L("No preview available. You can still copy the link.", "未能获取预览，仍可复制链接。")
+                         : L("Refresh failed. Showing the previous preview.", "刷新失败，保留上次预览。"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } else {

@@ -162,4 +162,92 @@ struct LinkPreviewTests {
         #expect(started == 3)
         #expect(links.allSatisfy { pages.state(for: $0) == nil })
     }
+
+    @Test func refreshingKeepsTheSelectedSearchResultUntilFreshDataArrives() async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = try History(root: root)
+        let item = try store.insert(link())
+        let browser = Browser(store)
+        let pages = store.linkPreviews
+        let original = LinkMetadata(title: "旅行清单", summary: "Northern lights", image: Data([0x01]))
+        var count = 0
+        pages.connect(defaults) { _ in
+            count += 1
+            switch count {
+            case 1: return original
+            case 2: throw URLError(.timedOut)
+            case 3: return LinkMetadata()
+            case 4: return LinkMetadata(title: "Arctic itinerary")
+            default: return LinkMetadata(image: Data([0x02]))
+            }
+        }
+        func waitForRequest() async throws {
+            for _ in 0..<100 {
+                if case .loading = pages.state(for: item) {
+                    try await Task.sleep(for: .milliseconds(5))
+                } else { return }
+            }
+            Issue.record("Preview request failed to finish")
+        }
+        pages.request(item, manual: true)
+        try await waitForRequest()
+        browser.query = "旅行"
+        #expect(browser.selection == item.id)
+        for _ in 0..<2 {
+            pages.request(item, manual: true)
+            pages.request(item, manual: true)
+            #expect(pages.metadata(for: item) == original && browser.selection == item.id)
+            try await waitForRequest()
+            guard case .failed = pages.state(for: item) else { Issue.record("Missing retry action"); return }
+            #expect(pages.matches("northern") == [item.id] && browser.selection == item.id)
+            #expect(pages.metadata(for: item) == original)
+        }
+        #expect(count == 3)
+        pages.request(item, manual: true)
+        try await waitForRequest()
+        #expect(browser.items.isEmpty && pages.matches("northern").isEmpty)
+        browser.query = "arctic"
+        #expect(browser.selection == item.id)
+        pages.request(item, manual: true)
+        try await waitForRequest()
+        #expect(browser.selection == nil && pages.matches("arctic").isEmpty)
+        #expect(pages.metadata(for: item)?.image == Data([0x02]))
+        #expect(try store.item(item.id)?.text == item.text)
+    }
+
+    @Test func refreshingDoesNotBypassTheCacheBudgetOrRecoverClearedContent() async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let pages = LinkPreviews()
+        let first = link("https://example.org/one")
+        let second = link("https://example.org/two")
+        var visits = 0
+        pages.connect(defaults) { url in
+            visits += 1
+            if visits == 2 {
+                try? await Task.sleep(for: .seconds(5))
+                return LinkMetadata(title: "Should not return")
+            }
+            return LinkMetadata(title: url.lastPathComponent, image: Data(count: 7 * 1024 * 1024))
+        }
+        pages.request(first, manual: true)
+        for _ in 0..<100 where pages.metadata(for: first) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(pages.metadata(for: first)?.title == "one")
+        pages.request(first, manual: true)
+        for _ in 0..<100 where visits < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        pages.request(second, manual: true)
+        for _ in 0..<100 where pages.metadata(for: second) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(pages.metadata(for: second)?.title == "two")
+        #expect(pages.metadata(for: first) == nil && pages.matches("one").isEmpty)
+        pages.clear()
+        await Task.yield()
+        #expect(pages.metadata(for: first) == nil && pages.matches("two").isEmpty)
+    }
 }

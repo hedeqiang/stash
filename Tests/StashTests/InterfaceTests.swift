@@ -152,7 +152,11 @@ struct InterfaceTests {
         let item = try #require(browser.selected)
         let previews = store.linkPreviews
         var requests = [URL]()
-        previews.connect(defaults) { url in requests.append(url); return metadata }
+        previews.connect(defaults) { url in
+            requests.append(url)
+            if requests.count > 1 { throw URLError(.notConnectedToInternet) }
+            return metadata
+        }
         previews.setAutomatic(true)
         try await render("Link-Fallback", 720, 400, EntryPreview(item: item, store: store, full: true), defaults)
         #expect(requests.isEmpty)
@@ -168,6 +172,16 @@ struct InterfaceTests {
         defaults.set(false, forKey: "grid")
         try await render("Link-List", 940, 630, Library(model: browser), defaults)
         #expect(requests == [item.webURL])
+        browser.query = "Stash"
+        previews.request(item, manual: true)
+        for _ in 0..<100 {
+            if case .failed = previews.state(for: item) { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(previews.metadata(for: item) == metadata)
+        #expect(browser.selection == item.id)
+        try await render("Link-Offline", 940, 630, Library(model: browser), defaults)
+        #expect(requests == [item.webURL, item.webURL])
     }
 
     private func appFixture(in root: URL) throws -> URL {
