@@ -97,8 +97,9 @@ enum TransferMode {
 @MainActor
 final class Browser: ObservableObject {
     let store: History
-    @Published var query = "" { didSet { if oldValue != query { reload(reset: true) } } }
-    @Published var filter = Filter.all { didSet { if oldValue != filter { reload(reset: true) } } }
+    private var switchingScope = false
+    @Published var query = "" { didSet { if !switchingScope && oldValue != query { reload(reset: true) } } }
+    @Published var filter = Filter.all { didSet { if !switchingScope && oldValue != filter { reload(reset: true) } } }
     @Published private(set) var items: [Entry] = []
     @Published var selection: UUID?
     @Published var boards: [Board] = []
@@ -183,24 +184,37 @@ final class Browser: ObservableObject {
     }
     private var previewMatches = [UUID]()
 
+    // Shelf starts from the newest page. Changing both fields independently
+    // would first fetch an intermediate scope the user never sees.
+    func openShelf() {
+        library = false
+        switchingScope = true
+        if filter != .all { filter = .all }
+        if !query.isEmpty { query = "" }
+        switchingScope = false
+        reload(reset: true)
+    }
+
     func reload(reset: Bool = false) {
         do {
-            boards = try store.boards()
+            let savedBoards = try store.boards()
+            if boards != savedBoards { boards = savedBoards }
             let totals = try store.counts()
             if counts != totals { counts = totals }
             if reset {
                 count = library ? 500 : 100
-                multi.removeAll()
+                if !multi.isEmpty { multi.removeAll() }
                 resetNavigation()
             }
             previewMatches = store.linkPreviews.matches(query)
             let filtered = try store.list(query, limit: count + 1, filter: filter, previewMatches: previewMatches)
-            hasMore = filtered.count > count
+            if hasMore != (filtered.count > count) { hasMore = filtered.count > count }
             items = Array(filtered.prefix(count))
             if !multi.isEmpty { multi.formIntersection(items.map(\.id)) }
             if reset || !items.contains(where: { $0.id == selection }) {
                 resetNavigation()
-                selection = items.first(where: { multi.contains($0.id) })?.id ?? items.first?.id
+                let next = multi.isEmpty ? items.first?.id : items.first(where: { multi.contains($0.id) })?.id
+                if selection != next { selection = next }
             }
         } catch { failed(error.localizedDescription) }
     }

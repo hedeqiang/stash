@@ -327,10 +327,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .shelf:
             if !panels.showing {
                 if monitoring { poll() }
-                model.library = false
-                model.filter = .all
-                model.query = ""
-                model.reload(reset: true)
+                model.openShelf()
                 refreshTransferMode()
                 panels.hideQuick()
             }

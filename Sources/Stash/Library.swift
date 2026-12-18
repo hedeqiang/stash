@@ -169,15 +169,35 @@ struct Library: View {
         max(1, Int((width + cellGap) / (cellWidth + cellGap)))
     }
 
+    struct Day: Identifiable {
+        let id: Date
+        let items: ArraySlice<Entry>
+    }
+
+    // History returns newest first. Find the next boundary once per local
+    // day, including the 23- and 25-hour days around daylight saving time.
+    static func sections(_ items: [Entry], calendar: Calendar = .current) -> [Day] {
+        var result = [Day]()
+        var start = items.startIndex
+        while start < items.endIndex {
+            let day = calendar.startOfDay(for: items[start].date)
+            var end = start + 1
+            while end < items.endIndex && items[end].date >= day { end += 1 }
+            result.append(Day(id: day, items: items[start..<end]))
+            start = end
+        }
+        return result
+    }
+
     var content: some View {
-        let days = Dictionary(grouping: model.items) { Calendar.current.startOfDay(for: $0.date) }
+        let days = Self.sections(model.items)
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(days.keys.sorted(by: >), id: \.self) { day in
-                        Text(Self.dayName(day)).foregroundStyle(Ink.muted).font(.system(size: 12, weight: .medium))
+                    ForEach(days) { day in
+                        Text(Self.dayName(day.id)).foregroundStyle(Ink.muted).font(.system(size: 12, weight: .medium))
                         LazyVGrid(columns: grid ? [GridItem(.adaptive(minimum: Self.cellWidth), spacing: Self.cellGap)] : [GridItem(.flexible())], spacing: 14) {
-                            ForEach(days[day] ?? []) { entry in
+                            ForEach(day.items) { entry in
                                 if grid { Card(model: model, item: entry).frame(height: 170).id(entry.id) }
                                 else { row(entry).id(entry.id) }
                             }

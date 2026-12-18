@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import Stash
@@ -178,5 +179,47 @@ import Testing
         model.move(1, vertical: true)
         #expect(model.selection == items[3].id)
         #expect(model.multi.isEmpty)
+    }
+}
+
+@MainActor @Test func openingShelfPublishesOneFreshPageWithoutResettingQueuedItems() throws {
+    try temporaryHistory { store in
+        let link = try store.insert(Entry(kind: .link, text: "https://example.org/reading", source: "Safari"))
+        let model = Browser(store)
+        model.library = true
+        model.filter = .links
+        model.query = "reading"
+        model.multi = [link.id]
+        model.queue = [link.id]
+        let newest = try store.insert(Entry(kind: .text, text: "Newest", source: "Notes"))
+        var pages = [[UUID]]()
+        let observe = model.$items.dropFirst().sink { pages.append($0.map(\.id)) }
+        defer { observe.cancel() }
+        model.openShelf()
+        #expect(pages == [[newest.id, link.id]])
+        #expect(model.queue == [link.id])
+        #expect(model.multi.isEmpty)
+        #expect(model.selection == newest.id)
+        #expect(!model.library && model.filter == .all && model.query.isEmpty)
+        model.query = "reading"
+        #expect(model.selection == link.id)
+        #expect(pages.count == 2)
+    }
+}
+
+@MainActor @Test func daySectionsFollowTheLocalClockAcrossBothDaylightSavingChanges() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+    #expect(Library.sections([], calendar: calendar).isEmpty)
+    for (month, day, hours) in [(3, 10, 23), (11, 3, 25)] {
+        let midnight = try #require(calendar.date(from: DateComponents(year: 2024, month: month, day: day)))
+        let seconds = hours * 3600
+        let rows = [seconds, seconds - 1, 7200, 0, -1].map { offset in
+            Entry(date: midnight.addingTimeInterval(Double(offset)), kind: .text, text: "Row", source: "Notes")
+        }
+        let result = Library.sections(rows, calendar: calendar)
+        #expect(result.map { $0.items.count } == [1, 3, 1])
+        #expect(result.flatMap { $0.items } == rows)
+        #expect(result.map(\.id).contains(midnight))
     }
 }
