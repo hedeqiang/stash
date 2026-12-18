@@ -83,6 +83,7 @@ enum Bitmap {
 final class Clipboard {
     let board: NSPasteboard
     private var stamp: Int
+    private var pending: (name: String, bundle: String)?
     var paused = false
     var skipNext = false
     var suspended = false {
@@ -92,16 +93,31 @@ final class Clipboard {
         self.board = board
         stamp = board.changeCount
     }
-    func reset() { stamp = board.changeCount }
+    var changed: Bool { board.changeCount != stamp }
+    func reset() { stamp = board.changeCount; pending = nil }
+
+    // In on-demand mode only observe the change counter and source. Never assign
+    // a past copy to whichever app happens to be frontmost when Shelf opens.
+    func observe(source: String, bundle: String, ignored: Bool) {
+        guard changed else { return }
+        reset()
+        guard !paused, !suspended else { return }
+        if skipNext { skipNext = false; return }
+        guard !ignored else { return }
+        pending = (source, bundle)
+    }
+
+    func consume(ignored: Set<String> = []) -> ClipboardValue? {
+        guard let pending else { return nil }
+        self.pending = nil
+        guard !paused, !suspended, !changed, !ignored.contains(pending.bundle) else { return nil }
+        let value = ClipboardValue.read(board, source: pending.name)
+        return !changed ? value : nil
+    }
+
     func poll(source: String, ignored: Bool) -> ClipboardValue? {
-        let current = board.changeCount
-        guard current != stamp else { return nil }
-        stamp = current
-        guard !paused, !suspended else { return nil }
-        if skipNext { skipNext = false; return nil }
-        guard !ignored else { return nil }
-        let value = ClipboardValue.read(board, source: source)
-        return board.changeCount == current ? value : nil
+        observe(source: source, bundle: "", ignored: ignored)
+        return consume()
     }
 
     @discardableResult

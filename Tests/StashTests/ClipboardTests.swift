@@ -49,3 +49,23 @@ import Testing
     paste.setData(rep.representation(using: .png, properties: [:]), forType: .png)
     #expect(ClipboardValue.read(paste, source: "Test")?.entry.kind == .image)
 }
+
+@MainActor @Test func deferredReadPreservesPrivacyAcrossAppSwitches() throws {
+    let paste = NSPasteboard.withUniqueName()
+    defer { paste.releaseGlobally() }
+    let clipboard = Clipboard(board: paste)
+    paste.clearContents()
+    paste.setString("hidden", forType: .string)
+    clipboard.observe(source: "Hidden", bundle: "hidden", ignored: true)
+    clipboard.observe(source: "Finder", bundle: "finder", ignored: false)
+    #expect(clipboard.consume() == nil)
+    paste.clearContents()
+    paste.setString("visible", forType: .string)
+    clipboard.observe(source: "Notes", bundle: "notes", ignored: false)
+    clipboard.observe(source: "Finder", bundle: "finder", ignored: false)
+    #expect(clipboard.consume()?.entry.source == "Notes")
+    paste.clearContents()
+    paste.setString("later excluded", forType: .string)
+    clipboard.observe(source: "Notes", bundle: "notes", ignored: false)
+    #expect(clipboard.consume(ignored: ["notes"]) == nil)
+}
