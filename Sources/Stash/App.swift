@@ -109,6 +109,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.key(event) == true ? nil : event
         }
         Diagnostics.record(.launch)
+        Updater.scheduleAutomaticChecks()
         if !defaults.bool(forKey: "welcomed") { welcome() }
         else { begin() }
     }
