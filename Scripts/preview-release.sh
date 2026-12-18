@@ -1,0 +1,76 @@
+#!/bin/bash
+# Only self-signed betas use this path. Stable releases require release.sh.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+action=${1:-}
+tag=${2:-}
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*$ ]] || fail 'Expected vX.Y.Z-beta.N'
+Scripts/release.sh preflight "$tag"
+version=${tag#v}
+app=dist/Stash.app
+archive="Stash-$version.zip"
+pin=Resources/PreviewSigning.pem
+stable_id=com.hedeqiang.stash
+scratch=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stash-preview.XXXXXXXX")
+chain="$scratch/preview.keychain-db"
+cleanup() {
+    if [[ -f "$chain" ]]; then security delete-keychain "$chain"; fi
+    rm -rf "$scratch"
+}
+trap cleanup EXIT
+openssl x509 -in "$pin" -outform der -out "$scratch/pin.der"
+fp=$(shasum -a 256 "$scratch/pin.der" | cut -d ' ' -f 1)
+
+verify() {
+    local bundle=$1
+    codesign --verify --deep --strict --verbose=2 "$bundle"
+    codesign -d --extract-certificates="$scratch/cert" "$bundle"
+    cmp "$scratch/cert0" "$scratch/pin.der" || fail 'Signing certificate mismatch.'
+    cmp "$bundle/Contents/Info.plist" Resources/Info.plist
+    [[ $(plutil -extract CFBundleIdentifier raw -o - "$bundle/Contents/Info.plist") == "$stable_id" ]] || fail 'Unexpected app identifier'
+    for arch in arm64 x86_64; do lipo "$bundle/Contents/MacOS/Stash" -verify_arch "$arch"; done
+}
+
+case "$action" in
+    preflight) echo "Pinned preview certificate SHA-256 $fp" ;;
+    sign)
+        [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/main && ${GITHUB_REPOSITORY:-} == hedeqiang/stash ]] || fail 'Signing requires the main branch of the release repository.'
+        [[ -n ${PREVIEW_P12_B64:-} && -n ${PREVIEW_P12_PASSWORD:-} ]] || fail 'Configure both preview signing secrets.'
+        umask 077
+        printf '%s' "$PREVIEW_P12_B64" | base64 -D > "$scratch/preview.p12"
+        unset PREVIEW_P12_B64
+        password=$(openssl rand -hex 32)
+        security create-keychain -p "$password" "$chain"
+        security set-keychain-settings -lut 1200 "$chain"
+        security unlock-keychain -p "$password" "$chain"
+        security import "$scratch/preview.p12" -k "$chain" -f pkcs12 -P "$PREVIEW_P12_PASSWORD" -T /usr/bin/codesign
+        unset PREVIEW_P12_PASSWORD
+        rm "$scratch/preview.p12"
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$chain" >/dev/null
+        unset password
+        # codesign accepts an identity by its SHA-1 selector. The complete DER file is compared after signing.
+        identity=$(shasum -a 1 "$scratch/pin.der" | cut -d ' ' -f 1 | tr 'a-f' 'A-F')
+        umask 022
+        codesign --force --options runtime --timestamp=none --keychain "$chain" --sign "$identity" \
+            --preserve-metadata=entitlements "$app"
+        verify "$app"
+        codesign -d --entitlements - "$app" > "$scratch/rights.plist"
+        for right in camera audio-input; do
+            test "$(/usr/libexec/PlistBuddy -c "Print :com.apple.security.device.$right" "$scratch/rights.plist")" = true
+        done
+        ditto -c -k --keepParent "$app" "dist/$archive"
+        (cd dist && shasum -a 256 "$archive" > SHA256SUMS)
+        Scripts/release.sh cask "$tag" "$(cut -d ' ' -f 1 dist/SHA256SUMS)" > dist/stash.rb
+        ;;
+    verify)
+        expected=$(shasum -a 256 "dist/$archive" | cut -d ' ' -f 1)
+        [[ $(cat dist/SHA256SUMS) == "$expected  $archive" ]] || fail 'Archive checksum mismatch.'
+        Scripts/release.sh cask "$tag" "$expected" | cmp - dist/stash.rb
+        ruby -c dist/stash.rb
+        ditto -x -k "dist/$archive" "$scratch/unpacked"
+        verify "$scratch/unpacked/Stash.app"
+        echo "Verified archive and preview signing certificate SHA-256 $fp"
+        ;;
+    *) fail 'Usage: Scripts/preview-release.sh {preflight|sign|verify} vX.Y.Z-beta.N' ;;
+esac

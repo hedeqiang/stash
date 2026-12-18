@@ -1,0 +1,53 @@
+name: Publish self-signed preview
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: New beta tag matching the application version, e.g. v0.1.0-beta.1
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: preview-${{ inputs.tag }}
+  cancel-in-progress: false
+jobs:
+  preview:
+    if: github.repository == 'hedeqiang/stash' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 40
+    environment: preview
+    permissions:
+      contents: write
+    env:
+      PREVIEW_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check release name and disallow reusing a tag
+        run: |
+          Scripts/preview-release.sh preflight "$PREVIEW_TAG"
+          if git show-ref --verify --quiet "refs/tags/$PREVIEW_TAG"; then exit 1; fi
+      - name: Run Swift and Worker tests
+        run: |
+          Scripts/test.sh
+          node --test Sources/StashShare/Worker/worker.test.mjs
+      - name: Build both architectures before making signing credentials available
+        run: UNIVERSAL=1 Scripts/build.sh
+      - name: Sign with isolated preview keychain
+        env:
+          PREVIEW_P12_B64: ${{ secrets.PREVIEW_P12_B64 }}
+          PREVIEW_P12_PASSWORD: ${{ secrets.PREVIEW_P12_PASSWORD }}
+        run: Scripts/preview-release.sh sign "$PREVIEW_TAG"
+      - name: Check certificate, architectures, Cask and ZIP contents
+        run: Scripts/preview-release.sh verify "$PREVIEW_TAG"
+      - name: Publish a prerelease for the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$PREVIEW_TAG" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Stash ${PREVIEW_TAG#v} · 自签预览版" --notes-file Docs/PREVIEW.md \
+            "dist/Stash-${PREVIEW_TAG#v}.zip" dist/SHA256SUMS dist/stash.rb Resources/PreviewSigning.pem
