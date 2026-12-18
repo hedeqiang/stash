@@ -15,13 +15,15 @@ Stash 常驻 macOS 菜单栏。启动后看右上角的取景框图标，暂停�
 1. 在 Shelf 点「启用粘贴」或在「辅助功能」一栏点「允许…」，Stash 会向系统请求权限。也可以点「打开系统设置」进入对应列表。
 2. 列表里已经有 Stash 时，直接打开开关。没有时，将虚线框中的 **Stash.app** 拖到列表。拖出的是当前运行的应用。
 3. 如果提示[未接收拖放](Media/PermissionRejected.png)，在系统列表下方点「＋」，选中「应用程序」里的 Stash。可先点「在访达中显示」核对路径。
-4. [接收拖放](Media/PermissionWaiting.png)后仍要打开开关。按 macOS 提示确认或重新打开应用。小窗会自动检查，也可以点「重新检查」。只有系统确认后，Stash 才会显示「已允许」。
+4. [接收拖放](Media/PermissionWaiting.png)后仍要打开开关。按 macOS 提示确认或重新打开应用。每次拖放或点「重新检查」后，Stash 都会重新计时，最多自动检查 3 分钟。只有系统确认后，Stash 才会显示「已允许」。
 
 [Apple 辅助功能说明](https://support.apple.com/zh-cn/guide/mac-help/mh43185/mac) · [Apple 屏幕录制说明](https://support.apple.com/zh-cn/guide/mac-help/mchld6aa7d23/27/mac/27)
 
 <img src="Media/PermissionGuide.png" alt="辅助功能置顶小窗中的 Stash.app 可以拖动" width="330">
 
-麦克风与摄像头使用系统授权弹窗。可在隐私设置中点「允许」，或在录屏时勾选相应功能后启动录制。[拒绝摄像头授权后](Media/Camera.png)可打开对应设置，或关闭这些选项继续录制。
+划词时如果缺少授权，可在浮窗底部点[「允许辅助功能…」](Media/TranslationAccessibility.png)。也可以直接输入或粘贴，按钮会切回「翻译」。
+
+麦克风与摄像头使用系统授权弹窗。可在隐私设置中点「允许」，或在录屏时勾选相应功能后启动录制。[拒绝摄像头授权后](Media/Camera.png)可打开对应设置，或关闭这些选项继续录制。授权后录屏面板会重新检查，保留你的选择。确认后仍需手动开始录制。
 
 ## 从截图到粘贴
 
