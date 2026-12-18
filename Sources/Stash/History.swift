@@ -90,6 +90,7 @@ final class History {
         try run("CREATE INDEX IF NOT EXISTS by_ocr ON entries(stamp DESC) WHERE json_extract(CAST(data AS TEXT), '$.ocr')!=''")
         try run("CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(body, tokenize='unicode61')")
         try run("CREATE TABLE IF NOT EXISTS boards(id TEXT PRIMARY KEY, data BLOB)")
+        try recoverMedia()
     }
     deinit { sqlite3_close(db) }
 
@@ -263,14 +264,60 @@ final class History {
         }
     }
 
-    func delete(_ ids: Set<UUID>) throws {
+    private var pendingDeletion: URL { root.appendingPathComponent(".pending-delete", isDirectory: true) }
+
+    private func checkStagingDirectory() throws {
+        let attributes = try files.attributesOfItem(atPath: pendingDeletion.path)
+        guard attributes[.type] as? FileAttributeType == .typeDirectory else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+    }
+
+    // The SQLite row is the commit marker. If interrupted before COMMIT, restore the
+    // staged directory. If interrupted afterwards, retry removal on the next launch.
+    private func recoverMedia() throws {
+        guard files.fileExists(atPath: pendingDeletion.path) else { return }
         try transaction {
-            for id in ids {
-                try run("DELETE FROM search WHERE rowid=(SELECT rowid FROM entries WHERE id=?)", [id.uuidString])
-                try run("DELETE FROM entries WHERE id=?", [id.uuidString])
+            try checkStagingDirectory()
+            let pending = try files.contentsOfDirectory(at: pendingDeletion, includingPropertiesForKeys: nil)
+            for path in pending {
+                guard let id = UUID(uuidString: path.lastPathComponent), id.uuidString == path.lastPathComponent else { continue }
+                if try item(id) != nil, !files.fileExists(atPath: directory(id).path) {
+                    try files.moveItem(at: path, to: directory(id))
+                } else {
+                    // A locked file must not prevent the rest of the library from opening.
+                    try? files.removeItem(at: path)
+                }
             }
         }
-        for dir in ids.map(directory) where files.fileExists(atPath: dir.path) { try files.removeItem(at: dir) }
+    }
+
+    func delete(_ ids: Set<UUID>) throws {
+        var staged = [URL]()
+        do {
+            try transaction {
+                for id in ids {
+                    let source = directory(id)
+                    if files.fileExists(atPath: source.path) {
+                        if staged.isEmpty {
+                            try files.createDirectory(at: pendingDeletion, withIntermediateDirectories: true,
+                                                      attributes: [.posixPermissions: 0o700])
+                            try checkStagingDirectory()
+                        }
+                        let target = pendingDeletion.appendingPathComponent(id.uuidString)
+                        try files.moveItem(at: source, to: target)
+                        staged.append(target)
+                    }
+                    try run("DELETE FROM search WHERE rowid=(SELECT rowid FROM entries WHERE id=?)", [id.uuidString])
+                    try run("DELETE FROM entries WHERE id=?", [id.uuidString])
+                }
+            }
+        } catch {
+            if !staged.isEmpty { try recoverMedia() }
+            throw error
+        }
+        // Never stop cleaning other entries because one directory is temporarily locked.
+        for path in staged { try? files.removeItem(at: path) }
     }
 
     func clean(before date: Date) throws {
