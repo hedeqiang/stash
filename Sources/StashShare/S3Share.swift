@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 func shareText(_ en: String, _ zh: String) -> String {
@@ -6,7 +7,7 @@ func shareText(_ en: String, _ zh: String) -> String {
 }
 
 enum ShareFailure: LocalizedError, Equatable {
-    case invalidDestination, invalidKeys, keychain, invalidFile, expired, transfer
+    case invalidDestination, invalidKeys, keychain, invalidFile, changedFile, expired, transfer
     case http(Int)
 
     var errorDescription: String? {
@@ -17,6 +18,7 @@ enum ShareFailure: LocalizedError, Equatable {
         case .invalidKeys: shareText("Enter both access and secret keys.", "请填写访问密钥和私有密钥。")
         case .keychain: shareText("Keychain is unavailable. Check your credentials.", "无法访问钥匙串，请检查凭据。")
         case .invalidFile: shareText("Choose an exported image or recording.", "请选择已导出的图像或录屏。")
+        case .changedFile: shareText("The file changed. Review it and try sharing again.", "文件已更改。请确认内容后重新分享。")
         case .expired: shareText("The link expired during upload. Try a longer duration.", "链接在上传期间过期，请选择更长时限。")
         case .transfer: shareText("Upload failed. Check your connection.", "上传失败，请检查网络连接。")
         case let .http(status):
@@ -38,17 +40,18 @@ struct ShareConfiguration: Codable, Equatable {
     func validate() throws {
         _ = try origin(endpoint)
         if !worker.isEmpty { _ = try origin(worker) }
-        guard bucket.range(of: #"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"#, options: .regularExpression) != nil,
+        guard bucket.range(of: #"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\z"#, options: .regularExpression) != nil,
               !bucket.contains(".."),
-              region.range(of: #"^[a-z0-9-]{1,64}$"#, options: .regularExpression) != nil
+              region.range(of: #"^[a-z0-9-]{1,64}\z"#, options: .regularExpression) != nil
         else { throw ShareFailure.invalidDestination }
     }
 
     func origin(_ value: String) throws -> URL {
-        guard value.range(of: #"^https://[a-z0-9.-]+(:[0-9]+)?/?$"#, options: .regularExpression) != nil,
-              let url = URL(string: value, encodingInvalidCharacters: false),
-              let host = url.host, !host.isEmpty, url.port != 443
-        else { throw ShareFailure.invalidDestination }
+        guard value.range(of: #"^https://[a-z0-9.-]+(:[0-9]{1,5})?/?\z"#, options: .regularExpression) != nil,
+              var parts = URLComponents(string: value), let host = parts.host, !host.isEmpty,
+              (1...65535).contains(parts.port ?? 443) else { throw ShareFailure.invalidDestination }
+        if parts.port == 443 { parts.port = nil }
+        guard let url = parts.url else { throw ShareFailure.invalidDestination }
         return url
     }
 }
@@ -115,6 +118,38 @@ struct S3Signer {
     }
 }
 
+/// Remember the identity shown in the confirmation prompt. A later edit,
+/// replacement or symlink must never silently change what gets uploaded.
+struct ShareFile: Equatable {
+    let url: URL
+    let bytes: Int64
+    private let device: dev_t
+    private let inode: ino_t
+    private let modified: Int
+    private let nanoseconds: Int
+
+    init(_ url: URL) throws {
+        var info = stat()
+        guard url.isFileURL, S3Share.formats[url.pathExtension.lowercased()] != nil,
+              lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size > 0 else { throw ShareFailure.invalidFile }
+        self.url = url
+        bytes = info.st_size
+        device = info.st_dev
+        inode = info.st_ino
+        modified = info.st_mtimespec.tv_sec
+        nanoseconds = info.st_mtimespec.tv_nsec
+    }
+
+    func snapshot(at destination: URL) throws {
+        guard try ShareFile(url) == self else { throw ShareFailure.changedFile }
+        try FileManager.default.copyItem(at: url, to: destination)
+        guard try ShareFile(url) == self, try ShareFile(destination).bytes == bytes else {
+            throw ShareFailure.changedFile
+        }
+    }
+}
+
 struct S3Share {
     static let formats = [
         "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "heic": "image/heic",
@@ -123,6 +158,7 @@ struct S3Share {
     let upload: URLRequest
     let download: URL
     let expires: Date
+    let uploadDeadline: Date
 
     init(configuration: ShareConfiguration, keys: StorageKeys, extension ext: String,
          duration: Int, now: Date = Date()) throws {
@@ -131,6 +167,7 @@ struct S3Share {
         guard let contentType = Self.formats[ext] else { throw ShareFailure.invalidFile }
         guard 1...604800 ~= duration else { throw ShareFailure.expired }
         expires = now.addingTimeInterval(Double(duration))
+        uploadDeadline = now.addingTimeInterval(Double(min(900, duration)))
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let name = "\(Int(expires.timeIntervalSince1970))-\(token).\(ext)"
         let object = try configuration.origin(configuration.endpoint)
@@ -149,13 +186,24 @@ struct S3Share {
         }
     }
 
-    func send(file: URL, configuration: URLSessionConfiguration = .ephemeral) async throws -> URL {
+    func send(file: ShareFile, configuration: URLSessionConfiguration = .ephemeral) async throws -> URL {
+        try Task.checkCancellation()
+        guard Date() < uploadDeadline else { throw ShareFailure.expired }
+        guard file.url.pathExtension.lowercased() == upload.url?.pathExtension else { throw ShareFailure.invalidFile }
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: folder) }
+        let snapshot = folder.appendingPathComponent("Stash").appendingPathExtension(file.url.pathExtension)
+        try file.snapshot(at: snapshot)
+        try Task.checkCancellation()
+        guard Date() < uploadDeadline else { throw ShareFailure.expired }
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
         configuration.httpCookieStorage = nil
         let session = URLSession(configuration: configuration, delegate: PreventRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (_, response) = try await session.upload(for: upload, fromFile: file)
+        let (_, response) = try await session.upload(for: upload, fromFile: snapshot)
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw ShareFailure.transfer }
         guard 200..<300 ~= http.statusCode else { throw ShareFailure.http(http.statusCode) }

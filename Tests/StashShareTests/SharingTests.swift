@@ -85,7 +85,39 @@ private final class StubStorage: URLProtocol, @unchecked Sendable {
     let session = URLSessionConfiguration.ephemeral
     session.protocolClasses = [StubStorage.self]
     let picture = try S3Share(configuration: configuration, keys: keys, extension: "png", duration: 3600)
-    #expect(try await picture.send(file: file, configuration: session) == picture.download)
+    #expect(try await picture.send(file: ShareFile(file), configuration: session) == picture.download)
+    let video = file.deletingPathExtension().appendingPathExtension("mp4")
+    try FileManager.default.copyItem(at: file, to: video)
+    defer { try? FileManager.default.removeItem(at: video) }
     let movie = try S3Share(configuration: configuration, keys: keys, extension: "mp4", duration: 3600)
-    await #expect(throws: ShareFailure.http(403)) { try await movie.send(file: file, configuration: session) }
+    await #expect(throws: ShareFailure.http(403)) { try await movie.send(file: ShareFile(video), configuration: session) }
+}
+
+@Test func storageOriginCanonicalizesTLSAndRejectsInvalidPorts() throws {
+    let canonical = try configuration.origin("https://storage.example.invalid:443")
+    #expect(canonical.host == "storage.example.invalid")
+    #expect(canonical.port == nil)
+    for value in ["https://storage.example.invalid:0", "https://storage.example.invalid:99999"] {
+        #expect(throws: ShareFailure.invalidDestination) { try configuration.origin(value) }
+    }
+}
+
+@Test func expiredAndRedirectedFilesNeverUpload() async throws {
+    let files = FileManager.default
+    let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try files.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: folder) }
+    let real = folder.appendingPathComponent("real.mp4")
+    let link = folder.appendingPathComponent("link.mp4")
+    try Data("synthetic".utf8).write(to: real)
+    try files.createSymbolicLink(at: link, withDestinationURL: real)
+    let session = URLSessionConfiguration.ephemeral
+    session.protocolClasses = [StubStorage.self]
+    let expired = try S3Share(configuration: configuration, keys: keys, extension: "mp4", duration: 60, now: Date(timeIntervalSince1970: 1_600_000_000))
+    await #expect(throws: ShareFailure.expired) { try await expired.send(file: ShareFile(real), configuration: session) }
+    let current = try S3Share(configuration: configuration, keys: keys, extension: "mp4", duration: 3600)
+    await #expect(throws: ShareFailure.invalidFile) { try await current.send(file: ShareFile(link), configuration: session) }
+    let approved = try ShareFile(real)
+    try Data("changed!!".utf8).write(to: real, options: .atomic)
+    await #expect(throws: ShareFailure.changedFile) { try await current.send(file: approved, configuration: session) }
 }

@@ -22,13 +22,11 @@ public final class ShareController {
             return
         }
         let ext = file.pathExtension.lowercased()
-        guard file.isFileURL, S3Share.formats[ext] != nil,
-              let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]),
-              values.isRegularFile == true, values.isSymbolicLink != true, let bytes = values.fileSize, bytes > 0 else {
+        guard let approved = try? ShareFile(file) else {
             message(ShareFailure.invalidFile.localizedDescription)
             return
         }
-        let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        let size = ByteCountFormatter.string(fromByteCount: approved.bytes, countStyle: .file)
         let alert = NSAlert()
         alert.messageText = shareText("Upload \(file.lastPathComponent) (\(size))?", "上传 \(file.lastPathComponent)（\(size)）？")
         var lines = [destination.endpoint + "/" + destination.bucket]
@@ -53,8 +51,9 @@ public final class ShareController {
         transfer = Task {
             defer { progress?.close(); progress = nil; transfer = nil }
             do {
+                try Task.checkCancellation()
                 let share = try S3Share(configuration: destination, keys: preferences.keys(), extension: ext, duration: seconds)
-                let link = try await share.send(file: file)
+                let link = try await share.send(file: approved)
                 try Task.checkCancellation()
                 onCopy(link.absoluteString)
             } catch {
