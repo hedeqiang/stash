@@ -51,29 +51,27 @@ extension History {
                   !incoming.edited || incoming.kind.isPicture,
                   Set(remote.files.keys).isSubset(of: media(incoming)),
                   media(incoming).subtracting(["thumb.png"]).isSubset(of: Set(remote.files.keys)) else { throw invalid }
-            let manager = FileManager.default
-            let stage = root.appendingPathComponent(".receive-" + UUID().uuidString)
-            let previous = stage.appendingPathComponent("old")
-            let next = stage.appendingPathComponent("next")
-            let dest = directory(incoming.id)
-            try manager.createDirectory(at: next, withIntermediateDirectories: true)
-            defer { if !manager.fileExists(atPath: previous.path) { try? manager.removeItem(at: stage) } }
-            for (name, url) in remote.files {
-                let meta = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                guard meta.isRegularFile == true, meta.isSymbolicLink != true else { throw invalid }
-                try manager.copyItem(at: url, to: next.appendingPathComponent(name))
-            }
-            if manager.fileExists(atPath: dest.path) { try manager.moveItem(at: dest, to: previous) }
-            do {
-                if !remote.files.isEmpty { try manager.moveItem(at: next, to: dest) }
+            if remote.files.isEmpty {
                 if existing == nil { try insert(incoming, deduplicate: false) }
                 else { try update(incoming) }
-            } catch {
-                if manager.fileExists(atPath: dest.path) { try manager.removeItem(at: dest) }
-                if manager.fileExists(atPath: previous.path) { try manager.moveItem(at: previous, to: dest) }
-                throw error
+                return
             }
-            if manager.fileExists(atPath: previous.path) { try manager.removeItem(at: previous) }
+            try importMedia(incoming) { destination in
+                let downloads = root.appendingPathComponent("Sync/downloads", isDirectory: true).standardizedFileURL
+                for (name, url) in remote.files {
+                    try Task.checkCancellation()
+                    let meta = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                    guard url.isFileURL, meta.isRegularFile == true, meta.isSymbolicLink != true else { throw invalid }
+                    let target = destination.appendingPathComponent(name)
+                    // Official downloads are immutable, verified temporary files on our own
+                    // volume. Link them in constant time even for multi-gigabyte recordings.
+                    if url.deletingLastPathComponent().standardizedFileURL == downloads {
+                        try FileManager.default.linkItem(at: url, to: target)
+                    } else {
+                        try FileManager.default.copyItem(at: url, to: target)
+                    }
+                }
+            }
         }
     }
 }

@@ -90,6 +90,8 @@ final class History {
         try run("CREATE INDEX IF NOT EXISTS by_ocr ON entries(stamp DESC) WHERE json_extract(CAST(data AS TEXT), '$.ocr')!=''")
         try run("CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(body, tokenize='unicode61')")
         try run("CREATE TABLE IF NOT EXISTS boards(id TEXT PRIMARY KEY, data BLOB)")
+        try run("CREATE TABLE IF NOT EXISTS committed_imports(id TEXT PRIMARY KEY)")
+        try recoverImports()
         try recoverMedia()
     }
     deinit { sqlite3_close(db) }
@@ -227,16 +229,18 @@ final class History {
             try payload?.write(to: url(entry), options: .atomic)
             if let movie { try files.copyItem(at: movie, to: url(entry)) }
             try thumbnail?.write(to: url(entry, "thumb.png"), options: .atomic)
-            try transaction {
-                try run("INSERT INTO entries VALUES(?,?,?,?,?)",
-                        [entry.id.uuidString, entry.date.timeIntervalSince1970, fingerprint, try encoder.encode(entry), entry.boards.isEmpty ? 0 : 1])
-                try run("INSERT INTO search(rowid,body) VALUES(?,?)", [Int(sqlite3_last_insert_rowid(db)), entry.search])
-            }
+            try transaction { try insertRow(entry, fingerprint: fingerprint) }
         } catch {
             if payload != nil || movie != nil || thumbnail != nil { try? files.removeItem(at: dir) }
             throw error
         }
         return entry
+    }
+
+    private func insertRow(_ entry: Entry, fingerprint: String) throws {
+        try run("INSERT INTO entries VALUES(?,?,?,?,?)",
+                [entry.id.uuidString, entry.date.timeIntervalSince1970, fingerprint, try encoder.encode(entry), entry.boards.isEmpty ? 0 : 1])
+        try run("INSERT INTO search(rowid,body) VALUES(?,?)", [Int(sqlite3_last_insert_rowid(db)), entry.search])
     }
 
     private func replace(_ entry: Entry) throws {
@@ -264,10 +268,74 @@ final class History {
         }
     }
 
+    private var pendingImports: URL { root.appendingPathComponent(".pending-import", isDirectory: true) }
+
+    /// The old directory and the new row cannot be switched by one filesystem operation.
+    /// Store the commit marker in the same SQLite transaction as the metadata and search index.
+    func importMedia(_ entry: Entry, stageFiles: (URL) throws -> Void) throws {
+        let key = entry.id.uuidString
+        let stage = pendingImports.appendingPathComponent(key)
+        let next = stage.appendingPathComponent("next")
+        let target = directory(entry.id)
+        if files.fileExists(atPath: stage.path) { try recoverImports() }
+        do {
+            try transaction {
+                try files.createDirectory(at: pendingImports, withIntermediateDirectories: true,
+                                          attributes: [.posixPermissions: 0o700])
+                try checkStagingDirectory(pendingImports)
+                try files.createDirectory(at: stage, withIntermediateDirectories: false)
+                try files.createDirectory(at: next, withIntermediateDirectories: false)
+                try stageFiles(next)
+                if files.fileExists(atPath: target.path) {
+                    try files.moveItem(at: target, to: stage.appendingPathComponent("old"))
+                } else {
+                    // Distinguish a new item from a crash before the old one was moved.
+                    try Data().write(to: stage.appendingPathComponent("new"))
+                }
+                try files.moveItem(at: next, to: target)
+                if try item(entry.id) != nil {
+                    try replace(entry)
+                } else {
+                    try insertRow(entry, fingerprint: Self.digest(entry, payload: nil))
+                }
+                try run("INSERT INTO committed_imports(id) VALUES(?)", [key])
+            }
+        } catch {
+            try recoverImports()
+            throw error
+        }
+        try recoverImports()
+    }
+
+    private func recoverImports() throws {
+        guard files.fileExists(atPath: pendingImports.path) else { return }
+        try transaction {
+            try checkStagingDirectory(pendingImports)
+            var committed = Set<String>()
+            try run("SELECT id FROM committed_imports") { statement in
+                committed.insert(String(cString: sqlite3_column_text(statement, 0)))
+            }
+            for stage in try files.contentsOfDirectory(at: pendingImports, includingPropertiesForKeys: nil) {
+                let key = stage.lastPathComponent
+                guard let id = UUID(uuidString: key), id.uuidString == key else { continue }
+                try checkStagingDirectory(stage)
+                let target = directory(id)
+                let previous = stage.appendingPathComponent("old")
+                let replacing = files.fileExists(atPath: previous.path)
+                if !committed.contains(key), replacing || files.fileExists(atPath: stage.appendingPathComponent("new").path) {
+                    if files.fileExists(atPath: target.path) { try files.removeItem(at: target) }
+                    if replacing { try files.moveItem(at: previous, to: target) }
+                }
+                try files.removeItem(at: stage)
+            }
+            try run("DELETE FROM committed_imports")
+        }
+    }
+
     private var pendingDeletion: URL { root.appendingPathComponent(".pending-delete", isDirectory: true) }
 
-    private func checkStagingDirectory() throws {
-        let attributes = try files.attributesOfItem(atPath: pendingDeletion.path)
+    private func checkStagingDirectory(_ directory: URL) throws {
+        let attributes = try files.attributesOfItem(atPath: directory.path)
         guard attributes[.type] as? FileAttributeType == .typeDirectory else {
             throw CocoaError(.fileWriteFileExists)
         }
@@ -278,7 +346,7 @@ final class History {
     private func recoverMedia() throws {
         guard files.fileExists(atPath: pendingDeletion.path) else { return }
         try transaction {
-            try checkStagingDirectory()
+            try checkStagingDirectory(pendingDeletion)
             let pending = try files.contentsOfDirectory(at: pendingDeletion, includingPropertiesForKeys: nil)
             for path in pending {
                 guard let id = UUID(uuidString: path.lastPathComponent), id.uuidString == path.lastPathComponent else { continue }
@@ -302,7 +370,7 @@ final class History {
                         if staged.isEmpty {
                             try files.createDirectory(at: pendingDeletion, withIntermediateDirectories: true,
                                                       attributes: [.posixPermissions: 0o700])
-                            try checkStagingDirectory()
+                            try checkStagingDirectory(pendingDeletion)
                         }
                         let target = pendingDeletion.appendingPathComponent(id.uuidString)
                         try files.moveItem(at: source, to: target)
