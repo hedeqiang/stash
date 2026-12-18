@@ -6,11 +6,23 @@ import Testing
 private let request = TranslationRequest(text: "A \"quote\" 🎉", source: "en", target: "zh-Hans")
 
 @Test func presetsNeverSendByDefault() throws {
-    #expect(ModelService.presets.count == 4)
+    let locations = [
+        "openai": "https://api.openai.com/v1/models",
+        "anthropic": "https://api.anthropic.com/v1/models",
+        "deepseek": "https://api.deepseek.com/models",
+        "ollama": "http://localhost:11434/v1/models"
+    ]
+    #expect(ModelService.presets.count == locations.count)
     for service in ModelService.presets {
         #expect(!service.enabled)
         #expect(service.model.isEmpty)
-        #expect(try service.request(for: nil, key: "").url?.lastPathComponent == "models")
+        let call = try service.modelRequest(key: service.isLocal ? "" : "sample-token")
+        #expect(call.url?.absoluteString == locations[service.id])
+        #expect(call.httpMethod == "GET" && call.httpBody == nil)
+        #expect(call.value(forHTTPHeaderField: "Accept") == "application/json")
+        let bearer = service.format == .openAI && !service.isLocal ? "Bearer sample-token" : nil
+        #expect(call.value(forHTTPHeaderField: "Authorization") == bearer)
+        #expect(call.value(forHTTPHeaderField: "x-api-key") == (service.format == .anthropic ? "sample-token" : nil))
     }
 }
 
@@ -121,6 +133,108 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
 @Test func controlCharactersInServiceCredentialsAreRejected() {
     let service = ModelService.presets[0]
     #expect(throws: TranslationFailure.invalidKey) { try service.request(for: nil, key: "key\u{0}suffix") }
+}
+
+/// Respond entirely in memory, including to unexpected pagination targets.
+private final class CatalogProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let url = request.url!
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let cursor = items.first?.value
+        let data: String
+        var status = 200
+        guard request.httpMethod == "GET", request.httpBody == nil, url.path == "/proxy/v1/models",
+              !url.absoluteString.contains("sample-token"), items.count <= 1,
+              items.allSatisfy({ $0.name == "after_id" }) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        switch url.host {
+        case "gateway.invalid":
+            data = #"""
+                {"data":[
+                  {"id":"  新服务/译文:32b "},{"id":"新服务/译文:32b"},{"id":"my-vision-chat"},
+                  {"id":"namespace/custom.latest:8b"},{"id":"future-language","output_modalities":["text","image"]},
+                  {"id":"text-embedding-3-small"},{"id":"nomic-embed-text:latest"},{"id":"org/kit-reranker-v1"},
+                  {"id":"gpt-image-1"},{"id":"dall-e-3"},{"id":"tts-1"},{"id":"whisper-1"},
+                  {"id":"gpt-4o-mini-transcribe"},{"id":"omni-moderation-latest"},{"id":"gpt-realtime"},
+                  {"id":"voice","output_modalities":["audio"]},{"id":"stt","input_modalities":["audio"]},
+                  {"id":"old","lifecycle":"retired"},{"id":null},{"id":42},{"id":" "},
+                  {"id":"bad\nrow"},{"id":"sample-token"},{"id":"echo:sample-token"}
+                ],"has_more":true,"next":"https://other.invalid/private"}
+                """#
+        case "messages.invalid":
+            guard request.value(forHTTPHeaderField: "x-api-key") == "sample-token",
+                  request.value(forHTTPHeaderField: "anthropic-version") == "2023-06-01",
+                  request.value(forHTTPHeaderField: "Authorization") == nil else {
+                client?.urlProtocol(self, didFailWithError: URLError(.userAuthenticationRequired))
+                return
+            }
+            if cursor == nil {
+                data = #"{"data":[{"id":"z"}],"last_id":"a/b?&x=2#end","has_more":true,"next":"https://other.invalid"}"#
+            } else if cursor == "a/b?&x=2#end" {
+                data = #"{"data":[{"id":"z"},{"id":"a"}],"last_id":"a","has_more":false}"#
+            } else {
+                data = #"{"error":"bad cursor"}"#
+            }
+        case "repeats.invalid":
+            data = #"{"data":[{"id":"old"}],"has_more":true,"last_id":"old"}"#
+        case "short.invalid":
+            data = #"{"data":[{"id":"local-seek:8b"},{"id":"k"},{"id":"Bearer k"},{"id":"echo:k"}]}"#
+        case "endless.invalid":
+            let page = (Int(cursor ?? "0") ?? 0) + 1
+            data = #"{"data":[{"id":"item"}],"has_more":\#(page < 100),"last_id":"\#(page)"}"#
+        case "missing.invalid":
+            data = #"{"data":[{"id":"first"}],"has_more":true}"#
+        case "echo.invalid":
+            data = #"{"data":[{"id":"first"}],"has_more":true,"last_id":"sample-token"}"#
+        case "empty.invalid":
+            data = #"{"data":[{"id":"nomic-embed-text"},{"id":" "}]}"#
+        case "error.invalid":
+            data = #"{"error":"sample-token","data":[{"id":"ignore"}]}"#
+        case "denied.invalid":
+            status = 401
+            data = #"{"error":"sample-token"}"#
+        default:
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(data.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor struct ModelCatalogTests {
+    private func engine(_ host: String, format: ModelService.Format = .anthropic, key: String = "sample-token") -> ModelEngine {
+        let draft = ModelService(name: "Custom", format: format, baseURL: "https://\(host).invalid/proxy/v1/")
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CatalogProtocol.self]
+        return ModelEngine(service: draft, key: key, configuration: config)
+    }
+
+    @Test func compatibleCatalogKeepsUnknownTextModelsAndTags() async throws {
+        let names = try await engine("gateway", format: .openAI).models()
+        #expect(names == ["future-language", "my-vision-chat", "namespace/custom.latest:8b", "新服务/译文:32b"])
+        #expect(try await engine("short", format: .openAI, key: "k").models() == ["local-seek:8b"])
+    }
+
+    @Test func messagesPaginationUsesOnlyTheOriginalEndpoint() async throws {
+        #expect(try await engine("messages").models() == ["a", "z"])
+    }
+
+    @Test func brokenPagesNeverBecomePartialSuccessesOrExposeSecrets() async {
+        for host in ["repeats", "endless", "missing", "echo", "error"] {
+            await #expect(throws: TranslationFailure.invalidResponse) { try await engine(host).models() }
+        }
+        await #expect(throws: TranslationFailure.missingModel) { try await engine("empty").models() }
+        await #expect(throws: TranslationFailure.http(401)) { try await engine("denied").models() }
+    }
 }
 
 /// A real HTTP peer on an ephemeral loopback port. Keep the response open until the
@@ -292,6 +406,18 @@ func loopbackModelDiscoveryAndTranslation(format: ModelService.Format) async thr
     try await translation.value
     #expect(chunks == ["你", "好"])
     try await server.expectDisconnect()
+}
+
+@MainActor @Test(arguments: ModelService.Format.allCases)
+func loopbackModelDiscoveryStopsAtRedirects(format: ModelService.Format) async throws {
+    let server = try LocalModelServer()
+    let service = ModelService(name: "Test", format: format, baseURL: server.baseURL)
+    let discovery = Task { try await server.engine(service).models() }
+    defer { discovery.cancel() }
+    _ = try await server.readRequest(format, models: true)
+    try server.send("HTTP/1.1 307 Temporary Redirect\r\nLocation: \(server.baseURL)other\r\nConnection: close\r\n\r\n")
+    server.finish()
+    await #expect(throws: TranslationFailure.http(307)) { try await discovery.value }
 }
 
 @MainActor @Test func loopbackRejectsFailedOrTruncatedTranslation() async throws {

@@ -8,6 +8,51 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     }
 }
 
+private struct ModelPage {
+    let names: [String]
+    let next: String?
+
+    init(data: Data, format: ModelService.Format, key: String) throws {
+        guard data.count <= 8 * 1024 * 1024,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["error"] == nil || json["error"] is NSNull,
+              let rows = json["data"] as? [Any] else { throw TranslationFailure.invalidResponse }
+        names = rows.compactMap { row in
+            guard let model = row as? [String: Any], let raw = model["id"] as? String else { return nil }
+            let id = raw.trimmingCharacters(in: .whitespaces)
+            guard ModelService.validModelField(id, key: key), Self.supportsText(id, model) else { return nil }
+            return id
+        }
+        if format == .anthropic, let more = json["has_more"] {
+            guard let hasMore = more as? Bool else { throw TranslationFailure.invalidResponse }
+            if hasMore {
+                guard !rows.isEmpty, let cursor = json["last_id"] as? String else { throw TranslationFailure.invalidResponse }
+                next = cursor
+                return
+            }
+        }
+        next = nil
+    }
+
+    // Keep unknown IDs from compatible providers unless their metadata or
+    // a recognizable model family rules out text chat.
+    private static let nonChat: Set<String> = [
+        "embed", "embedding", "embeddings", "rerank", "reranker", "moderation",
+        "realtime", "tts", "stt", "whisper", "transcribe", "transcription", "sora"
+    ]
+    private static func supportsText(_ id: String, _ model: [String: Any]) -> Bool {
+        if model["lifecycle"] as? String == "retired" { return false }
+        for field in ["input_modalities", "output_modalities"] {
+            if let modes = model[field] as? [String], !modes.isEmpty, !modes.contains("text") { return false }
+        }
+        let name = id.split(separator: "/").last?.lowercased() ?? ""
+        let words = name.split(whereSeparator: { "-_.:".contains($0) })
+        guard !name.isEmpty, !words.contains(where: { nonChat.contains(String($0)) }) else { return false }
+        return !["dall-e", "gpt-image", "chatgpt-image", "text-to-image", "text-to-speech", "speech-to-text"]
+            .contains(where: name.hasPrefix)
+    }
+}
+
 struct ServiceStream {
     private(set) var finished = false
     private(set) var hasText = false
@@ -57,17 +102,28 @@ final class ModelEngine: TranslationEngine {
 
     deinit { session.invalidateAndCancel() }
 
-    func models() async throws -> [String] {
-        struct Listing: Decodable {
-            struct Model: Decodable { let id: String }
-            let data: [Model]
+    // Gateways can expose thousands of models. Parse and sort off the UI actor.
+    nonisolated func models() async throws -> [String] {
+        var names = Set<String>(), cursors = Set<String>()
+        var cursor: String?
+        // Bound work even when a gateway emits a different cursor forever.
+        for _ in 0..<32 {
+            try Task.checkCancellation()
+            let request = try service.modelRequest(key: key, after: cursor)
+            let (data, response) = try await session.data(for: request)
+            try Task.checkCancellation()
+            try check(response)
+            let page = try ModelPage(data: data, format: service.format, key: key)
+            try Task.checkCancellation()
+            names.formUnion(page.names)
+            guard let next = page.next else {
+                guard !names.isEmpty else { throw TranslationFailure.missingModel }
+                return names.sorted()
+            }
+            guard cursors.insert(next).inserted else { throw TranslationFailure.invalidResponse }
+            cursor = next
         }
-        let (data, response) = try await session.data(for: service.request(for: nil, key: key))
-        try check(response)
-        let result = try JSONDecoder().decode(Listing.self, from: data)
-        let names = Set(result.data.map(\.id).filter { !$0.isEmpty }).sorted()
-        guard !names.isEmpty else { throw TranslationFailure.missingModel }
-        return names
+        throw TranslationFailure.invalidResponse
     }
 
     func translate(_ request: TranslationRequest, receive: @escaping @MainActor (String) -> Void) async throws {
@@ -82,7 +138,7 @@ final class ModelEngine: TranslationEngine {
         try stream.validate()
     }
 
-    private func check(_ response: URLResponse) throws {
+    private nonisolated func check(_ response: URLResponse) throws {
         guard let http = response as? HTTPURLResponse else { throw TranslationFailure.invalidResponse }
         guard 200..<300 ~= http.statusCode else { throw TranslationFailure.http(http.statusCode) }
     }

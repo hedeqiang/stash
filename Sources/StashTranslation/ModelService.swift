@@ -43,6 +43,31 @@ struct ModelService: Codable, Identifiable, Equatable, Sendable {
         return url
     }
 
+    // IDs can migrate to preferences and cursors to query strings. Reject echoed
+    // credentials, while short local placeholders like "k" can occur in model names.
+    static func validModelField(_ value: String, key: String) -> Bool {
+        guard !value.isEmpty, value.utf8.count <= 1024,
+              value.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { return false }
+        guard !key.isEmpty, value.contains(key) else { return true }
+        guard key.utf8.count < 8, value != key else { return false }
+        return !value.components(separatedBy: CharacterSet(charactersIn: " :=/?&#")).contains(key)
+    }
+
+    func modelRequest(key: String, after cursor: String? = nil) throws -> URLRequest {
+        var request = try request(for: nil, key: key)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let cursor {
+            // Only the opaque cursor comes from the provider. Never attach credentials
+            // to a pagination URL supplied in a response or forward an echoed secret.
+            guard format == .anthropic, !cursor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  Self.validModelField(cursor, key: key), let url = request.url else {
+                throw TranslationFailure.invalidResponse
+            }
+            request.url = url.appending(queryItems: [URLQueryItem(name: "after_id", value: cursor)])
+        }
+        return request
+    }
+
     func request(for translation: TranslationRequest?, key: String) throws -> URLRequest {
         guard key.utf8.allSatisfy({ (33...126).contains($0) }) else {
             throw TranslationFailure.invalidKey
