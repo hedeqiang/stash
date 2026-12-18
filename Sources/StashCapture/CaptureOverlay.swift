@@ -13,6 +13,7 @@ final class CaptureOverlay: NSView {
     private var space = false
     private var dragging = false
     private var toolbar: NSView?
+    private var toolbarBottom: NSLayoutConstraint?
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -30,12 +31,15 @@ final class CaptureOverlay: NSView {
         setAccessibilityRole(.group)
         setAccessibilityLabel(local("Select area with arrows. Option resizes. Return captures. Escape cancels.",
                                     "方向键移动选区，按住 Option 调整大小，回车截取，Esc 取消。"))
-        let tools = NSHostingView(rootView: CaptureTools(picker: picker, capture: { [weak self] in self?.finish() }))
+        let tools = NSHostingView(rootView: CaptureTools(picker: picker, capture: { [weak self] in self?.finish() },
+                                                         compact: display.frame.width < 760))
         addSubview(tools)
         tools.translatesAutoresizingMaskIntoConstraints = false
+        let bottom = tools.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -52)
+        toolbarBottom = bottom
         NSLayoutConstraint.activate([
             tools.centerXAnchor.constraint(equalTo: centerXAnchor),
-            tools.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -52)
+            bottom
         ])
         tools.wantsLayer = true
         tools.layer?.masksToBounds = false
@@ -62,11 +66,23 @@ final class CaptureOverlay: NSView {
     }
 
     func refreshMode() {
+        placeToolbar()
         if let window {
             let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
             if bounds.contains(point) { track(point) }
         }
         needsDisplay = true
+    }
+
+    private func placeToolbar() {
+        guard !dragging, let toolbar, let toolbarBottom else { return }
+        let region = picker.mode == .window || picker.mode == .display ? CGRect.zero : selection.rect
+        let inset = CaptureDecoration.toolbarInset(in: bounds, size: toolbar.frame.size, avoiding: region)
+        if toolbarBottom.constant != -inset {
+            toolbarBottom.constant = -inset
+            layoutSubtreeIfNeeded()
+            window?.invalidateCursorRects(for: self)
+        }
     }
 
     private func track(_ point: CGPoint) {
@@ -100,8 +116,9 @@ final class CaptureOverlay: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
         let point = convert(event.locationInWindow, from: nil)
+        if let toolbar, !toolbar.isHidden, toolbar.frame.contains(point) { return }
+        window?.makeFirstResponder(self)
         track(point)
         if picker.mode == .window || picker.mode == .display ||
             (event.clickCount > 1 && selection.rect.contains(point)) {
@@ -124,6 +141,7 @@ final class CaptureOverlay: NSView {
         guard dragging else { return }
         mouseDragged(with: event)
         dragging = false
+        placeToolbar()
         toolbar?.isHidden = false
         needsDisplay = true
     }
@@ -152,6 +170,7 @@ final class CaptureOverlay: NSView {
                 let dx: CGFloat = event.keyCode == 123 ? -step : event.keyCode == 124 ? step : 0
                 let dy: CGFloat = event.keyCode == 126 ? -step : event.keyCode == 125 ? step : 0
                 selection.nudge(dx, dy, resize: event.modifierFlags.contains(.option))
+                placeToolbar()
             }
             needsDisplay = true
         default:
@@ -209,6 +228,18 @@ enum CaptureDecoration {
     static let surface = NSColor(srgbRed: 0.078, green: 0.082, blue: 0.098, alpha: 1)
     private static let highlight = NSColor(srgbRed: 1, green: 0.44, blue: 0.20, alpha: 1)
     private static let red = NSColor(srgbRed: 1, green: 0.33, blue: 0.28, alpha: 1)
+
+    /// Prefer the bottom edge, but keep handles reachable after selecting near that edge.
+    static func toolbarInset(in bounds: CGRect, size: CGSize, avoiding area: CGRect) -> CGFloat {
+        let inset: CGFloat = 52
+        guard !area.isEmpty else { return inset }
+        let bottom = CGRect(x: bounds.midX - size.width / 2, y: bounds.maxY - size.height - inset,
+                            width: size.width, height: size.height)
+        let top = CGRect(x: bottom.minX, y: bounds.minY + inset, width: size.width, height: size.height)
+        let handles = area.insetBy(dx: -10, dy: -10)
+        if bottom.intersects(handles), !top.intersects(handles) { return bounds.height - size.height - inset }
+        return inset
+    }
 
     private static func shade(_ bounds: CGRect, outside area: CGRect) {
         let path = NSBezierPath(rect: bounds)

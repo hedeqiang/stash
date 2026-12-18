@@ -7,6 +7,30 @@ extension Color {
     static let captureRed = Color(red: 0.78, green: 0.20, blue: 0.16)
 }
 
+/// Keep unavailable icons distinguishable on a dark, nonactivating panel.
+private struct CaptureBarButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.contentShape(Rectangle())
+            .opacity(!enabled ? 0.78 : configuration.isPressed ? 0.65 : 1)
+    }
+}
+
+struct CaptureActionButton: ButtonStyle {
+    var primary = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.system(size: 13, weight: primary ? .semibold : .medium))
+            .foregroundStyle(primary ? Color.captureSurface : Color.white)
+            .padding(.horizontal, 13).frame(minHeight: 32)
+            .background(primary ? Color(white: 0.95) : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+            .opacity(!enabled ? 0.65 : configuration.isPressed ? 0.78 : 1)
+    }
+}
+
 extension View {
     func captureBar() -> some View {
         self.font(.system(size: 13, weight: .medium))
@@ -15,7 +39,7 @@ extension View {
             .frame(height: 48)
             .background(Color.captureSurface, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.10), lineWidth: 1))
-            .buttonStyle(.plain)
+            .buttonStyle(CaptureBarButton())
             .preferredColorScheme(.dark)
             .fixedSize()
     }

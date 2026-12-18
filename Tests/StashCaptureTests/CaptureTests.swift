@@ -207,6 +207,26 @@ struct CapturePreview {
     private let selection = CGRect(x: 336, y: 156, width: 618, height: 352)
     private let target = CGRect(x: 259, y: 119, width: 924, height: 564)
 
+    @Test func compactToolbarAndSelectionClearance() {
+        _ = NSApplication.shared
+        let picker = CapturePicker(mode: .window, cursor: true, shadow: true)
+        picker.record = {}
+        picker.delay = 10
+        picker.shortcutLabel = { _ in "⌃⌥⇧⌘Space" }
+        let small = NSHostingView(rootView: CaptureTools(picker: picker, capture: {}, compact: true))
+        #expect(small.fittingSize.width < 510)
+        let normal = NSHostingView(rootView: CaptureTools(picker: picker, capture: {}))
+        #expect(normal.fittingSize.width < 760)
+        let bounds = CGRect(origin: .zero, size: size)
+        let width = normal.fittingSize.width
+        let bar = CGSize(width: width, height: 48)
+        let bottom = CGRect(x: 510, y: 650, width: 390, height: 212)
+        #expect(CaptureDecoration.toolbarInset(in: bounds, size: bar, avoiding: bottom) == 800)
+        #expect(CaptureDecoration.toolbarInset(in: bounds, size: bar, avoiding: selection) == 52)
+        #expect(CaptureDecoration.toolbarInset(in: bounds, size: bar, avoiding: .zero) == 52)
+        #expect(CaptureDecoration.toolbarInset(in: bounds, size: bar, avoiding: bounds) == 52)
+    }
+
     @Test func controlsFitAndRemainAccessible() throws {
         _ = NSApplication.shared
         let picker = CapturePicker(mode: .region, cursor: false, shadow: true)
@@ -351,5 +371,60 @@ struct CapturePreview {
             return true
         }
         return try #require(canvas.cgImage(forProposedRect: nil, context: nil, hints: nil))
+    }
+}
+
+@MainActor
+struct RecordingSetupPreview {
+    @Test func setupAndPermissionRecovery() async throws {
+        _ = NSApplication.shared
+        let session = RecordingSession()
+        try await renderSetup("Setup", session)
+        session.options.shortcuts = true
+        session.options.camera = true
+        session.options.microphone = true
+        for denied in CapturePermission.allCases {
+            session.setupFailed(denied)
+            #expect(session.permission == denied)
+            #expect(session.warning == denied.localizedDescription)
+            try await renderSetup("Setup-\(denied.rawValue)", session)
+            if denied == .screen { continue }
+            let option: WritableKeyPath<RecordingOptions, Bool> = denied == .microphone ? \.microphone :
+                denied == .camera ? \.camera : \.shortcuts
+            session.options[keyPath: option] = false
+            #expect(session.permission == nil)
+            #expect(session.warning == nil)
+            session.options[keyPath: option] = true
+        }
+    }
+
+    private func renderSetup(_ name: String, _ session: RecordingSession) async throws {
+        let panel = CapturePanel()
+        let host = NSHostingView(rootView: RecordingSetup(session: session)
+            .padding(10).background(Color.captureSurface, in: RoundedRectangle(cornerRadius: 14))
+            .tint(.captureAccent).preferredColorScheme(.dark))
+        panel.contentView = host
+        defer { panel.contentView = nil; panel.close() }
+        let size = host.fittingSize
+        panel.setFrame(CGRect(origin: .zero, size: size), display: false)
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(!panel.isVisible)
+        #expect(size.width == 460)
+        #expect(size.height <= 530)
+        if let folder = ProcessInfo.processInfo.environment["STASH_CAPTURE_STATES"] {
+            let root = URL(fileURLWithPath: folder, isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let output = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: output)
+            try #require(output.representation(using: .png, properties: [:]))
+                .write(to: root.appendingPathComponent(name + ".png"))
+        }
+        if name == "Setup" {
+            session.options.shortcuts = true
+            try await Task.sleep(for: .milliseconds(45))
+            host.layoutSubtreeIfNeeded()
+            #expect(host.bounds.height + 1 >= host.fittingSize.height)
+        }
     }
 }

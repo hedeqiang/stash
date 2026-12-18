@@ -96,6 +96,7 @@ final class CapturePicker: ObservableObject {
 struct CaptureTools: View {
     @ObservedObject var picker: CapturePicker
     var capture: () -> Void
+    var compact = false
 
     private var separator: some View {
         Rectangle().fill(.white.opacity(0.14)).frame(width: 1, height: 22).padding(.horizontal, 5)
@@ -119,12 +120,15 @@ struct CaptureTools: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .help(mode.label)
             }
-            HStack(spacing: 4) {
-                Text(picker.mode.label)
-                if let shortcut = picker.shortcutLabel(picker.mode) {
-                    Text(shortcut).foregroundStyle(Color.captureSecondary)
-                }
-            }.font(.system(size: 12)).padding(.horizontal, 5)
+            if !compact {
+                HStack(spacing: 4) {
+                    Text(picker.mode.label)
+                    if let shortcut = picker.shortcutLabel(picker.mode) {
+                        Text(shortcut).foregroundStyle(Color.captureSecondary).lineLimit(1)
+                            .frame(maxWidth: 86).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.font(.system(size: 12)).padding(.horizontal, 5)
+            }
             separator
             Menu {
                 ForEach([0, 3, 5, 10], id: \.self) { seconds in
@@ -148,21 +152,31 @@ struct CaptureTools: View {
                     .accessibilityValue(picker.cursor ? local("On", "开启") : local("Off", "关闭"))
             }
             if picker.mode == .window && picker.record != nil {
-                Toggle(local("Shadow", "阴影"), isOn: $picker.shadow)
+                Button { picker.shadow.toggle() } label: {
+                    Group {
+                        if compact { Image(systemName: "square.on.square") }
+                        else { Text(local("Shadow", "阴影")).font(.system(size: 12)) }
+                    }.padding(.horizontal, 6).frame(minWidth: 32, minHeight: 32)
+                        .foregroundStyle(picker.shadow ? Color.orange : .captureSecondary)
+                        .background(.white.opacity(picker.shadow ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 7))
+                }.accessibilityLabel(local("Shadow", "阴影"))
+                    .accessibilityValue(picker.shadow ? local("On", "开启") : local("Off", "关闭"))
+                    .help(local("Include window shadow", "包含窗口阴影"))
             }
             separator
             Button(action: capture) {
                 HStack(spacing: 8) {
-                    Text(picker.actionTitle).fontWeight(.semibold)
-                    Image(systemName: "return").font(.system(size: 11)).foregroundStyle(.secondary)
+                    if !compact { Text(picker.actionTitle).fontWeight(.semibold) }
+                    Image(systemName: "return").font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color(white: 0.28))
                 }
-                .padding(.horizontal, 8).frame(minWidth: 90, minHeight: 32)
+                .padding(.horizontal, 8).frame(minWidth: compact ? 36 : 90, minHeight: 32)
                 .foregroundStyle(Color.captureSurface).background(Color(white: 0.95), in: RoundedRectangle(cornerRadius: 8))
-            }.accessibilityLabel(picker.actionTitle)
+            }.accessibilityLabel(picker.actionTitle).help(picker.actionTitle)
             Button(action: picker.cancel) {
                 HStack(spacing: 4) {
                     Text("Esc")
-                    Text(local("cancel", "取消")).foregroundStyle(Color.captureSecondary)
+                    if !compact { Text(local("cancel", "取消")).foregroundStyle(Color.captureSecondary) }
                 }
                 .font(.system(size: 12)).padding(.horizontal, 8).frame(height: 36).contentShape(Rectangle())
             }.accessibilityLabel(local("Cancel", "取消"))

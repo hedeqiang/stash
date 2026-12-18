@@ -22,7 +22,18 @@ final class RecordingSession: ObservableObject {
     var error: (String) -> Void = { _ in }
     var permissionDenied: (CapturePermission) -> Void = { _ in }
     var onPrivacySettings: ((Bool) -> Void)?
-    @Published var options = RecordingOptions()
+    @Published var options = RecordingOptions() {
+        didSet {
+            guard let permission else { return }
+            switch permission {
+            case .microphone where !options.microphone, .camera where !options.camera,
+                 .accessibility where !options.shortcuts:
+                self.permission = nil
+                warning = nil
+            default: break
+            }
+        }
+    }
     @Published var paused = false
     @Published var busy = false
     @Published var warning: String?
@@ -110,12 +121,16 @@ final class RecordingSession: ObservableObject {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                busy = false
-                permission = CapturePermission.denied(by: error)
-                warning = permission?.localizedDescription ?? error.localizedDescription
+                setupFailed(error)
                 configure()
             }
         }
+    }
+
+    func setupFailed(_ issue: Error) {
+        busy = false
+        permission = CapturePermission.denied(by: issue)
+        warning = permission?.localizedDescription ?? issue.localizedDescription
     }
 
     private func begin(_ source: CaptureSource, content: SCShareableContent, delay: Int = 0) {

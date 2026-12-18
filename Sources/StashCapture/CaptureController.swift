@@ -202,19 +202,20 @@ public final class CaptureController {
                 Label(permission.title, systemImage: "lock.shield").font(.headline)
                 Text(permission.localizedDescription).fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    Button(local("Cancel", "取消")) { [weak self] in self?.cancel() }.keyboardShortcut(.cancelAction)
+                    Button(local("Cancel", "取消")) { [weak self] in self?.cancel() }
+                        .buttonStyle(CaptureActionButton()).keyboardShortcut(.cancelAction)
                     Spacer()
                     if permission == .screen && canRequest {
                         Button(local("Request Access…", "请求授权…")) { [weak self] in
                             self?.cancel()
                             if !CGRequestScreenCaptureAccess() { self?.showPermission(.screen, canRequest: false) }
-                        }
+                        }.buttonStyle(CaptureActionButton())
                     }
-                    Button(permission.settingsLabel) { [weak self] in
+                    Button(local("System Settings…", "系统设置…")) { [weak self] in
                         self?.cancel()
                         if permission.showGuide(self?.onPrivacySettings) { return }
                         if !permission.openSettings() { self?.onError(permission.localizedDescription) }
-                    }.buttonStyle(.borderedProminent)
+                    }.buttonStyle(CaptureActionButton(primary: true)).accessibilityLabel(permission.settingsLabel)
                 }
             }.padding(14).frame(width: 452)
         }

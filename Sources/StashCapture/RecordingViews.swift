@@ -1,20 +1,34 @@
 import AVKit
 import SwiftUI
 
+/// In an inactive NSPanel native switch tracks are gray in both states. Keep the
+/// indicator and the full label tappable even when the target application stays active.
+private struct RecordingSwitch: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack(spacing: 8) {
+                configuration.label.font(.system(size: 12.5))
+                Spacer(minLength: 0)
+                Capsule().fill(configuration.isOn ? Color.captureAccent : .white.opacity(0.18))
+                    .frame(width: 35, height: 21)
+                    .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                        Circle().fill(.white).frame(width: 17, height: 17).padding(2)
+                    }
+            }.frame(minHeight: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityValue(configuration.isOn ? local("On", "开启") : local("Off", "关闭"))
+    }
+}
+
 struct RecordingSetup: View {
     @ObservedObject var session: RecordingSession
-    private func setting(_ label: String, _ enabled: Binding<Bool>) -> some View {
-        HStack {
-            Text(label)
-            Spacer()
-            Toggle(label, isOn: enabled).labelsHidden()
-        }
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             Label(local("Record screen", "录制屏幕"), systemImage: "record.circle")
-                .font(.headline)
+                .font(.system(size: 15, weight: .semibold))
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
                 GridRow {
                     Text(local("Source", "来源"))
@@ -22,47 +36,57 @@ struct RecordingSetup: View {
                         ForEach([CaptureMode.region, .window, .display], id: \.self) { mode in
                             Text(mode.label).tag(mode)
                         }
-                    }.labelsHidden().pickerStyle(.segmented)
+                    }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 GridRow {
                     Text(local("Frame rate", "帧率"))
                     Picker(local("Frame rate", "帧率"), selection: $session.options.fps) {
                         Text("30 fps").tag(30)
                         Text("60 fps").tag(60)
-                    }.labelsHidden().pickerStyle(.segmented)
+                    }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             Divider()
-            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 14) {
+            Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 7) {
                 GridRow {
-                    setting(local("System sound", "系统声音"), $session.options.systemAudio)
-                    setting(local("Microphone", "麦克风"), $session.options.microphone)
+                    Toggle(local("System sound", "系统声音"), isOn: $session.options.systemAudio)
+                    Toggle(local("Microphone", "麦克风"), isOn: $session.options.microphone)
                 }
                 GridRow {
-                    setting(local("Pointer", "光标"), $session.options.cursor)
-                    setting(local("Highlight clicks", "高亮点击"), $session.options.clicks)
+                    Toggle(local("Pointer", "光标"), isOn: $session.options.cursor)
+                    Toggle(local("Highlight clicks", "高亮点击"), isOn: $session.options.clicks)
                 }
                 GridRow {
-                    setting(local("Show shortcuts", "显示快捷键"), $session.options.shortcuts)
-                    setting(local("Camera overlay", "摄像头画中画"), $session.options.camera)
+                    Toggle(local("Show shortcuts", "显示快捷键"), isOn: $session.options.shortcuts)
+                    Toggle(local("Camera overlay", "摄像头画中画"), isOn: $session.options.camera)
                 }
-            }.toggleStyle(.switch).controlSize(.small)
-            if session.options.shortcuts {
+            }.toggleStyle(RecordingSwitch())
+            if session.options.shortcuts && session.permission != .accessibility {
                 Text(local("Shortcut badges require Accessibility. Only modifier combinations are shown.",
                            "显示快捷键需要辅助功能权限。仅显示组合按键。"))
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(Color.captureSecondary).fixedSize(horizontal: false, vertical: true)
             }
-            if let warning = session.warning { Text(warning).foregroundStyle(.orange) }
-            if let permission = session.permission {
-                Button(permission.settingsLabel) { session.openPermissionSettings() }
+            if let warning = session.warning {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text(warning).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        if let permission = session.permission {
+                            Button(permission.settingsLabel) { session.openPermissionSettings() }
+                                .buttonStyle(CaptureActionButton())
+                        }
+                    }
+                }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
             }
             HStack {
-                Text("MP4 · H.264").foregroundStyle(.secondary)
+                Text("MP4 · H.264").foregroundStyle(Color.captureSecondary)
                 Spacer()
-                Button(local("Cancel", "取消")) { session.completion(nil) }.keyboardShortcut(.cancelAction).tint(.secondary)
+                Button(local("Cancel", "取消")) { session.completion(nil) }
+                    .buttonStyle(CaptureActionButton()).keyboardShortcut(.cancelAction)
                 Button(session.options.mode == .display ? local("Record", "录制") : local("Select…", "选择…")) {
                     session.selectSource()
-                }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(session.busy)
+                }.buttonStyle(CaptureActionButton(primary: true)).keyboardShortcut(.defaultAction).disabled(session.busy)
             }
         }.padding(14).frame(width: 440)
     }
@@ -85,7 +109,7 @@ private extension RecordingControl {
         case .sound: enabled ? "speaker.wave.2" : "speaker.slash"
         case .camera: enabled ? "video" : "video.slash"
         case .shortcuts: "keyboard"
-        case .clicks: "cursorarrow.rays"
+        case .clicks: "cursorarrow.click"
         }
     }
 }
@@ -130,8 +154,8 @@ struct RecordingControls: View {
                 ProgressView().controlSize(.small).frame(width: 36)
             } else {
                 Button { session.togglePause() } label: {
-                    Image(systemName: session.paused ? "play.fill" : "pause")
-                        .font(.system(size: 12)).frame(width: 36, height: 36).contentShape(Rectangle())
+                    Image(systemName: session.paused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 11)).frame(width: 36, height: 36).contentShape(Rectangle())
                 }.disabled(session.changing != nil)
                 .accessibilityLabel(session.paused ? local("Resume", "继续") : local("Pause", "暂停"))
                 .help(session.paused ? local("Resume", "继续") : local("Pause", "暂停"))
