@@ -44,7 +44,8 @@ private struct Scene {
         Scene("Editor", "标出操作步骤，模糊敏感信息", "⌘E", width: 1380, start: 12),
         Scene("Translation", "选中文字，查看译文", "⌥D", width: 1240, radius: 37, start: 16),
         Scene("TranslationCompare", "并排比较两种译文", "⌥D", width: 1520, radius: 45, start: 18.1),
-        Scene("Library", "用截图中的文字搜索资料库", "⌥⌘L", width: 1380, start: 20)
+        Scene("Library", "用截图中的文字搜索资料库", "⌥⌘L", width: 1380, start: 20),
+        Scene("Link-Library", "查看网页封面，按需刷新预览", "⌘R", width: 1380, start: 22.1)
     ]
     static let accent = color(0xD45823)
     static let ink = color(0x131418)
@@ -76,7 +77,7 @@ private struct Scene {
         for scene in scenes {
             let url = source.appendingPathComponent(scene.name + ".png")
             if !files.fileExists(atPath: url.path),
-               scene.name == "Shelf-Queue" || scene.name == "TranslationCompare" { continue }
+               ["Shelf-Queue", "TranslationCompare", "Link-Library"].contains(scene.name) { continue }
             guard let bytes = try? Data(contentsOf: url), let image = NSImage(data: bytes),
                   image.isValid, image.size.width > 0, image.size.height > 0 else {
                 throw DemoError.invalid("Missing or unreadable native snapshot at \(url.path)")
