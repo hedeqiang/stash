@@ -79,6 +79,55 @@ struct CaptureTests {
         #expect(ScrollAssembler.displacement(old, [UInt64](repeating: 9, count: old.count)) == nil)
     }
 
+    @Test func scrollRepeatedCardsKeepEachNumberedRowOnce() throws {
+        // Each 100 px card has the same decoration. Only its small ID strip
+        // distinguishes the card from its neighbours.
+        let canvas = try Self.canvas(160, 10_000)
+        for y in 0..<canvas.height {
+            let line = y % 100
+            let tint = line < 4 ? y / 100 : 0
+            canvas.setFillColor(red: CGFloat(line) / 100, green: CGFloat(tint) / 100, blue: 0, alpha: 1)
+            canvas.fill(CGRect(x: 0, y: y, width: canvas.width, height: 1))
+        }
+        let expected = try #require(canvas.makeImage())
+        func slice(_ y: Int) throws -> CGImage {
+            try #require(expected.cropping(to: CGRect(x: 0, y: y, width: canvas.width, height: 600)))
+        }
+        var assembler = try ScrollAssembler(first: slice(0))
+        // Scrolling past a viewport can leave every decoration in the same
+        // place but change all six IDs. Never silently treat that as static.
+        #expect(try assembler.append(slice(1000)) == .noOverlap)
+        #expect(assembler.height == 600)
+        let second = try slice(210)
+        let firstMove = try assembler.append(second)
+        try #require(firstMove == .appended(210))
+        #expect(try assembler.append(slice(0)) == .noOverlap)
+        #expect(assembler.height == 810)
+        var y = 210
+        while y < 9400 {
+            let delta = min(210, 9400 - y)
+            y += delta
+            let move = try assembler.append(slice(y))
+            try #require(move == .appended(delta))
+        }
+        let output = try #require(assembler.result())
+        #expect(output.height == 10_000)
+        let pixels = try #require(output.dataProvider?.data)
+        let expectedPixels = try #require(expected.dataProvider?.data)
+        #expect(CFEqual(pixels, expectedPixels))
+    }
+
+    @Test func scrollingNeverGuessesBetweenIndistinguishableRows() {
+        let rows = (0..<600).map { UInt64($0 % 100) }
+        var hovering = rows
+        hovering[333] = 900
+        let shift = ScrollAssembler.displacement(rows, hovering)
+        #expect(shift == 0)
+        let shifted = (0..<600).map { UInt64(($0 + 210) % 100) }
+        let ambiguous = ScrollAssembler.displacement(rows, shifted)
+        #expect(ambiguous == nil)
+    }
+
     private func page(height: Int) throws -> CGImage {
         let canvas = try Self.canvas(160, height)
         for row in 0..<canvas.height {

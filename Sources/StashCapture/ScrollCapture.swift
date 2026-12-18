@@ -28,6 +28,7 @@ struct ScrollAssembler {
         let next = try Self.signatures(image)
         if rows == next { return .unchanged }
         guard let delta = Self.displacement(rows, next) else { return .noOverlap }
+        if delta == 0 { return .unchanged }
         guard height + delta <= heightLimit else { return .limit }
         let oldEnd = (last.height + delta) / 2
         guard let part = last.cropping(to: CGRect(x: 0, y: top, width: last.width, height: oldEnd - top)),
@@ -82,21 +83,48 @@ struct ScrollAssembler {
         for (index, hash) in old.enumerated() where (positions[hash]?.count ?? 0) < 9 {
             positions[hash, default: []].append(index)
         }
-        var votes: [Int: Int] = [:]
+        // A repeated card can appear at several offsets. The smallest shift
+        // wins a raw vote simply because it has the largest overlap.
+        var frequency = [UInt64: Int]()
+        for hash in new where positions[hash]?.count == 1 { frequency[hash, default: 0] += 1 }
+        var votes: [Int: (total: Int, unique: Int)] = [:]
+        var firstChange = count, lastChange = -1
         for (index, hash) in new.enumerated() {
+            if old[index] != hash {
+                firstChange = min(firstChange, index)
+                lastChange = index
+            }
             guard let matches = positions[hash], matches.count <= 8 else { continue }
-            for previous in matches where previous > index && previous - index < count * 4 / 5 {
-                votes[previous - index, default: 0] += 1
+            for previous in matches where previous != index && abs(previous - index) < count * 4 / 5 {
+                let offset = previous - index
+                votes[offset, default: (0, 0)].total += 1
+                if frequency[hash] == 1 { votes[offset]?.unique += 1 }
             }
         }
-        let ranked = votes.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
-        for (offset, score) in ranked.prefix(8) where score >= 4 {
-            let overlap = count - offset
-            let middle = (overlap / 4)..<(overlap * 3 / 4)
-            let matched = middle.reduce(0) { $0 + (old[$1 + offset] == new[$1] ? 1 : 0) }
-            if matched * 10 >= middle.count * 9 { return offset }
+        // Test both directions. When the user scrolls up, a plausible smaller
+        // forward match must not duplicate a row or change the retry baseline.
+        let ranked = votes.filter { $0.value.total >= 4 }.sorted { a, b in
+            if a.value.unique != b.value.unique { return a.value.unique > b.value.unique }
+            if a.value.total != b.value.total { return a.value.total > b.value.total }
+            return a.key < b.key
         }
-        return nil
+        let candidates = ranked.prefix(16).filter { offset, _ in
+            let overlap = count - abs(offset)
+            let middle = (overlap / 4)..<(overlap * 3 / 4)
+            let oldStart = max(0, offset), newStart = max(0, -offset)
+            let matched = middle.reduce(0) { $0 + (old[oldStart + $1] == new[newStart + $1] ? 1 : 0) }
+            return matched * 10 >= middle.count * 9
+        }
+        // Require independent evidence to break a tie between repeating patterns.
+        if let best = candidates.first, best.value.unique >= 4,
+           best.value.unique > (candidates.dropFirst().first?.value.unique ?? 0) {
+            return best.key > 0 ? best.key : nil
+        }
+        // Ignore a small, local hover animation. Sparse changes spread across
+        // the viewport could instead be entirely new IDs after a large jump.
+        if lastChange - firstChange < count / 20 { return 0 }
+        guard candidates.count == 1, let only = candidates.first, only.key > 0 else { return nil }
+        return only.key
     }
 }
 
