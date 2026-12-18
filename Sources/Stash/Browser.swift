@@ -390,6 +390,13 @@ final class Browser: ObservableObject {
             provider = NSItemProvider(object: link as NSURL)
         } else {
             provider = NSItemProvider(object: item.text as NSString)
+            if item.kind == .color, let data = ClipboardColor(hex: item.text)?.encoded {
+                provider.registerDataRepresentation(forTypeIdentifier: NSPasteboard.PasteboardType.color.rawValue,
+                                                    visibility: .all) { done in
+                    done(data, nil)
+                    return nil
+                }
+            }
             if item.kind == .rich {
                 provider.registerDataRepresentation(forTypeIdentifier: UTType.rtf.identifier, visibility: .all) { done in
                     done(try? Data(contentsOf: url), nil)

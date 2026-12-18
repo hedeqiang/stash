@@ -58,6 +58,48 @@ private enum CopiedLink {
     }
 }
 
+/// Keep the native pasteboard color and its textual representation in sync.
+struct ClipboardColor: Equatable {
+    let red: Int
+    let green: Int
+    let blue: Int
+    let alpha: Int
+
+    init?(hex raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.first == "#" else { return nil }
+        var digits = String(text.dropFirst())
+        if digits.count == 3 || digits.count == 4 { digits = digits.map { "\($0)\($0)" }.joined() }
+        if digits.count == 6 { digits += "FF" }
+        guard digits.count == 8, digits.allSatisfy(\.isHexDigit), let value = UInt32(digits, radix: 16) else { return nil }
+        red = Int(value >> 24)
+        green = Int(value >> 16 & 255)
+        blue = Int(value >> 8 & 255)
+        alpha = Int(value & 255)
+    }
+
+    init?(_ input: NSColor) {
+        guard let color = input.usingColorSpace(.sRGB) else { return nil }
+        let parts = [color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent]
+        guard parts.allSatisfy(\.isFinite) else { return nil }
+        let values = parts.map { Int((min(1, max(0, $0)) * 255).rounded()) }
+        red = values[0]
+        green = values[1]
+        blue = values[2]
+        alpha = values[3]
+    }
+
+    var hex: String {
+        String(format: "#%02X%02X%02X", red, green, blue) + (alpha == 255 ? "" : String(format: "%02X", alpha))
+    }
+
+    var native: NSColor {
+        NSColor(srgbRed: CGFloat(red) / 255, green: CGFloat(green) / 255,
+                blue: CGFloat(blue) / 255, alpha: CGFloat(alpha) / 255)
+    }
+    var encoded: Data? { native.pasteboardPropertyList(forType: .color) as? Data }
+}
+
 struct ClipboardValue {
     var entry: Entry
     var payload: Data?
@@ -76,7 +118,7 @@ struct ClipboardValue {
 
     static func classify(_ text: String) -> Kind {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if value.range(of: "^#(?:[A-Fa-f0-9]{3}|[A-Fa-f0-9]{6}|[A-Fa-f0-9]{8})$", options: .regularExpression) != nil { return .color }
+        if ClipboardColor(hex: value) != nil { return .color }
         if CopiedLink.address(value) != nil { return .link }
         if value.range(of: #"^(?:[\$>]?\s*(?:git |npm |swift |brew |func |import |let |var |def |const |class |SELECT |sudo |curl )|#!)"#, options: .regularExpression) != nil { return .code }
         return .text
@@ -101,9 +143,8 @@ struct ClipboardValue {
             return value(.file, urls.map(\.path).joined(separator: "\n"), try? JSONEncoder().encode(urls))
         }
         if types.contains(NSPasteboard.PasteboardType.color.rawValue),
-           let color = NSColor(from: board)?.usingColorSpace(.sRGB) {
-            let parts = [color.redComponent, color.greenComponent, color.blueComponent].map { Int(($0 * 255).rounded()) }
-            return value(.color, String(format: "#%02X%02X%02X", parts[0], parts[1], parts[2]))
+           let native = NSColor(from: board), let color = ClipboardColor(native) {
+            return value(.color, color.hex)
         }
         if let imageType = board.availableType(from: [.png, .tiff]) ?? items.first?.types.first(where: {
             UTType($0.rawValue)?.conforms(to: .image) == true
@@ -220,6 +261,9 @@ final class Clipboard {
         let text = item.kind.isPicture ? item.ocr : item.text
         guard !text.isEmpty else { return false }
         board.clearContents()
+        if !plain, item.kind == .color, let data = ClipboardColor(hex: text)?.encoded {
+            board.setData(data, forType: .color)
+        }
         if !plain && item.kind == .link {
             board.setString(text, forType: .URL)
             if let title = CopiedLink.title(item.detail) { board.setString(title, forType: CopiedLink.name) }

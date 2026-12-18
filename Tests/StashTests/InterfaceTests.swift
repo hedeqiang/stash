@@ -50,6 +50,9 @@ struct InterfaceTests {
         #expect(browser.items.isEmpty)
         try await render("Shelf-Empty", 1024, 440, Shelf(model: browser), defaults)
 
+        let translucent = Entry(kind: .color, text: "#5B8DEF80", source: "Picker")
+        try await render("Color-Alpha", 270, 180, EntryPreview(item: translucent, store: store), defaults)
+
         let libraryStore = try History(root: root.appendingPathComponent("Library"))
         try seed(libraryStore, library: true)
         defaults.set("Safari", forKey: "smartSources")

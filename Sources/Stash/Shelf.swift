@@ -167,17 +167,35 @@ struct EntryPreview: View {
     var full = false
     var compact = false
 
-    var color: Color {
-        var s = item.text.trimmingCharacters(in: .whitespacesAndNewlines).dropFirst().description
-        if s.count == 3 { s = s.map { "\($0)\($0)" }.joined() }
-        let n = Int(s.prefix(6), radix: 16) ?? 0
-        return Color(red: Double(n >> 16) / 255, green: Double(n >> 8 & 255) / 255, blue: Double(n & 255) / 255)
+    private var components: ClipboardColor? { ClipboardColor(hex: item.text) }
+    @ViewBuilder var color: some View {
+        if let components {
+            ZStack {
+                if components.alpha < 255 {
+                    Color.white
+                    GeometryReader { area in
+                        Path { path in
+                            let side: CGFloat = 9
+                            for row in 0..<Int(ceil(area.size.height / side)) {
+                                for column in stride(from: row % 2, to: Int(ceil(area.size.width / side)), by: 2) {
+                                    path.addRect(CGRect(x: CGFloat(column) * side, y: CGFloat(row) * side,
+                                                        width: side, height: side))
+                                }
+                            }
+                        }.fill(Color(white: 0.77))
+                    }
+                }
+                Color(nsColor: components.native)
+            }.clipped()
+        } else { Ink.fill }
     }
+
     private var colorInfo: String {
-        let value = item.text.trimmingCharacters(in: .whitespacesAndNewlines).dropFirst()
-        let hex = value.count == 3 ? value.map { "\($0)\($0)" }.joined() : String(value.prefix(6))
-        let n = Int(hex, radix: 16) ?? 0
-        return "rgb  \(n >> 16)  \((n >> 8) & 255)  \(n & 255)"
+        guard let c = components else { return "" }
+        let rgb = "rgb  \(c.red)  \(c.green)  \(c.blue)"
+        if c.alpha == 255 { return rgb }
+        let percent = Int((Double(c.alpha) / 255 * 100).rounded())
+        return rgb + "\n" + L("Opacity ", "不透明度 ") + "\(percent)%"
     }
     @ViewBuilder private var bitmap: some View {
         if let image = NSImage(contentsOf: full ? store.url(item) : store.url(item, "thumb.png")) {
@@ -198,7 +216,8 @@ struct EntryPreview: View {
                 color
                 if compact {
                     Text(item.text).font(.system(size: 14, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white).shadow(color: .black.opacity(0.8), radius: 2)
+                        .foregroundStyle(.white).padding(.horizontal, 7).padding(.vertical, 4)
+                        .background(.black.opacity(0.70), in: RoundedRectangle(cornerRadius: 5))
                 } else {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.text); Text(colorInfo)

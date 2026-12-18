@@ -209,3 +209,40 @@ import Testing
         #expect(read() == nil)
     }
 }
+
+@MainActor @Test func colorRetainsAlphaAcrossCaptureCopyPlainTextAndDrag() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let input = NSColor(srgbRed: 0.8, green: 0.45, blue: 0.1, alpha: 0.5)
+    board.clearContents()
+    try #require(board.writeObjects([input]))
+    let entry = try #require(ClipboardValue.read(board, source: "Picker")?.entry)
+    #expect(entry.kind == .color)
+    #expect(entry.text == "#CC731A80")
+    #expect(ClipboardColor(hex: "#369C")?.hex == "#336699CC")
+    #expect(ClipboardColor(hex: "#ABC")?.hex == "#AABBCC")
+    #expect(ClipboardColor(hex: "#3355FF00")?.alpha == 0)
+    #expect(ClipboardColor(hex: "#12345") == nil)
+    #expect(ClipboardValue.classify("#FACE") == .color)
+    let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try History(root: root)
+    let clipboard = Clipboard(board: board)
+    #expect(clipboard.write(entry, url: root, plain: false))
+    #expect(board.string(forType: .string) == "#CC731A80")
+    let pasted = try #require(NSColor(from: board))
+    #expect(ClipboardColor(pasted)?.hex == entry.text)
+    #expect(clipboard.write(entry, url: root, plain: true))
+    #expect(board.types?.contains(.color) != true)
+    #expect(board.string(forType: .string) == entry.text)
+    let provider = Browser(store).provider(entry)
+    let colorData: Data? = await withCheckedContinuation { continuation in
+        provider.loadDataRepresentation(forTypeIdentifier: NSPasteboard.PasteboardType.color.rawValue) { data, _ in
+            continuation.resume(returning: data)
+        }
+    }
+    board.clearContents()
+    let dragData = try #require(colorData)
+    #expect(board.setData(dragData, forType: .color))
+    #expect(ClipboardValue.read(board, source: "Drop")?.entry.text == entry.text)
+}
