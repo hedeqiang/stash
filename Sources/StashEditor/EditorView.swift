@@ -57,7 +57,7 @@ private struct Swatch: View {
                 RoundedRectangle(cornerRadius: round ? 11 : 7)
                     .strokeBorder(active ? Color.white : .white.opacity(0.12), lineWidth: 1)
             }
-            .frame(width: round ? 22 : 30, height: round ? 22 : 30)
+            .frame(width: round ? 22 : 26, height: round ? 22 : 26)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(hex)
@@ -199,6 +199,7 @@ private struct Inspector: View {
                 VStack(alignment: .leading, spacing: 15) {
                     backdrop
                     Divider()
+                    privacy
                     layerList
                 }.padding(17)
             }
@@ -258,11 +259,34 @@ private struct Inspector: View {
                 Spacer()
                 Text("\(Int(value.wrappedValue)) px").monospacedDigit().foregroundStyle(Palette.secondary)
             }
-            Slider(value: value, in: 0...limit, step: 1, onEditingChanged: {
+            Slider(value: Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0.rounded() }),
+                   in: 0...limit, onEditingChanged: {
                 if $0 { session.beginEdit() } else { session.endEdit() }
             })
             .controlSize(.small)
             .accessibilityLabel(title)
+        }
+    }
+
+    private var privacy: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(L("Privacy", "隐私")).font(.headline)
+            if session.suggestions.isEmpty {
+                Button {
+                    session.scan()
+                } label: {
+                    Label(session.scanning ? L("Scanning locally…", "本机识别中…") :
+                          L("Find emails & keys", "查找邮箱和密钥"), systemImage: "text.viewfinder")
+                        .frame(maxWidth: .infinity)
+                }.disabled(session.scanning)
+            } else {
+                Text(L("Outlined areas are not hidden yet.", "虚线标记处尚未遮盖。")).foregroundStyle(Palette.secondary)
+                HStack {
+                    Button(L("Redact", "遮盖") + " (\(session.suggestions.count))") { session.coverSuggestions() }
+                        .buttonStyle(.borderedProminent)
+                    Button(L("Dismiss", "忽略")) { session.suggestions.removeAll() }
+                }
+            }
         }
     }
 

@@ -23,6 +23,8 @@ final class EditingSession: ObservableObject {
     @Published var text = ""
     @Published var message: String?
     @Published var exporting = false
+    @Published var scanning = false
+    @Published var suggestions: [CGRect] = []
     private var textLayer: Layer?
     private var messageTimer: Task<Void, Never>?
 
@@ -175,6 +177,40 @@ final class EditingSession: ObservableObject {
         edit { $0.put(layer) }
         selection = layer.id
         textLayer = nil
+    }
+
+    func scan() {
+        guard !scanning else { return }
+        scanning = true
+        Task { [weak self, image] in
+            defer { self?.scanning = false }
+            do {
+                let rectangles = try await Redaction.suggestions(for: image)
+                guard let self else { return }
+                self.suggestions = rectangles.filter { rect in
+                    self.renderer.composition.crop.intersects(rect) &&
+                    !self.markup.layers.contains { $0.visible && $0.tool == .conceal && $0.box.contains(rect) }
+                }
+                if self.suggestions.isEmpty {
+                    self.notify(L("No new matches. Check the image before sharing.", "未发现新匹配，分享前请人工复核。"))
+                }
+            } catch {
+                self?.notify(L("Scan failed. Use the Redact tool to cover private data.", "识别失败，请手动遮盖敏感信息。"))
+            }
+        }
+    }
+
+    func coverSuggestions() {
+        let boxes = suggestions
+        edit { doc in
+            for rect in boxes {
+                let end = CGPoint(x: rect.maxX, y: rect.maxY)
+                doc.put(Layer(tool: .conceal, points: [rect.origin, end], ink: Ink(0x141414)))
+            }
+        }
+        suggestions.removeAll()
+        select(nil)
+        notify(L("Check the image before sharing.", "分享前请检查遮盖结果。"))
     }
 
     func fit() {

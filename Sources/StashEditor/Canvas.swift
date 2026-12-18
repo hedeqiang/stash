@@ -91,6 +91,19 @@ final class MarkupCanvas: NSView {
         c.scaleBy(x: view.scale, y: view.scale)
         Renderer(session.image, current).draw(in: c)
         c.restoreGState()
+        if !session.suggestions.isEmpty {
+            c.saveGState()
+            c.setStrokeColor(Ink.paints[1].color.cgColor)
+            c.setLineWidth(2)
+            c.setLineDash(phase: 0, lengths: [5, 3])
+            for box in session.suggestions {
+                let region = box.intersection(view.crop)
+                if region.isEmpty { continue }
+                c.stroke(CGRect(origin: view.point(region.origin),
+                                size: CGSize(width: region.width * view.scale, height: region.height * view.scale)))
+            }
+            c.restoreGState()
+        }
         let layer = draft ?? (session.tool == .select ? session.selected : nil)
         if let layer, layer.visible {
             let corners = layer.box.corners.map(view.point)
@@ -153,9 +166,8 @@ final class MarkupCanvas: NSView {
         case .move(let layer, let start):
             draft = layer.moved(by: CGSize(width: p.x - start.x, height: p.y - start.y))
         case .resize(let layer, let handle):
-            var corners = layer.box.corners
+            let corners = layer.box.corners
             let other = corners[(handle + 2) % 4]
-            corners[handle] = p
             let left = handle == 0 || handle == 3 ? p.x : other.x
             let top = handle < 2 ? p.y : other.y
             let width = (handle == 0 || handle == 3 ? -1 : 1) * (p.x - other.x)
@@ -235,7 +247,9 @@ final class MarkupCanvas: NSView {
                 session.edit { $0.put(next) }
             }
         default:
-            if let tool = Tool.allCases.first(where: { $0.key == event.charactersIgnoringModifiers?.lowercased() }) {
+            if !event.modifierFlags.intersection([.control, .command, .option]).isEmpty {
+                super.keyDown(with: event)
+            } else if let tool = Tool.allCases.first(where: { $0.key == event.charactersIgnoringModifiers?.lowercased() }) {
                 session.choose(tool)
             } else { super.keyDown(with: event) }
         }

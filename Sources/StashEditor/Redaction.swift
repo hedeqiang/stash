@@ -7,7 +7,8 @@ enum Redaction {
         let rules = [
             #"[\w.%+\-]+\s*@\s*[\w.\-]+\.[a-z]{2,}"#,
             #"\b(sk-|rk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|AIza)[a-z0-9_\-]{12,}"#,
-            #"\b(api[ _-]?key|password|secret|token|bearer)\s*[:= ]\s*\S{6,}"#,
+            #"\b(api[ _-]?key|password|secret|token)\s*[:=]\s*\S{6,}"#,
+            #"\bbearer\s+\S{10,}"#,
             #"\beyJ[\w\-]{8,}\.[\w\-]{8,}\.[\w\-]{8,}"#,
             #"(密钥|密码|令牌)\s*[:：=]\s*\S{4,}"#
         ]

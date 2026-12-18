@@ -91,3 +91,26 @@ private func mark(_ tool: Tool = .rectangle) -> Layer {
     session.undo()
     #expect(session.markup == opened)
 }
+
+@Test func detectPrivateTextAndMapVisionCoordinates() {
+    #expect(Redaction.containsSensitiveText("person@sample.example"))
+    #expect(Redaction.containsSensitiveText("token = 123456abcdef"))
+    #expect(Redaction.containsSensitiveText("密钥： 测试密钥"))
+    #expect(!Redaction.containsSensitiveText("API token documentation"))
+    #expect(!Redaction.containsSensitiveText("keyboard shortcut"))
+    let region = Redaction.box(for: CGRect(x: 0, y: 0.75, width: 0.5, height: 0.25),
+                               size: CGSize(width: 100, height: 100))
+    #expect(region == CGRect(x: 0, y: 0, width: 55, height: 30))
+}
+
+@MainActor
+@Test func suggestedMasksAreAnUndoableBatch() throws {
+    let session = EditingSession(image: try fixture()) { _, _ in }
+    session.suggestions = [CGRect(x: 0, y: 0, width: 40, height: 14),
+                           CGRect(x: 0, y: 40, width: 32, height: 10)]
+    session.coverSuggestions()
+    #expect(session.markup.layers.map(\.tool) == [.conceal, .conceal])
+    #expect(session.suggestions.isEmpty)
+    session.undo()
+    #expect(session.markup.layers.isEmpty)
+}
