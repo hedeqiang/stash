@@ -77,7 +77,7 @@ struct Library: View {
                             .background(mode == grid ? Ink.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
                     }.buttonStyle(HoverButton()).accessibilityLabel(mode ? L("Grid", "网格") : L("List", "列表"))
                         .help(mode ? L("Grid", "网格") : L("List", "列表"))
-                        .accessibilityAddTraits(mode == grid ? .isSelected : [])
+                        .stashSelection(mode == grid)
                 }
             }.padding(4).background(Ink.card, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Ink.line))
@@ -153,7 +153,7 @@ struct Library: View {
                 Text("\(model.counts[filter, default: 0])").foregroundStyle(Ink.muted).font(.system(size: 12)).fixedSize()
             }.padding(.trailing, 10).padding(.leading, 28).frame(height: 32).contentShape(Rectangle())
                 .background(model.filter == filter ? Ink.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
-        }.buttonStyle(HoverButton()).accessibilityAddTraits(model.filter == filter ? .isSelected : []).id(filter)
+        }.buttonStyle(HoverButton()).stashSelection(model.filter == filter).id(filter)
     }
 
     static func dayName(_ date: Date) -> String {
@@ -251,7 +251,7 @@ struct Library: View {
             .onTapGesture(count: 2) { model.activate(entry, inLibrary: true) }
             .simultaneousGesture(TapGesture().onEnded { model.chooseInLibrary(entry) })
             .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(selected ? [.isSelected, .isButton] : [.isButton])
+            .accessibilityAddTraits(.isButton).stashSelection(selected)
             .accessibilityAction { model.chooseInLibrary(entry) }
             .entryDrag(entry, model: model).contextMenu { ItemMenu(model: model, item: entry) }
     }

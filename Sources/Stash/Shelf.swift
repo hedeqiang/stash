@@ -82,6 +82,28 @@ extension Entry {
     }
 }
 // Pointer feedback is independent of keyboard selection and the current drop target.
+private struct SelectionIndicator: ViewModifier {
+    let selected: Bool
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+
+    func body(content: Content) -> some View {
+        content.accessibilityAddTraits(selected ? .isSelected : [])
+            .overlay(alignment: .bottom) {
+                if selected && differentiate {
+                    Capsule().fill(Ink.text).frame(width: 14, height: 3)
+                        .overlay(Capsule().stroke(Ink.base, lineWidth: 1))
+                        .padding(.bottom, 2).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+    }
+}
+
+extension View {
+    func stashSelection(_ selected: Bool) -> some View {
+        modifier(SelectionIndicator(selected: selected))
+    }
+}
+
 struct ItemSurface: ViewModifier {
     let selected: Bool
     let radius: CGFloat
@@ -133,7 +155,7 @@ struct Symbol: View {
                 .foregroundStyle(active ? Color.white : Ink.text)
                 .background(active ? Ink.action : Color.clear, in: RoundedRectangle(cornerRadius: 6))
         }.buttonStyle(HoverButton()).help(label).accessibilityLabel(label)
-            .accessibilityAddTraits(active ? .isSelected : [])
+            .stashSelection(active)
     }
 }
 
@@ -380,8 +402,8 @@ struct Card: View {
             .entryDrag(item, model: model)
             .contextMenu { ItemMenu(model: model, item: item, inLibrary: index == nil) }
             .accessibilityElement(children: .ignore)
-            .modifier(CardDescription(item: item, previews: model.store.linkPreviews))
-            .accessibilityAddTraits(selected ? [.isSelected, .isButton] : [.isButton])
+            .modifier(CardDescription(item: item, previews: model.store.linkPreviews, queueIndex: position))
+            .accessibilityAddTraits(.isButton).stashSelection(selected)
             .accessibilityAction { choose() }
     }
 }
@@ -477,7 +499,7 @@ struct BoardChip: View {
                 .overlay { if targeted { RoundedRectangle(cornerRadius: 6).strokeBorder(Ink.orange, lineWidth: 2) } }
         }.buttonStyle(HoverButton())
             .help(board?.name ?? L("Inbox", "收件箱"))
-            .accessibilityAddTraits(model.filter == filter ? .isSelected : [])
+            .stashSelection(model.filter == filter)
             .contextMenu { if let board { Button(L("Edit pinboard…", "编辑固定板…")) { model.startBoard(board, inLibrary: inLibrary) } } }
             .onDrop(of: [Browser.dragType], isTargeted: $targeted) { providers in
                 guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(Browser.dragType) }) else { return false }
@@ -528,7 +550,7 @@ struct Shelf: View {
                             .font(.system(size: 11, weight: .medium)).foregroundStyle(model.filter == filter ? Ink.orange : Ink.muted)
                     }.padding(.horizontal, 10).frame(height: 26).contentShape(Rectangle())
                         .background(model.filter == filter ? Ink.segment : .clear, in: RoundedRectangle(cornerRadius: 7))
-                }.buttonStyle(HoverButton()).accessibilityAddTraits(model.filter == filter ? .isSelected : [])
+                }.buttonStyle(HoverButton()).stashSelection(model.filter == filter)
             }
         }.font(.system(size: 12.5, weight: .medium))
             .padding(4).background(Ink.card, in: RoundedRectangle(cornerRadius: 9))

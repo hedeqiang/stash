@@ -559,7 +559,7 @@ struct StatusSheet: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(choices.title(command))
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .stashSelection(selected)
         .onHover { hover(command, $0) }
         .id(command)
     }
@@ -592,7 +592,7 @@ struct StatusSheet: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? Ink.orange : .clear, lineWidth: 1.5))
         }.onHover { hover(command, $0) }
             .help(entry.displayTitle).accessibilityLabel(choices.transfer.title() + " " + entry.displayTitle)
-            .accessibilityAddTraits(selected ? .isSelected : [])
+            .stashSelection(selected)
             .id(command)
     }
 

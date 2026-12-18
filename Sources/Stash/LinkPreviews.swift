@@ -363,6 +363,7 @@ struct LinkCaption {
 struct CardDescription: ViewModifier {
     let item: Entry
     @ObservedObject var previews: LinkPreviews
+    var queueIndex: Int?
 
     var label: String {
         let title = item.kind == .link
@@ -372,6 +373,15 @@ struct CardDescription: ViewModifier {
     }
 
     var status: String {
+        var parts = [String]()
+        if item.favorite { parts.append(L("Favorite", "已收藏")) }
+        if let queueIndex { parts.append(L("Queue position \(queueIndex + 1)", "队列第 \(queueIndex + 1) 项")) }
+        let preview = previewStatus
+        if !preview.isEmpty { parts.append(preview) }
+        return parts.joined(separator: " · ")
+    }
+
+    private var previewStatus: String {
         guard item.kind == .link else { return "" }
         switch previews.state(for: item) {
         case .loading: return L("Loading preview", "正在加载预览")

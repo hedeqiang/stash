@@ -607,7 +607,7 @@ struct SettingsView: View {
                             .foregroundStyle(page == tab ? Ink.text : Ink.muted)
                             .background(page == tab ? Ink.selected : .clear,
                                         in: RoundedRectangle(cornerRadius: 9))
-                    }.buttonStyle(.plain).accessibilityAddTraits(page == tab ? .isSelected : [])
+                    }.buttonStyle(.plain).stashSelection(page == tab)
                 }
             }
         }.padding(.bottom, 11).frame(maxWidth: .infinity)

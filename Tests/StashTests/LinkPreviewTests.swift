@@ -9,6 +9,15 @@ struct LinkPreviewTests {
         Entry(kind: .link, text: text, source: "Browser")
     }
 
+    @Test func cardAnnouncesQueuePositionAndFavoriteWithoutReadingTheFullURL() {
+        var page = link("https://example.org/post?token=sensitive")
+        page.favorite = true
+        let card = CardDescription(item: page, previews: LinkPreviews(), queueIndex: 1)
+        #expect(card.status.contains(L("Queue position 2", "队列第 2 项")))
+        #expect(card.status.contains(L("Favorite", "已收藏")))
+        #expect(!card.label.contains("sensitive") && !card.status.contains("sensitive"))
+    }
+
     @Test func detailAndQuickLookShareOnlySafeDistinctSummaries() {
         let caption = LinkCaption(item: link(), metadata: nil)
         #expect(caption.summary(from: LinkMetadata(summary: "  Read\nabout the changes  ")) == "Read about the changes")
