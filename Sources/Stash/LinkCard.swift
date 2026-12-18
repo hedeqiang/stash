@@ -86,7 +86,7 @@ struct LinkCard: View, Equatable {
             }
             Text(verbatim: page.host)
                 .font(.system(size: expanded ? 14 : 11.5, weight: .medium))
-                .foregroundStyle(Ink.rgb(0x9FBBFA))
+                .foregroundStyle(Ink.link)
                 .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.92)
             Spacer(minLength: 0)
         }
@@ -101,7 +101,7 @@ struct LinkCard: View, Equatable {
         } else {
             Text(verbatim: page.initial)
                 .font(.system(size: side * 0.7, weight: .bold, design: .rounded))
-                .foregroundStyle(Ink.center)
+                .foregroundStyle(Ink.rgb(0x0F1013))
                 .frame(width: side, height: side)
                 .background(page.identity.tint, in: RoundedRectangle(cornerRadius: side * 0.25))
         }

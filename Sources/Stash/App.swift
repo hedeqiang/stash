@@ -91,6 +91,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.failed = { [weak self] in self?.panels.notify($0) }
         panels.quickChanged = { [weak self] active in self?.shortcuts.quickEdit(active) }
         shortcuts.invoke = { [weak self] in self?.performAction($0) }
+        Preferences.appearance(defaults.string(forKey: "appearance") ?? Preferences.defaultAppearance)
         installMenus()
         connectFeatures()
         localEvents = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -98,7 +99,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if demo { performAction(.shelf); return }
         Diagnostics.record(.launch)
-        Preferences.appearance(defaults.string(forKey: "appearance") ?? "auto")
         if !defaults.bool(forKey: "welcomed") { welcome() }
         else { begin() }
     }

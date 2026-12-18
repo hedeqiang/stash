@@ -29,7 +29,7 @@ struct Library: View {
                 }.frame(width: compact ? 274 : 300)
             }
         }.frame(minWidth: 920, minHeight: 530).font(.system(size: 13))
-            .background(Ink.base).foregroundStyle(Ink.text).environment(\.colorScheme, .dark)
+            .background(Ink.base).foregroundStyle(Ink.text)
             .sheet(item: model.boardEditor(inLibrary: true)) { board in BoardEdit(model: model, board: board) }
     }
 
@@ -203,7 +203,7 @@ struct Library: View {
             }
             Spacer(minLength: 2)
             if selected, model.multi.count > 1 { MultiCheck() }
-            if entry.favorite { Image(systemName: "star.fill").foregroundStyle(.yellow) }
+            if entry.favorite { Image(systemName: "star.fill").foregroundStyle(Ink.favorite) }
             Text(entry.date, style: .time).monospacedDigit().foregroundStyle(Ink.muted).fixedSize()
         }.padding(8)
             .modifier(ItemSurface(selected: selected, radius: 9))
@@ -298,7 +298,7 @@ struct Detail: View {
                 } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 23).accessibilityLabel(L("More", "更多"))
                 Spacer(minLength: 0)
-                Symbol("trash", L("Delete", "删除")) { model.act(.delete, item) }.foregroundStyle(Ink.rgb(0xF18D7E))
+                Symbol("trash", L("Delete", "删除")) { model.act(.delete, item) }.foregroundStyle(Ink.adaptive(0xF18D7E, 0xA62E2A))
             }.padding(5).background(Ink.card, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.line))
             Button { model.act(.paste, item) } label: {

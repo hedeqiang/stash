@@ -20,6 +20,32 @@ struct InterfaceTests {
         #expect(menu.representations.contains { $0 is NSPDFImageRep })
     }
 
+    @Test func textContrastInBothAppearances() throws {
+        _ = NSApplication.shared
+        func luminance(_ color: Color) -> Double {
+            guard let c = NSColor(color).usingColorSpace(.sRGB) else { Issue.record("Missing RGB components"); return 0 }
+            func linear(_ component: Double) -> Double {
+                component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(c.redComponent) + 0.7152 * linear(c.greenComponent) + 0.0722 * linear(c.blueComponent)
+        }
+        func contrast(_ label: Color, _ background: Color) -> Double {
+            let a = luminance(label), b = luminance(background)
+            return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        }
+        for name: NSAppearance.Name in [.aqua, .darkAqua] {
+            let appearance = try #require(NSAppearance(named: name))
+            appearance.performAsCurrentDrawingAppearance {
+                #expect((luminance(Ink.base) > 0.5) == (name == .aqua))
+                let labels = [Ink.text, Ink.muted, Ink.link, Ink.orange, Ink.success] + Kind.allCases.map(\.tint)
+                for surface in [Ink.base, Ink.center, Ink.card, Ink.fill, Ink.selected, Ink.segment] {
+                    for label in labels { #expect(contrast(label, surface) >= 4.5) }
+                }
+                for action in [Ink.action, Ink.pressed] { #expect(contrast(.white, action) >= 4.5) }
+            }
+        }
+    }
+
     @Test func offscreenViews() async throws {
         _ = NSApplication.shared
         let domain = "Stash.InterfaceTests." + UUID().uuidString
@@ -36,6 +62,7 @@ struct InterfaceTests {
         try await render("Shelf-FirstCopy", 900, 440, Shelf(model: empty), defaults)
         empty.historyPaused = true
         try await render("Shelf-Paused", 900, 440, Shelf(model: empty), defaults)
+        try await render("Shelf-Paused-Light", 900, 440, Shelf(model: empty), defaults, appearance: .aqua)
         try seed(store)
         let browser = Browser(store)
         #expect(browser.selected?.kind == .screenshot)
@@ -45,6 +72,7 @@ struct InterfaceTests {
         browser.choose(browser.items[0])
         #expect(browser.next?.kind == .translation)
         try await render("Shelf-Queue", 1024, 440, Shelf(model: browser), defaults)
+        try await render("Shelf-Queue-Light", 1024, 440, Shelf(model: browser), defaults, appearance: .aqua)
         browser.transfer = .copy
         try await render("Shelf-CopyQueue", 730, 440, Shelf(model: browser), defaults)
         browser.historyPaused = true
@@ -71,12 +99,14 @@ struct InterfaceTests {
         #expect(library.counts[.ocr] == 3)
         #expect(library.boards.allSatisfy { library.counts[.board($0.id)] == 4 })
         try await render("Library", 1380, 846, Library(model: library), defaults)
+        try await render("Library-Light", 1380, 846, Library(model: library), defaults, appearance: .aqua)
         #expect(library.libraryColumns == Library.columns(for: 1380 - 224 - 300 - 2 - 44))
         library.chooseInLibrary(library.items[3], extending: false, range: true)
         try await render("Library-Multi", 1380, 846, Library(model: library), defaults)
         library.chooseInLibrary(library.items[0], extending: false, range: false)
         defaults.set(false, forKey: "grid")
         try await render("Library-List", 960, 630, Library(model: library), defaults)
+        try await render("Library-List-Light", 960, 630, Library(model: library), defaults, appearance: .aqua)
 
         #expect(library.libraryColumns == 1)
 
@@ -84,10 +114,12 @@ struct InterfaceTests {
         let permissions = PermissionState(preview: appURL)
         let guide = PermissionGuide(kind: .accessibility, appURL: appURL, request: {}, close: {})
         try await render("PermissionGuide", Int(PermissionGuide.size.width), Int(PermissionGuide.size.height), guide, defaults)
+        try await render("PermissionGuide-Light", Int(PermissionGuide.size.width), Int(PermissionGuide.size.height), guide, defaults, appearance: .aqua)
         let screenGuide = PermissionGuide(kind: .screen, appURL: appURL, request: {}, close: {})
         try await render("PermissionScreenGuide", Int(PermissionGuide.size.width), Int(PermissionGuide.size.height), screenGuide, defaults)
         let initial = Welcome(permissions: permissions, stage: 0, done: { _ in })
         try await render("Welcome", 570, 382, initial, defaults)
+        try await render("Welcome-Light", 570, 382, initial, defaults, appearance: .aqua)
         let granted = PermissionState(preview: appURL, allowed: [.screen, .accessibility])
         let ready = Welcome(permissions: granted, stage: 2, done: { _ in })
         try await render("Welcome-Ready", 570, 382, ready, defaults)
@@ -100,6 +132,9 @@ struct InterfaceTests {
                                     cleanup: { _ in Issue.record("Unexpected cleanup") },
                                     notify: { _ in Issue.record("Unexpected notification") }, permissions: permissions)
             try await render("Settings-\(page)", 1024, 782, view, defaults)
+            if page == .general || page == .privacy || page == .cloud {
+                try await render("Settings-\(page)-Light", 1024, 782, view, defaults, appearance: .aqua)
+            }
         }
     }
 
@@ -171,6 +206,7 @@ struct InterfaceTests {
         previews.setAutomatic(false)
         browser.transfer = .copy
         try await render("Link-Compact", 760, 440, Shelf(model: browser), defaults)
+        try await render("Link-Compact-Light", 760, 440, Shelf(model: browser), defaults, appearance: .aqua)
         try await render("Link-Copy", 900, 440, Shelf(model: browser), defaults)
         #expect(requests.isEmpty)
         browser.transfer = .paste
@@ -178,10 +214,13 @@ struct InterfaceTests {
         for _ in 0..<100 where previews.metadata(for: item) == nil { try await Task.sleep(for: .milliseconds(10)) }
         #expect(previews.metadata(for: item) == metadata)
         try await render("Link-Shelf", 1140, 440, Shelf(model: browser), defaults)
+        try await render("Link-Shelf-Light", 1140, 440, Shelf(model: browser), defaults, appearance: .aqua)
         try await render("Link-QuickLook", 720, 400, EntryPreview(item: item, store: store, full: true), defaults)
+        try await render("Link-QuickLook-Light", 720, 400, EntryPreview(item: item, store: store, full: true), defaults, appearance: .aqua)
         browser.library = true
         defaults.set(true, forKey: "grid")
         try await render("Link-Library", 1160, 710, Library(model: browser), defaults)
+        try await render("Link-Library-Light", 1160, 710, Library(model: browser), defaults, appearance: .aqua)
         defaults.set(false, forKey: "grid")
         try await render("Link-List", 940, 630, Library(model: browser), defaults)
         #expect(requests == [item.webURL])
@@ -247,11 +286,12 @@ struct InterfaceTests {
     }
 
     private func render<V: View>(_ name: String, _ width: Int, _ height: Int, _ content: V,
-                                 _ defaults: UserDefaults) async throws {
+                                 _ defaults: UserDefaults, appearance: NSAppearance.Name = .darkAqua) async throws {
         let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        defaults.set(appearance == .aqua ? "light" : "dark", forKey: "appearance")
         let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = NSAppearance(named: appearance)
         let host = NSHostingView(rootView: content.defaultAppStorage(defaults)
             .background(Color(nsColor: .windowBackgroundColor)))
         host.sizingOptions = []
@@ -263,13 +303,13 @@ struct InterfaceTests {
         host.layoutSubtreeIfNeeded()
         #expect(!window.isVisible)
         #expect(host.bounds.size == rect.size)
-        if name.hasPrefix("Permission") || name.hasPrefix("Welcome") || name == "Settings-privacy" {
+        if name.hasPrefix("Permission") || name.hasPrefix("Welcome") || name.hasPrefix("Settings-privacy") {
             func controls(in view: NSView) -> [PermissionDragSource] {
                 if let control = view as? PermissionDragSource { return [control] }
                 return view.subviews.flatMap { controls(in: $0) }
             }
             let controls = controls(in: host)
-            let expected = name.hasPrefix("Welcome") ? 0 : name == "Settings-privacy" ? 2 : 1
+            let expected = name.hasPrefix("Welcome") ? 0 : name.hasPrefix("Settings-privacy") ? 2 : 1
             #expect(controls.count == expected)
             for control in controls {
                 #expect(control.bounds.width >= 110 && control.bounds.height >= 30)

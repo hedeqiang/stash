@@ -6,16 +6,30 @@ enum Ink {
         Color(.sRGB, red: Double((value >> 16) & 255) / 255,
               green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
     }
-    static let orange = rgb(0xFF884B)
-    static let action = rgb(0xD65A26)
-    static let base = rgb(0x141518)
-    static let center = rgb(0x0F1013)
-    static let card = rgb(0x1D1E22)
-    static let selected = rgb(0x2C2D33)
-    static let fill = rgb(0x26272C)
-    static let line = rgb(0x303137)
-    static let muted = rgb(0xACADB6)
-    static let text = rgb(0xF2F2F4)
+    static func adaptive(_ dark: Int, _ light: Int) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let value = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat(value >> 16) / 255, green: CGFloat((value >> 8) & 255) / 255,
+                           blue: CGFloat(value & 255) / 255, alpha: 1)
+        })
+    }
+
+    static let orange = adaptive(0xFF884B, 0xA53A10)
+    static let action = rgb(0xC64C19)
+    static let pressed = rgb(0xA63A0D)
+    static let base = adaptive(0x141518, 0xF7F8FA)
+    static let center = adaptive(0x0F1013, 0xEFF1F5)
+    static let card = adaptive(0x1D1E22, 0xFFFFFF)
+    static let selected = adaptive(0x2C2D33, 0xE1E4EB)
+    static let segment = adaptive(0x33343A, 0xE3E6ED)
+    static let fill = adaptive(0x26272C, 0xF0F2F6)
+    static let line = adaptive(0x303137, 0xD6D9DF)
+    static let muted = adaptive(0xACADB6, 0x545966)
+    static let text = adaptive(0xF2F2F4, 0x1A1B20)
+    static let overlay = adaptive(0xFFFFFF, 0x000000)
+    static let link = adaptive(0x9FBBFA, 0x2655A7)
+    static let favorite = adaptive(0xFFD60A, 0x865100)
+    static let success = adaptive(0x52CD95, 0x12653F)
     static let dots = [0x779FFF, 0xF7BB51, 0x52CD95, 0xEA8EC4, 0xA695FB, 0xFD895A].map(rgb)
 }
 
@@ -23,12 +37,12 @@ extension Kind {
     var tint: Color {
         switch self {
         case .image, .screenshot: Ink.orange
-        case .link: Ink.rgb(0x91B2FF)
-        case .recording: Ink.rgb(0xFAC35B)
-        case .translation: Ink.rgb(0x71D8F6)
-        case .code: Ink.rgb(0x54CF98)
-        case .color: Ink.rgb(0xF39DDD)
-        default: Ink.rgb(0xC4C5CE)
+        case .link: Ink.adaptive(0x91B2FF, 0x2655A7)
+        case .recording: Ink.adaptive(0xFAC35B, 0x805000)
+        case .translation: Ink.adaptive(0x71D8F6, 0x00637D)
+        case .code: Ink.adaptive(0x54CF98, 0x12653F)
+        case .color: Ink.adaptive(0xF39DDD, 0x893172)
+        default: Ink.adaptive(0xC4C5CE, 0x4B4F5C)
         }
     }
 }
@@ -96,7 +110,7 @@ struct HoverButton: ButtonStyle {
         func body(content: Content) -> some View {
             content.overlay {
                 RoundedRectangle(cornerRadius: 6)
-                    .fill(.white.opacity(pressed ? 0.14 : hovered ? 0.07 : 0))
+                    .fill(Ink.overlay.opacity(pressed ? 0.14 : hovered ? 0.07 : 0))
                     .allowsHitTesting(false)
             }
             .contentShape(Rectangle())
@@ -116,6 +130,7 @@ struct Symbol: View {
     var body: some View {
         Button(action: perform) {
             Image(systemName: name).font(.system(size: 13, weight: .regular)).frame(width: 30, height: 30).contentShape(Rectangle())
+                .foregroundStyle(active ? Color.white : Ink.text)
                 .background(active ? Ink.action : Color.clear, in: RoundedRectangle(cornerRadius: 6))
         }.buttonStyle(HoverButton()).help(label).accessibilityLabel(label)
             .accessibilityAddTraits(active ? .isSelected : [])
@@ -127,7 +142,7 @@ struct Primary: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
             .padding(.horizontal, 14).frame(height: height)
-            .background(Ink.action.opacity(configuration.isPressed ? 0.65 : 1), in: RoundedRectangle(cornerRadius: 7))
+            .background(configuration.isPressed ? Ink.pressed : Ink.action, in: RoundedRectangle(cornerRadius: 7))
     }
 }
 
@@ -240,11 +255,13 @@ struct EntryPreview: View {
                         }.fixedSize()
                         Text(duration).font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .lineLimit(1).minimumScaleFactor(0.8)
-                    }.padding(.horizontal, 4).shadow(radius: 3)
+                    }.foregroundStyle(.white).padding(.horizontal, 5).padding(.vertical, 3)
+                        .background(.black.opacity(0.70), in: RoundedRectangle(cornerRadius: 5))
                 } else {
-                    Image(systemName: "play.circle.fill").font(.system(size: 40)).shadow(radius: 3)
+                    Image(systemName: "play.circle.fill").font(.system(size: 40)).foregroundStyle(.white).shadow(radius: 3)
                     if let duration = item.durationLabel {
-                        Text(duration).font(.system(size: 11, weight: .medium)).padding(.horizontal, 5).padding(.vertical, 2)
+                        Text(duration).font(.system(size: 11, weight: .medium)).foregroundStyle(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 2)
                             .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 4))
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(7)
                     }
@@ -310,9 +327,9 @@ struct Card: View {
                 HStack {
                     Text(item.kind.title.uppercased()).fontWeight(.bold).tracking(0.7).foregroundStyle(item.kind.tint)
                     Spacer()
-                    if item.favorite { Image(systemName: "star.fill").foregroundStyle(.yellow) }
+                    if item.favorite { Image(systemName: "star.fill").foregroundStyle(Ink.favorite) }
                     if let number = model.queue.firstIndex(of: item.id) {
-                        Text("\(number + 1)").bold().padding(.horizontal, 6).background(Ink.action, in: Capsule())
+                        Text("\(number + 1)").bold().foregroundStyle(.white).padding(.horizontal, 6).background(Ink.action, in: Capsule())
                     } else { Text(age).foregroundStyle(Ink.muted) }
                 }.font(.system(size: 11)).lineLimit(1).frame(height: 15)
             }
@@ -441,7 +458,7 @@ struct BoardChip: View {
                     Text("\(model.counts[filter, default: 0])").foregroundStyle(Ink.muted).font(.system(size: 12)).fixedSize()
                 } else if model.filter == filter && board != nil { Image(systemName: "checkmark").font(.caption) }
             }.padding(.horizontal, 10).frame(height: inLibrary ? 32 : 26).contentShape(Rectangle())
-                .background(model.filter == filter ? Color.white.opacity(0.11) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                .background(model.filter == filter ? Ink.selected : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                 .overlay { if targeted { RoundedRectangle(cornerRadius: 6).strokeBorder(Ink.orange, lineWidth: 2) } }
         }.buttonStyle(HoverButton())
             .help(board?.name ?? L("Inbox", "收件箱"))
@@ -488,7 +505,7 @@ struct Shelf: View {
                         Text("\(model.counts[filter, default: 0])")
                             .font(.system(size: 11, weight: .medium)).foregroundStyle(model.filter == filter ? Ink.orange : Ink.muted)
                     }.padding(.horizontal, 10).frame(height: 26).contentShape(Rectangle())
-                        .background(model.filter == filter ? Ink.rgb(0x33343A) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                        .background(model.filter == filter ? Ink.segment : .clear, in: RoundedRectangle(cornerRadius: 7))
                 }.buttonStyle(HoverButton()).accessibilityAddTraits(model.filter == filter ? .isSelected : [])
             }
         }.font(.system(size: 12.5, weight: .medium))
@@ -687,7 +704,6 @@ struct Shelf: View {
         }
         .padding(.horizontal, 24)
         .font(.system(size: 12)).foregroundStyle(Ink.text).background(Ink.base)
-        .environment(\.colorScheme, .dark)
         .sheet(item: model.boardEditor(inLibrary: false)) { board in BoardEdit(model: model, board: board) }
     }
 }

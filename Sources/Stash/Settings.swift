@@ -21,6 +21,8 @@ enum Page: Int, CaseIterable {
 }
 
 enum Preferences {
+    static let defaultAppearance = "dark"
+
     static let defaults = UserDefaults.standard
     static var ignored: Set<String> {
         let list = defaults.string(forKey: "ignored") ?? ClipboardValue.defaultIgnored.joined(separator: "\n")
@@ -295,7 +297,6 @@ struct PermissionGuide: View {
         }.padding(16).frame(width: Self.size.width, height: Self.size.height)
             .foregroundStyle(Ink.text).background(Ink.base)
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Ink.line))
-            .environment(\.colorScheme, .dark)
     }
 }
 
@@ -318,11 +319,11 @@ struct PermissionRow: View {
                     .frame(width: 30, height: 30).background(Ink.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(kind.title).font(.system(size: 13, weight: .semibold))
-                    Text(detail).font(.system(size: 12)).lineSpacing(2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(detail).font(.system(size: 12)).lineSpacing(2).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 2)
                 if granted {
-                    Label(L("Allowed", "已允许"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    Label(L("Allowed", "已允许"), systemImage: "checkmark.circle.fill").foregroundStyle(Ink.success)
                 } else if !kind.supportsAppDrop && state.requested.contains(kind) {
                     Button(L("Open Settings", "打开设置")) { state.open(kind) }
                 } else {
@@ -334,8 +335,8 @@ struct PermissionRow: View {
                     Button(L("Open System Settings", "打开系统设置")) { state.open(kind) }
                         .buttonStyle(.plain).foregroundStyle(Ink.orange)
                     if let url = state.appURL {
-                        Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(.secondary)
-                        Text(L("Drag to list", "拖入列表")).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(Ink.muted)
+                        Text(L("Drag to list", "拖入列表")).foregroundStyle(Ink.muted)
                         AppDragChip(url: url)
                     }
                 }.font(.system(size: 12)).padding(.leading, 42)
@@ -420,7 +421,7 @@ struct Welcome: View {
                 }.buttonStyle(Primary(height: 32))
             }
         }.padding(30).frame(width: 570, height: 382)
-            .background(Ink.base).foregroundStyle(Ink.text).environment(\.colorScheme, .dark)
+            .background(Ink.base).foregroundStyle(Ink.text)
             .alert(L("Open Privacy & Security in System Settings", "请在系统设置中打开隐私与安全"),
                    isPresented: $permissions.failedToOpen) { Button(L("OK", "好")) {} }
             .onAppear { permissions.check() }
@@ -439,7 +440,7 @@ struct SettingsView: View {
     let cleanup: (Bool) -> Void
     let notify: (String) -> Void
     @ObservedObject var permissions = PermissionState()
-    @AppStorage("appearance") var appearance = "auto"
+    @AppStorage("appearance") var appearance = Preferences.defaultAppearance
     @AppStorage("shelfTop") var top = false
     @AppStorage("afterCapture") var afterCapture = "copy"
     @AppStorage("cursor") var cursor = false
@@ -466,8 +467,8 @@ struct SettingsView: View {
                             Image(systemName: tab.icon).font(.system(size: 14))
                             Text(tab.title).font(.system(size: 12))
                         }.frame(width: 92, height: 56).contentShape(Rectangle())
-                            .foregroundStyle(page == tab ? Color.primary : dark ? Ink.muted : Color.secondary)
-                            .background(page == tab ? (dark ? Ink.selected : Color.black.opacity(0.08)) : .clear,
+                            .foregroundStyle(page == tab ? Ink.text : Ink.muted)
+                            .background(page == tab ? Ink.selected : .clear,
                                         in: RoundedRectangle(cornerRadius: 9))
                     }.buttonStyle(.plain).accessibilityAddTraits(page == tab ? .isSelected : [])
                 }
@@ -566,7 +567,7 @@ struct SettingsView: View {
                     Text(L("1 year", "1 年")).tag(365)
                     Text(L("Forever", "永久")).tag(0)
                 }
-                Text(L("Pinboard items are kept. Cleanup runs daily.", "固定板中的条目会保留，每天自动清理过期条目。")).foregroundStyle(.secondary)
+                Text(L("Pinboard items are kept. Cleanup runs daily.", "固定板中的条目会保留，每天自动清理过期条目。")).foregroundStyle(Ink.muted)
                 Button(L("Clean expired items now", "立即清理过期条目")) { cleanup(false) }
             }
             WebPreviewSettings(previews: store.linkPreviews)
@@ -592,7 +593,7 @@ struct SettingsView: View {
                         if !Preferences.ignored.contains(id.lowercased()) { ignored += "\n" + id }
                     }
                 }
-                Text(L("Ignored apps are excluded from clipboard logging and selection translation.", "忽略名单内的应用不记录剪贴板，也不读取选中文字。")).foregroundStyle(.secondary)
+                Text(L("Ignored apps are excluded from clipboard logging and selection translation.", "忽略名单内的应用不记录剪贴板，也不读取选中文字。")).foregroundStyle(Ink.muted)
             }
         default: EmptyView()
         }

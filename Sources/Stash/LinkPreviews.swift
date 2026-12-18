@@ -367,7 +367,7 @@ struct WebPreviewButton: View {
                 if inShelf {
                     HStack(spacing: 4) {
                         Text("⌘ R").fontWeight(.semibold).foregroundStyle(Ink.text)
-                        Text(title).foregroundStyle(Ink.rgb(0x9FBBFA))
+                        Text(title).foregroundStyle(Ink.link)
                     }.fixedSize()
                 } else { Text(title) }
             }
@@ -390,7 +390,7 @@ struct WebActions: View {
                 HStack(spacing: 12) {
                     WebPreviewButton(item: item, previews: previews)
                     Button(L("Open in browser", "浏览器打开")) { NSWorkspace.shared.open(url) }
-                }.buttonStyle(.link).foregroundStyle(Ink.rgb(0x9FBBFA)).font(.system(size: 12, weight: .medium))
+                }.buttonStyle(.link).foregroundStyle(Ink.link).font(.system(size: 12, weight: .medium))
                 if case .failed = previews.state(for: item) {
                     Text(previews.failureMessage(for: item))
                         .font(.caption).foregroundStyle(.secondary)

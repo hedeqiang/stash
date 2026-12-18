@@ -18,7 +18,6 @@ class FloatingPanel: NSPanel {
         let host = NSHostingView(rootView: view.clipShape(RoundedRectangle(cornerRadius: radius)))
         host.sizingOptions = []
         contentView = host
-        appearance = NSAppearance(named: .darkAqua)
     }
 
     static var currentDisplay: NSScreen? {
@@ -290,7 +289,7 @@ struct QuickActions: View {
             Image(systemName: icon).font(.system(size: 13, weight: .medium))
                 .foregroundStyle(active ? Ink.orange : Ink.text)
                 .frame(maxWidth: .infinity).frame(height: 32).contentShape(Rectangle())
-                .background(active ? Ink.rgb(0x35221B) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                .background(active ? Ink.adaptive(0x35221B, 0xFFE9DB) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
         }.accessibilityLabel(label).help(label)
             .onHover { inside in
                 if inside { selected = command }
@@ -307,7 +306,7 @@ struct QuickActions: View {
                     if hovering {
                         Button(action: close) {
                             Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
-                                .frame(width: 23, height: 23).background(.black.opacity(0.68), in: Circle())
+                                .foregroundStyle(.white).frame(width: 23, height: 23).background(.black.opacity(0.68), in: Circle())
                         }.padding(5).accessibilityLabel(L("Close", "关闭"))
                     }
                 }
@@ -320,7 +319,7 @@ struct QuickActions: View {
                 action("character.bubble", Action.translate.label, .translate)
             }
             HStack(spacing: 7) {
-                Circle().fill(Ink.rgb(0x52CD95)).frame(width: 7)
+                Circle().fill(Ink.success).frame(width: 7)
                 Text(L("On your Shelf · drag into any app", "已加入 Shelf · 可直接拖出")).lineLimit(1)
                 Spacer(minLength: 0)
                 if let shortcut { Text(shortcut).foregroundStyle(Ink.muted) }
@@ -329,7 +328,7 @@ struct QuickActions: View {
             .padding(.horizontal, 9)
             .frame(width: Self.size.width, height: Self.size.height)
             .background(Ink.base, in: RoundedRectangle(cornerRadius: 13))
-            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.09)))
+            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Ink.overlay.opacity(0.09)))
             .onHover { hovering = $0 }
             .accessibilityAction(named: Text(L("Close", "关闭")), close)
     }
@@ -595,8 +594,7 @@ struct StatusSheet: View {
             } else { commands }
         }.padding(7)
             .frame(width: size.width, height: size.height)
-            .background(Ink.rgb(0x1A1B1F), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.10)))
-            .preferredColorScheme(.dark)
+            .background(Ink.adaptive(0x1A1B1F, 0xFFFFFF), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.overlay.opacity(0.10)))
     }
 }
