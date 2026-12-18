@@ -14,12 +14,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: preview-${{ inputs.tag }}
+  # A queued dry run must not block the verified publish job. Only one publisher per tag.
+  group: preview-${{ inputs.tag }}-${{ inputs.publish }}
   cancel-in-progress: false
 jobs:
   preview:
     if: github.repository == 'hedeqiang/stash' && github.ref == 'refs/heads/main'
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 40
     environment: preview
     permissions:
