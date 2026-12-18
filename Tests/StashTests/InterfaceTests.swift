@@ -161,6 +161,11 @@ struct InterfaceTests {
         try await render("Link-Fallback", 720, 400, EntryPreview(item: item, store: store, full: true), defaults)
         #expect(requests.isEmpty)
         previews.setAutomatic(false)
+        browser.transfer = .copy
+        try await render("Link-Compact", 760, 440, Shelf(model: browser), defaults)
+        try await render("Link-Copy", 900, 440, Shelf(model: browser), defaults)
+        #expect(requests.isEmpty)
+        browser.transfer = .paste
         previews.request(item, manual: true)
         for _ in 0..<100 where previews.metadata(for: item) == nil { try await Task.sleep(for: .milliseconds(10)) }
         #expect(previews.metadata(for: item) == metadata)

@@ -592,6 +592,13 @@ struct Shelf: View {
         hint("Return", model.transfer.title(queued: !model.queue.isEmpty).lowercased())
     }
 
+    @ViewBuilder private var previewButton: some View {
+        if let selected = model.selected, selected.kind == .link {
+            WebPreviewButton(item: selected, previews: model.store.linkPreviews, inShelf: true)
+                .buttonStyle(.plain)
+        }
+    }
+
     private var footer: some View {
         HStack(spacing: 14) {
             if model.selection != nil || !model.queue.isEmpty {
@@ -603,16 +610,21 @@ struct Shelf: View {
                             hint("Space", L("Quick Look", "预览"))
                             hint("⌘ 1–9", model.transfer.quick)
                             if selected.kind.isPicture { hint("⌘ E", L("annotate capture", "标注截图")) }
-                            if selected.kind == .link {
-                                WebPreviewButton(item: selected, previews: model.store.linkPreviews, inShelf: true)
-                                    .buttonStyle(.plain)
-                            }
+                            previewButton
                         }
                     }.fixedSize()
                     HStack(spacing: 14) {
                         pasteHint
                         if model.selection != nil { hint("Space", L("Quick Look", "预览")) }
+                        previewButton
                     }.fixedSize()
+                    if let item = model.selected, model.store.linkPreviews.canRequest(item) {
+                        HStack(spacing: 14) {
+                            hint("Space", L("Quick Look", "预览"))
+                            previewButton
+                        }.fixedSize()
+                        previewButton
+                    }
                     pasteHint
                     Color.clear.frame(width: 0)
                 }
