@@ -1,0 +1,245 @@
+import AppKit
+import CryptoKit
+import SQLite3
+
+enum Kind: String, CaseIterable, Codable {
+    case screenshot, image, recording, text, rich, code, translation, link, color, file
+
+    var title: String {
+        switch self {
+        case .screenshot: L("Screenshot", "截图")
+        case .image: L("Image", "图片")
+        case .recording: L("Recording", "录屏")
+        case .text: L("Text", "文本")
+        case .rich: L("Rich text", "富文本")
+        case .code: L("Code", "代码")
+        case .translation: L("Translation", "翻译")
+        case .link: L("Link", "链接")
+        case .color: L("Color", "颜色")
+        case .file: L("Files", "文件")
+        }
+    }
+
+    var isPicture: Bool { self == .screenshot || self == .image }
+    var isCapture: Bool { self == .screenshot || self == .recording }
+    var isText: Bool { [.text, .rich, .code].contains(self) }
+}
+
+struct Entry: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var date = Date()
+    var kind: Kind
+    var text: String
+    var source: String
+    var original = ""
+    var ocr = ""
+    var detail = ""
+    var favorite = false
+    var pastes = 0
+    var boards = Set<UUID>()
+    var edited = false
+    var filename: String {
+        switch kind {
+        case .recording: "clip.mp4"
+        case .rich: "content.rtf"
+        default: "original.png"
+        }
+    }
+    var displayFile: String { edited ? "rendered.png" : filename }
+    var search: String { [text, original, source, ocr, detail].joined(separator: " ").lowercased() }
+    var title: String {
+        let first = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        return first.isEmpty ? kind.title : String(first.prefix(96))
+    }
+}
+
+struct Board: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var color: Int
+}
+
+struct StorageError: LocalizedError {
+    let errorDescription: String?
+    init(_ reason: String) { errorDescription = reason }
+}
+
+// The connection and its files are owned by the caller's serial executor.
+final class History {
+    let root: URL
+    private var db: OpaquePointer?
+    private let files = FileManager.default
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
+
+    init(root: URL) throws {
+        self.root = root
+        try files.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard sqlite3_open(root.appendingPathComponent("history.sqlite").path, &db) == SQLITE_OK else { throw error }
+        try run("PRAGMA secure_delete = ON")
+        try run("PRAGMA journal_mode = WAL")
+        try run("CREATE TABLE IF NOT EXISTS entries(id TEXT UNIQUE, stamp REAL, digest TEXT, data BLOB, pinned INTEGER)")
+        try run("CREATE INDEX IF NOT EXISTS by_date ON entries(stamp DESC)")
+        try run("CREATE INDEX IF NOT EXISTS by_digest ON entries(digest)")
+        try run("CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(body, tokenize='unicode61')")
+        try run("CREATE TABLE IF NOT EXISTS boards(id TEXT PRIMARY KEY, data BLOB)")
+    }
+    deinit { sqlite3_close(db) }
+
+    private var error: StorageError { StorageError(String(cString: sqlite3_errmsg(db))) }
+
+    @discardableResult
+    private func run(_ sql: String, _ args: [Any] = [], read: ((OpaquePointer) throws -> Void)? = nil) throws -> Int {
+        var s: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &s, nil) == SQLITE_OK, let s else { throw error }
+        defer { sqlite3_finalize(s) }
+        let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (offset, value) in args.enumerated() {
+            let i = Int32(offset + 1)
+            let status: Int32
+            switch value {
+            case let data as Data:
+                status = data.withUnsafeBytes { sqlite3_bind_blob(s, i, $0.baseAddress, Int32($0.count), copy) }
+            case let n as Int: status = sqlite3_bind_int64(s, i, Int64(n))
+            case let n as Double: status = sqlite3_bind_double(s, i, n)
+            case let str as String: status = sqlite3_bind_text(s, i, str, Int32(str.utf8.count), copy)
+            default: throw StorageError("Unsupported SQL parameter")
+            }
+            guard status == SQLITE_OK else { throw error }
+        }
+        var status = sqlite3_step(s)
+        while status == SQLITE_ROW {
+            try read?(s)
+            status = sqlite3_step(s)
+        }
+        guard status == SQLITE_DONE else { throw error }
+        return Int(sqlite3_changes(db))
+    }
+
+    func transaction(_ body: () throws -> Void) throws {
+        try run("BEGIN IMMEDIATE")
+        do {
+            try body()
+            try run("COMMIT")
+        } catch {
+            _ = try? run("ROLLBACK")
+            throw error
+        }
+    }
+
+    private func fetch<T: Decodable>(_ sql: String, _ args: [Any] = []) throws -> [T] {
+        var rows = [T]()
+        try run(sql, args) { stmt in
+            guard let bytes = sqlite3_column_blob(stmt, 0) else { throw self.error }
+            let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 0)))
+            rows.append(try self.decoder.decode(T.self, from: data))
+        }
+        return rows
+    }
+
+    func item(_ id: UUID) throws -> Entry? {
+        try fetch("SELECT data FROM entries WHERE id=?", [id.uuidString]).first
+    }
+
+    func list(_ query: String = "", limit: Int = 200) throws -> [Entry] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let order = " ORDER BY stamp DESC LIMIT ?"
+        if term.isEmpty { return try fetch("SELECT data FROM entries" + order, [limit]) }
+        // Token-prefix match plus literal infixes for CJK, URLs and punctuation.
+        let literal = "\"" + term.replacingOccurrences(of: "\"", with: "\"\"") + "\"*"
+        return try fetch("""
+          SELECT data FROM entries WHERE rowid IN (
+            SELECT rowid FROM search WHERE search MATCH ?
+            UNION SELECT rowid FROM search WHERE instr(body,?) > 0
+          )
+          """ + order, [literal, term, limit])
+    }
+
+    func directory(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
+    func url(_ e: Entry, _ name: String? = nil) -> URL {
+        directory(e.id).appendingPathComponent(name ?? e.displayFile)
+    }
+
+    static func digest(_ entry: Entry, payload: Data?) -> String {
+        var hash = SHA256()
+        for field in [entry.kind.rawValue, entry.text, entry.original] {
+            hash.update(data: Data(field.utf8))
+            hash.update(data: Data([0]))
+        }
+        if let payload { hash.update(data: payload) }
+        return Data(hash.finalize()).base64EncodedString()
+    }
+
+    @discardableResult
+    func insert(_ entry: Entry, payload: Data? = nil, movie: URL? = nil, thumbnail: Data? = nil) throws -> Entry {
+        let fingerprint = Self.digest(entry, payload: payload)
+        if !entry.kind.isCapture, var existing: Entry = try fetch(
+            "SELECT data FROM entries WHERE digest=? LIMIT 1", [fingerprint]).first {
+            existing.date = entry.date
+            existing.source = entry.source
+            try update(existing)
+            return existing
+        }
+        let dir = directory(entry.id)
+        if payload != nil || movie != nil || thumbnail != nil {
+            try files.createDirectory(at: dir, withIntermediateDirectories: false)
+        }
+        do {
+            try payload?.write(to: url(entry), options: .atomic)
+            if let movie { try files.copyItem(at: movie, to: url(entry)) }
+            try thumbnail?.write(to: url(entry, "thumb.png"), options: .atomic)
+            try transaction {
+                try run("INSERT INTO entries VALUES(?,?,?,?,?)",
+                        [entry.id.uuidString, entry.date.timeIntervalSince1970, fingerprint, try encoder.encode(entry), entry.boards.isEmpty ? 0 : 1])
+                try run("INSERT INTO search(rowid,body) VALUES(?,?)", [Int(sqlite3_last_insert_rowid(db)), entry.search])
+            }
+        } catch {
+            if payload != nil || movie != nil || thumbnail != nil { try? files.removeItem(at: dir) }
+            throw error
+        }
+        return entry
+    }
+
+    private func replace(_ entry: Entry) throws {
+        let id = entry.id.uuidString
+        try run("UPDATE entries SET stamp=?,data=?,pinned=? WHERE id=?",
+                [entry.date.timeIntervalSince1970, try encoder.encode(entry), entry.boards.isEmpty ? 0 : 1, id])
+        try run("UPDATE search SET body=? WHERE rowid=(SELECT rowid FROM entries WHERE id=?)", [entry.search, id])
+    }
+
+    func update(_ entry: Entry) throws { try transaction { try replace(entry) } }
+
+    func boards() throws -> [Board] { try fetch("SELECT data FROM boards ORDER BY rowid") }
+    func save(_ board: Board) throws {
+        try run("INSERT OR REPLACE INTO boards VALUES(?,?)", [board.id.uuidString, try encoder.encode(board)])
+    }
+
+    func removeBoard(_ id: UUID) throws {
+        try transaction {
+            let pinned: [Entry] = try fetch("SELECT data FROM entries WHERE pinned=1")
+            for var entry in pinned where entry.boards.contains(id) {
+                entry.boards.remove(id)
+                try replace(entry)
+            }
+            try run("DELETE FROM boards WHERE id=?", [id.uuidString])
+        }
+    }
+
+    func delete(_ ids: Set<UUID>) throws {
+        try transaction {
+            for id in ids {
+                try run("DELETE FROM search WHERE rowid=(SELECT rowid FROM entries WHERE id=?)", [id.uuidString])
+                try run("DELETE FROM entries WHERE id=?", [id.uuidString])
+            }
+        }
+        for dir in ids.map(directory) where files.fileExists(atPath: dir.path) { try files.removeItem(at: dir) }
+    }
+
+    func clean(before date: Date) throws {
+        var ids = Set<UUID>()
+        try run("SELECT id FROM entries WHERE stamp < ? AND pinned=0", [date.timeIntervalSince1970]) { s in
+            if let id = UUID(uuidString: String(cString: sqlite3_column_text(s, 0))) { ids.insert(id) }
+        }
+        if !ids.isEmpty { try delete(ids) }
+    }
+}
