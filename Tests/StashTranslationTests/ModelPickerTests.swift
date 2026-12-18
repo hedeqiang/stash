@@ -1,0 +1,95 @@
+import Foundation
+import Testing
+@testable import StashTranslation
+
+@MainActor
+struct ModelPickerTests {
+    private func ready(_ catalog: ModelCatalog) async throws {
+        for _ in 0..<250 where catalog.loading { try await Task.sleep(for: .milliseconds(4)) }
+        try #require(!catalog.loading)
+    }
+
+    @Test func discoveryDoesNotStartWithPartialCredentialsOrAnInvalidEndpoint() async throws {
+        let catalog = ModelCatalog()
+        var visited: [String] = []
+        let loader: ModelCatalog.Loader = { service, _ in visited.append(service.id); return ["local-sample"] }
+        for service in ModelService.presets where service.id != "ollama" {
+            #expect(ModelCatalog.requiresKey(service))
+            catalog.load(service, key: "", loader: loader)
+            #expect(catalog.problem == .key)
+        }
+        var proxy = ModelService.presets[0]
+        proxy.baseURL = "http://untrusted.example"
+        #expect(!ModelCatalog.requiresKey(proxy))
+        catalog.load(proxy, key: "example", loader: loader)
+        #expect(catalog.problem == .invalidAddress)
+        #expect(visited.isEmpty)
+        let local = try #require(ModelService.presets.first { $0.id == "ollama" })
+        catalog.load(local, key: "", loader: loader)
+        try await ready(catalog)
+        #expect(visited == ["ollama"])
+        #expect(catalog.names == ["local-sample"])
+        proxy.baseURL = "https://proxy.invalid/v1"
+        #expect(!ModelCatalog.requiresKey(proxy))
+    }
+
+    @Test func resettingOrChangingCredentialsNeverPublishesAnEarlierResult() async throws {
+        let catalog = ModelCatalog()
+        let service = ModelService.presets[0]
+        var continuation: CheckedContinuation<[String], Never>?
+        var opened = [String]()
+        catalog.load(service, key: "before", loader: { _, _ in
+            await withCheckedContinuation { continuation = $0 }
+        }, completed: { opened.append("before") })
+        for _ in 0..<100 where continuation == nil { await Task.yield() }
+        let pending = try #require(continuation)
+        catalog.load(service, key: "after", loader: { _, key in [key + "-model"] },
+                     completed: { opened.append("after") })
+        try await ready(catalog)
+        pending.resume(returning: ["stale"])
+        for _ in 0..<10 { await Task.yield() }
+        #expect(opened == ["after"])
+        #expect(catalog.names == ["after-model"])
+        #expect(catalog.problem == nil)
+        catalog.load(service, key: "replaced", loader: { _, _ in throw TranslationFailure.http(401) })
+        #expect(catalog.names.isEmpty)
+        try await ready(catalog)
+        #expect(catalog.problem == .key)
+        catalog.reset()
+        #expect(catalog.names.isEmpty)
+        #expect(catalog.problem == nil)
+    }
+
+    @Test func suggestionsAreSearchableAndNeverOverwriteTheStoredChoice() async throws {
+        let catalog = ModelCatalog()
+        var service = ModelService.presets[0]
+        service.model = "retained-alias"
+        let list = ["team/A-lite", "family/B:7b", "team/C-pro"]
+        catalog.load(service, key: "sample", loader: { _, _ in list })
+        try await ready(catalog)
+        #expect(catalog.names == list)
+        #expect(service.model == "retained-alias")
+        #expect(ModelChoices.matches(list, query: " TEAM/ ") == ["team/A-lite", "team/C-pro"])
+        #expect(ModelChoices.matches(list, query: ":7B") == ["family/B:7b"])
+        #expect(ModelChoices.matches(list, query: "other").isEmpty)
+        #expect(ModelChoices.matches(list, query: " ") == list)
+        catalog.load(service, key: "sample", loader: { _, _ in [] })
+        try await ready(catalog)
+        #expect(catalog.names.isEmpty)
+        #expect(catalog.problem == .empty)
+        #expect(ModelCatalog.Problem(TranslationFailure.http(404)) == .unavailable)
+        #expect(ModelCatalog.Problem(TranslationFailure.http(403)) == .access)
+        #expect(ModelCatalog.Problem(URLError(.notConnectedToInternet)) == .offline)
+    }
+
+    @Test func aCancelledPasteDoesNotSendARequest() async throws {
+        let service = ModelService.presets[0]
+        let catalog = ModelCatalog()
+        var sent = false
+        catalog.load(service, key: "example", afterPaste: true, loader: { _, _ in sent = true; return ["sample"] })
+        catalog.reset()
+        try await Task.sleep(for: .milliseconds(480))
+        #expect(!sent)
+        #expect(catalog.names.isEmpty && !catalog.loading)
+    }
+}

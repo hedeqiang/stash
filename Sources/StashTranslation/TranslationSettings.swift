@@ -320,7 +320,7 @@ struct TranslationSettings: View {
             selection.select(.init(id: id))
         } label: {
             HStack(spacing: 10) {
-                ServiceIcon(id: id, name: name).opacity(active || selected == id ? 1 : 0.66)
+                ServiceIcon(id: id, name: name)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(name).font(.system(size: 13)).foregroundStyle(active || selected == id ? Style.label : Style.muted)
                     Text(detail).font(.system(size: 11)).foregroundStyle(Style.muted)

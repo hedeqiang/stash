@@ -621,6 +621,9 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     try await render(workspace, name: "TranslationConsent")
     try await capture(TranslationSettings(preferences: prefs),
                       size: CGSize(width: 1024, height: 678), name: "TranslationSettings")
+    let candidates = ["sample/text-fast", "sample/text-balanced", "sample/text-large", "sample/text-long-context"]
+    try await capture(ModelChoices(models: candidates, selected: candidates[1], select: { _ in }, dismiss: {}),
+                      size: CGSize(width: 350, height: 177), name: "ModelChoices")
 }
 
 @MainActor @Test func APIKeyPreviewNeverRevealsShortOrFullSecrets() {

@@ -552,7 +552,6 @@ struct TranslationEngineMenu: View {
                             Button { choose(row.id) } label: {
                                 HStack(spacing: 10) {
                                     ServiceIcon(id: row.id, name: row.name, size: 22)
-                                        .opacity(row.enabled ? 1 : 0.66)
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(row.name).font(.system(size: 13))
                                             .foregroundStyle(row.enabled ? Style.label : Style.muted)
