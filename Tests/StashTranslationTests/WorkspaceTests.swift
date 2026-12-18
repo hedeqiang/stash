@@ -667,6 +667,72 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     let candidates = ["sample/text-fast", "sample/text-balanced", "sample/text-large", "sample/text-long-context"]
     try await capture(ModelChoices(models: candidates, selected: candidates[1], select: { _ in }, dismiss: {}),
                       size: CGSize(width: 350, height: 177), name: "ModelChoices")
+
+    // Screenshot text beside its translation, line by line, and a failed default service.
+    let shot = TranslationWorkspace(preferences: prefs, text: """
+        Storage almost full
+        You have used 92% of your plan.
+        Remove old versions or upgrade to keep syncing.
+        Not now
+        Manage storage
+        """, isSelection: false, local: PreviewEngine("""
+        存储空间即将用完
+        你已使用套餐容量的 92%。
+        删除旧版本或升级套餐，才能继续同步。
+        暂不处理
+        管理存储空间
+        """), onSave: { _, _ in })
+    shot.isScreenshot = true
+    shot.request()
+    for _ in 0..<40 where shot.pending { await Task.yield() }
+    try #require(shot.result.complete)
+    let fallbackSuite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: fallbackSuite) }
+    let failing = TranslationPreferences(defaults: UserDefaults(suiteName: fallbackSuite)!)
+    failing.plugins = [TranslationPlugin(id: "sample", name: "Demo", privacyNotice: "Local sample", engine: FailingPreviewEngine())]
+    failing.options.enabledPlugins = ["sample"]
+    failing.options.provider = "sample"
+    failing.options.ask = false
+    failing.options.fallback = true
+    let fallback = TranslationWorkspace(preferences: failing, text: workspace.sourceText, isSelection: true,
+                                        local: sample, onSave: { _, _ in })
+    fallback.request()
+    for _ in 0..<40 where fallback.pending { await Task.yield() }
+    try #require(fallback.result.fallback && fallback.result.complete)
+    try await render(shot, name: "TranslationScreenshot")
+    try await render(fallback, name: "TranslationFallback")
+    // The same cards in Simplified Chinese, so clipped or crowded labels show up.
+    try await inPreviewLanguage("zh-Hans") {
+        workspace.compareWith = nil
+        workspace.choose("apple")
+        for _ in 0..<40 where workspace.pending { await Task.yield() }
+        try await render(workspace, name: "TranslationZh")
+        workspace.compareWith = "sample"
+        workspace.refreshTranslation()
+        if let consent = workspace.consent { workspace.allow(consent) }
+        for _ in 0..<40 where workspace.pending { await Task.yield() }
+        try await render(workspace, name: "TranslationCompareZh")
+        try await render(shot, name: "TranslationScreenshotZh")
+        try await render(fallback, name: "TranslationFallbackZh")
+        try await capture(modes, size: NSHostingView(rootView: modes).fittingSize, name: "TranslationModesZh")
+    }
+}
+
+@MainActor private final class FailingPreviewEngine: TranslationEngine {
+    func translate(_ request: TranslationRequest, receive: @escaping @MainActor (String) -> Void) async throws {
+        throw TranslationFailure.http(503)
+    }
+}
+
+/// Render snapshots in another language. Only for the serial preview run: the override is process-wide.
+@MainActor func inPreviewLanguage(_ language: String, _ body: @MainActor () async throws -> Void) async rethrows {
+    let defaults = UserDefaults.standard
+    let previous = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+    var next = previous
+    next["AppleLanguages"] = [language]
+    defaults.setVolatileDomain(next, forName: UserDefaults.argumentDomain)
+    defer { defaults.setVolatileDomain(previous, forName: UserDefaults.argumentDomain) }
+    try await body()
 }
 
 @MainActor @Test func APIKeyPreviewNeverRevealsShortOrFullSecrets() {
