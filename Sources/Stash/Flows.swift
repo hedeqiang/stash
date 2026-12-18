@@ -1,0 +1,237 @@
+import AppKit
+import AVFoundation
+import StashCapture
+import StashEditor
+
+extension App {
+    func connectFeatures() {
+        capture.onImage = { [weak self] image in self?.receive(image) }
+        capture.onVideo = { [weak self] url in self?.receiveMovie(url) }
+        capture.onError = { [weak self] message in self?.panels.notify(message) }
+        capture.onText = { [weak self] text in self?.saveText(text) }
+        capture.onTranslation = { [weak self] text in
+            guard let self else { return }
+            self.translation.open(text: text, target: self.previous)
+        }
+        translation.isIgnored = { Preferences.ignored.contains($0.lowercased()) }
+        translation.setCopySuspended = { [weak self] in self?.clipboard.suspended = $0 }
+        translation.onSave = { [weak self] original, text in
+            guard let self else { return }
+            do {
+                try self.store.insert(Entry(kind: .translation, text: text, source: "Stash", original: original))
+                self.model.reload()
+            } catch { self.panels.notify(error.localizedDescription) }
+        }
+        translation.onCopy = { [weak self] in self?.writeText($0) }
+        translation.onPaste = { [weak self] text, target in
+            guard let self else { return }
+            if self.writeText(text) { self.paste(to: target) }
+        }
+        translation.onManageServices = { [weak self] in self?.showSettings(.translate) }
+    }
+
+    @discardableResult
+    func writeText(_ text: String) -> Bool {
+        clipboard.write(Entry(kind: .text, text: text, source: "Stash"), url: store.root, plain: true)
+    }
+    func saveText(_ text: String) {
+        guard !text.isEmpty else { panels.notify(L("No text detected", "没有识别到文字")); return }
+        do {
+            try store.insert(Entry(kind: .text, text: text, source: "Stash"))
+            writeText(text)
+            model.reload()
+            panels.notify(L("Text copied", "文字已复制"))
+        } catch { panels.notify(error.localizedDescription) }
+    }
+
+    func receive(_ image: CGImage) {
+        let title = L("Capture ", "截图 ") + Self.timestamp()
+        let entry = Entry(kind: .screenshot, text: title, source: previous?.localizedName ?? "Stash",
+                          detail: "\(image.width) × \(image.height) · PNG")
+        Task {
+            do {
+                let (png, thumb) = try await Task.detached(priority: .userInitiated) {
+                    let data = try ImageFormat.png.encode(image)
+                    return (data, Bitmap.thumbnail(data))
+                }.value
+                try store.insert(entry, payload: png, thumbnail: thumb)
+                model.reload(reset: true)
+                switch defaults.string(forKey: "afterCapture") ?? "copy" {
+                case "save": savePicture(entry, automatic: true)
+                case "edit": edit(entry)
+                case "pin": panels.pin(entry, store: store)
+                case "panel": panels.quickActions(entry, model: model)
+                default:
+                    _ = clipboard.write(entry, url: store.url(entry), plain: false)
+                    panels.quickActions(entry, model: model)
+                }
+                indexImage(entry)
+            } catch { panels.notify(error.localizedDescription) }
+        }
+    }
+
+    func receiveMovie(_ url: URL) {
+        Task {
+            let asset = AVURLAsset(url: url)
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 480, height: 480)
+            let image = try? await generator.image(at: .zero).image
+            let duration = (try? await asset.load(.duration).seconds) ?? 0
+            let detail = String(format: "%d:%02d · MP4", Int(duration)/60, Int(duration)%60)
+            let movie = Entry(kind: .recording, text: L("Recording ", "录屏 ") + Self.timestamp(), source: previous?.localizedName ?? "Stash", detail: detail)
+            do {
+                try store.insert(movie, movie: url, thumbnail: image.flatMap(Bitmap.png))
+                try? FileManager.default.removeItem(at: url)
+                model.reload(reset: true)
+                panels.notify(L("Recording saved to Shelf", "录屏已存入 Shelf"))
+            } catch { panels.notify(error.localizedDescription) }
+        }
+    }
+
+    static func timestamp() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        return formatter.string(from: Date())
+    }
+
+    func indexImage(_ item: Entry, then action: ItemAction? = nil) {
+        let file = store.url(item)
+        let stamp = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        Task {
+            do {
+                guard let image = Bitmap.load(file) else { throw StorageError(L("Image unavailable", "图片无法打开")) }
+                let text = try await CaptureController.recognize(image)
+                guard var current = try store.item(item.id), store.url(current) == file,
+                      stamp == (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) else { return }
+                current.ocr = text
+                try store.update(current)
+                model.reload()
+                if let action {
+                    if text.isEmpty { panels.notify(L("No text detected", "没有识别到文字")) }
+                    else { handle(action, item: current) }
+                }
+            } catch { if action != nil { panels.notify(error.localizedDescription) } }
+        }
+    }
+
+    func handle(_ action: ItemAction, item: Entry) {
+        if action != .preview { panels.dismiss() }
+        switch action {
+        case .paste, .plain, .copy:
+            if action == .plain && item.kind.isPicture && item.ocr.isEmpty { indexImage(item, then: .plain); return }
+            guard clipboard.write(item, url: store.url(item), plain: action == .plain) else {
+                panels.notify(L("Unable to copy this item", "无法复制此条目")); return
+            }
+            if action == .copy { panels.notify(L("Copied", "已复制")); return }
+            model.queue.removeAll { $0 == item.id }
+            paste(to: previous, entry: item)
+        case .edit: edit(item)
+        case .save: savePicture(item, automatic: false)
+        case .pin: panels.pin(item, store: store)
+        case .preview: panels.preview(item, store: store)
+        case .translate, .ocr:
+            if item.kind.isPicture && item.ocr.isEmpty {
+                panels.notify(L("Reading text on this Mac…", "正在本机识别文字…"))
+                indexImage(item, then: action)
+                return
+            }
+            let text = item.kind.isPicture ? item.ocr : item.text
+            if action == .translate { translation.open(text: text, target: previous) }
+            else { saveText(text) }
+        case .delete:
+            let ids: Set<UUID> = model.library && model.multi.contains(item.id) ? model.multi : [item.id]
+            if confirm(L("Delete \(ids.count) items and their local media?", "要删除 \(ids.count) 个条目及关联的本地媒体吗？"), label: L("Delete", "删除")) {
+                do {
+                    try store.delete(ids)
+                    ids.forEach { panels.unpin($0) }
+                    if let quick = panels.quickItem, ids.contains(quick.id) { panels.hideQuick() }
+                    model.multi.removeAll()
+                    model.queue.removeAll { ids.contains($0) }
+                    model.reload()
+                } catch { panels.notify(error.localizedDescription) }
+            }
+        case .share: break
+        }
+    }
+
+    func paste(to target: NSRunningApplication?, entry: Entry? = nil) {
+        let fallback = L("Copied · press ⌘V to paste. Check Accessibility in Settings → Privacy.", "已复制，按 ⌘V 粘贴。可在设置 → 隐私中检查辅助功能权限。")
+        guard !demo, AXIsProcessTrusted(), let target, !target.isTerminated,
+              target.processIdentifier != ProcessInfo.processInfo.processIdentifier else { panels.notify(fallback); return }
+        let stamp = clipboard.board.changeCount
+        if !target.isActive { _ = target.activate() }
+        Task {
+            for _ in 0..<16 {
+                try? await Task.sleep(for: .milliseconds(25))
+                if target.isActive { break }
+            }
+            guard target.isActive, foreground?.processIdentifier == target.processIdentifier,
+                  stamp == clipboard.board.changeCount,
+                  let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false)
+            else { panels.notify(fallback); return }
+            down.flags = .maskCommand
+            up.flags = .maskCommand
+            down.postToPid(target.processIdentifier)
+            up.postToPid(target.processIdentifier)
+            if let entry { model.modify(entry) { $0.pastes += 1 } }
+        }
+    }
+
+    func edit(_ item: Entry) {
+        guard item.kind.isPicture, let image = Bitmap.load(store.url(item, item.filename)) else { return }
+        let layers = try? Data(contentsOf: store.url(item, "layers.json"))
+        editor.open(image: image, layers: layers) { [weak self] flattened, layers in
+            guard let self else { return }
+            guard var current = try self.store.item(item.id) else { throw StorageError(L("Original deleted", "原图已删除")) }
+            let data = try ImageFormat.png.encode(flattened)
+            try data.write(to: self.store.url(item, "rendered.png"), options: .atomic)
+            try layers.write(to: self.store.url(item, "layers.json"), options: .atomic)
+            try Bitmap.thumbnail(data)?.write(to: self.store.url(item, "thumb.png"), options: .atomic)
+            current.edited = true
+            current.ocr = ""
+            current.date = Date()
+            current.detail = "\(flattened.width) × \(flattened.height) · PNG"
+            try self.store.update(current)
+            self.model.reload(reset: true)
+            self.indexImage(current)
+            self.panels.notify(L("Saved to Shelf", "已保存到 Shelf"))
+        }
+    }
+
+    func savePicture(_ item: Entry, automatic: Bool) {
+        let format = Preferences.format
+        do {
+            guard var image = Bitmap.load(store.url(item)) else { throw StorageError(L("Image unavailable", "图片无法打开")) }
+            if defaultsValueOff("retina"), let resized = Self.half(image) { image = resized }
+            let ext = format.contentType.preferredFilenameExtension ?? format.rawValue
+            let base = "Stash " + Self.timestamp()
+            let url: URL
+            if automatic {
+                let folder = Preferences.folder
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                url = folder.appendingPathComponent(base + "-" + item.id.uuidString.prefix(6)).appendingPathExtension(ext)
+            } else {
+                let dialog = NSSavePanel()
+                dialog.allowedContentTypes = [format.contentType]
+                dialog.directoryURL = Preferences.folder
+                dialog.nameFieldStringValue = base + "." + ext
+                NSApp.activate(ignoringOtherApps: true)
+                guard dialog.runModal() == .OK, let destination = dialog.url else { return }
+                url = destination
+            }
+            try format.encode(image).write(to: url, options: .atomic)
+            panels.notify(L("Saved ", "已保存 ") + url.lastPathComponent)
+        } catch { panels.notify(error.localizedDescription) }
+    }
+
+    static func half(_ image: CGImage) -> CGImage? {
+        let width = max(1, image.width / 2), height = max(1, image.height / 2)
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
+}

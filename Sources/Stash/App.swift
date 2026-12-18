@@ -1,4 +1,8 @@
 import AppKit
+import SwiftUI
+import StashCapture
+import StashEditor
+import StashTranslation
 
 func L(_ en: String, _ zh: String) -> String {
     Locale.preferredLanguages.first?.hasPrefix("zh") == true ? zh : en
@@ -6,7 +10,7 @@ func L(_ en: String, _ zh: String) -> String {
 
 @main
 @MainActor
-final class App: NSObject, NSApplicationDelegate {
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func main() {
         let app = NSApplication.shared
         let delegate = App()
@@ -16,11 +20,321 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    let shortcuts = Shortcuts()
+    let panels = Panels()
+    let capture = CaptureController()
+    let editor = EditorController()
+    let translation = TranslationController()
+    let defaults = UserDefaults.standard
+    let demo = CommandLine.arguments.contains("--demo")
+    lazy var clipboard = Clipboard(board: demo ? .withUniqueName() : .general)
+    var store: History!
+    var model: Browser!
+    var previous: NSRunningApplication?
+    var libraryWindow: NSWindow?
+    var settingsWindow: NSWindow?
+    var welcomeWindow: NSWindow?
+    private var timer: Timer?
+    private var localEvents: Any?
+    private var lastCleanup = Date.distantPast
+    private var monitoring = false
+    private var lastSource: NSRunningApplication?
+    var demoRoot: URL?
+    var foreground: NSRunningApplication? {
+        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
+        return app
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        status.button?.image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "Stash")
+        do {
+            let root: URL
+            if demo {
+                root = FileManager.default.temporaryDirectory.appendingPathComponent("StashDemo-" + UUID().uuidString)
+                demoRoot = root
+            } else {
+                root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("Stash")
+            }
+            store = try History(root: root)
+            if demo { try populateDemo() }
+        } catch {
+            NSAlert(error: error).runModal()
+            NSApp.terminate(nil)
+            return
+        }
+        model = Browser(store)
+        model.launch = { [weak self] in self?.performAction($0) }
+        model.act = { [weak self] in self?.handle($0, item: $1) }
+        model.failed = { [weak self] in self?.panels.notify($0) }
+        shortcuts.invoke = { [weak self] in self?.performAction($0) }
+        installMenus()
+        connectFeatures()
+        localEvents = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            self?.key(event) == true ? nil : event
+        }
+        if demo { performAction(.shelf); return }
+        Preferences.appearance(defaults.string(forKey: "appearance") ?? "auto")
+        if !defaults.bool(forKey: "welcomed") { welcome() }
+        else { begin() }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        timer?.invalidate()
+        if let localEvents { NSEvent.removeMonitor(localEvents) }
+        if let demoRoot { clipboard.board.releaseGlobally(); try? FileManager.default.removeItem(at: demoRoot) }
+    }
+
+    private func begin() {
+        guard !monitoring, !demo else { return }
+        monitoring = true
+        clipboard.paused = defaults.bool(forKey: "paused")
+        clipboard.reset()
+        lastSource = NSWorkspace.shared.frontmostApplication
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appChanged),
+            name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        shortcuts.start()
+        if !shortcuts.conflicts.isEmpty { panels.notify(L("Some shortcuts are in use. Open Settings → Shortcuts.", "部分快捷键已被占用，请在设置 → 快捷键中更改。")) }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        timer?.tolerance = 0.04
+        tick()
+    }
+
+    private func tick() {
+        poll(read: !defaults.bool(forKey: "onDemand"))
+        if Date().timeIntervalSince(lastCleanup) > 86400 { lastCleanup = Date(); cleanup(false) }
+    }
+    @objc private func appChanged(_ notification: Notification) {
+        poll(read: !defaults.bool(forKey: "onDemand"))
+    }
+
+    private func poll(read: Bool = true) {
+        guard monitoring else { return }
+        let front = NSWorkspace.shared.frontmostApplication
+        let before = lastSource
+        lastSource = front
+        let ignored = Preferences.ignored
+        if clipboard.changed {
+            let source = before ?? front
+            let id = source?.bundleIdentifier?.lowercased() ?? ""
+            let next = front?.bundleIdentifier?.lowercased() ?? ""
+            // If focus moved between samples, discard ambiguous changes at both privacy boundaries.
+            clipboard.observe(source: source?.localizedName ?? "—", bundle: id,
+                              ignored: id.isEmpty || next.isEmpty || ignored.contains(id) || ignored.contains(next))
+        }
+        guard read, let value = clipboard.consume(ignored: ignored) else { return }
+        do {
+            let thumb = value.entry.kind.isPicture ? value.payload.flatMap(Bitmap.thumbnail) : nil
+            let entry = try store.insert(value.entry, payload: value.payload, thumbnail: thumb)
+            if entry.kind.isPicture, entry.ocr.isEmpty { indexImage(entry) }
+            model.reload(reset: !panels.showing && !model.library)
+        } catch { panels.notify(error.localizedDescription) }
+    }
+
+    private func installMenus() {
+        let main = NSMenu()
+        let edit = NSMenu(title: L("Edit", "编辑"))
+        for (title, action, key) in [(L("Undo", "撤销"), "undo:", "z"), (L("Cut", "剪切"), "cut:", "x"),
+                                      (L("Copy", "复制"), "copy:", "c"), (L("Paste", "粘贴"), "paste:", "v"),
+                                      (L("Select All", "全选"), "selectAll:", "a")] {
+            edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
+        }
         let menu = NSMenu()
-        menu.addItem(withTitle: L("About Stash", "关于 Stash"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: L("Quit Stash", "退出 Stash"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.delegate = self
+        let editItem = NSMenuItem(); editItem.submenu = edit; main.addItem(editItem)
+        NSApp.mainMenu = main
+        status.button?.image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "Stash")
+        status.button?.toolTip = "Stash"
         status.menu = menu
+    }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        func add(_ title: String, _ action: Selector, value: Any? = nil, icon: String? = nil) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = value
+            if let icon { item.image = NSImage(systemSymbolName: icon, accessibilityDescription: title) }
+        }
+        func line(_ action: Action) {
+            var label = action.label
+            if action == .pause && clipboard.paused { label = L("Resume history", "继续记录") }
+            if action == .skip && clipboard.skipNext { label = "✓ " + label }
+            if let shortcut = shortcuts.bindings[action] {
+                label += "      " + shortcut.label + (shortcuts.conflicts.contains(action) ? " ⚠︎" : "")
+            }
+            add(label, #selector(clicked), value: action.rawValue, icon: action.icon)
+        }
+        if monitoring || demo {
+            for action: Action in [.region, .window, .display, .scroll, .record, .text] { line(action) }
+            menu.addItem(.separator())
+            for action: Action in [.selection, .translate, .input, .shelf] { line(action) }
+            if !model.queue.isEmpty { line(.pasteNext) }
+            if let recent = try? store.list(limit: 4), !recent.isEmpty {
+                menu.addItem(.separator())
+                menu.addItem(.sectionHeader(title: L("Recent", "最近使用")))
+                for entry in recent {
+                    let name = entry.kind == .file ? URL(fileURLWithPath: entry.title).lastPathComponent : entry.title
+                    add(String(name.prefix(34)), #selector(clicked), value: entry.id, icon: entry.kind.isPicture ? "photo" : "doc")
+                }
+            }
+            menu.addItem(.separator())
+            if !demo { line(.pause); line(.skip) }
+            if panels.hasPins { add(L("Restore pinned window controls", "恢复悬浮窗口操作"), #selector(restorePins)) }
+            line(.library)
+        } else { add(L("Set up Stash…", "设置 Stash…"), #selector(welcome)) }
+        line(.settings)
+        menu.addItem(.separator())
+        add(L("Quit Stash", "退出 Stash"), #selector(quit))
+    }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func restorePins() { panels.restorePins() }
+    @objc private func clicked(_ sender: NSMenuItem) {
+        if let app = foreground { previous = app }
+        if let name = sender.representedObject as? String, let action = Action(rawValue: name) { performAction(action) }
+        if let id = sender.representedObject as? UUID, let item = try? store.item(id) { handle(.paste, item: item) }
+    }
+
+    func performAction(_ action: Action) {
+        if let app = foreground { previous = app }
+        if action != .shelf { panels.dismiss() }
+        switch action {
+        case .shelf:
+            if !panels.showing {
+                if monitoring { poll() }
+                model.library = false
+                model.filter = .all
+                model.query = ""
+                model.reload(reset: true)
+                model.message = !AXIsProcessTrusted() ? L("Copy only", "当前仅复制") : ""
+                panels.hideQuick()
+            }
+            panels.show(model)
+        case .library:
+            model.library = true
+            model.reload(reset: true)
+            libraryWindow = showWindow(libraryWindow, title: L("Stash Library", "Stash 资料库"), size: CGSize(width: 1260, height: 785), content: Library(model: model))
+        case .settings: showSettings()
+        case .pause:
+            clipboard.paused.toggle()
+            clipboard.reset()
+            defaults.set(clipboard.paused, forKey: "paused")
+            status.button?.image = NSImage(systemSymbolName: clipboard.paused ? "pause.circle" : "viewfinder", accessibilityDescription: "Stash")
+        case .skip: clipboard.skipNext.toggle()
+        case .selection: translation.translateSelection()
+        case .input: translation.open(target: previous)
+        case .pasteNext: if let entry = model.next { handle(.paste, item: entry) }
+        case .preview, .edit, .pin:
+            if let entry = panels.quickItem ?? model.selected { handle(action == .preview ? .preview : action == .edit ? .edit : .pin, item: entry) }
+        default:
+            if let mode = CaptureMode(rawValue: action.rawValue) {
+                panels.hideQuick()
+                capture.delay = defaults.integer(forKey: "delay")
+                capture.includesCursor = defaults.bool(forKey: "cursor")
+                capture.includesShadow = !defaultsValueOff("shadow")
+                capture.playsSound = !defaultsValueOff("sound")
+                capture.start(mode)
+            }
+        }
+    }
+
+    func defaultsValueOff(_ key: String) -> Bool { defaults.object(forKey: key) as? Bool == false }
+
+    func key(_ event: NSEvent) -> Bool {
+        if settingsWindow?.isKeyWindow == true && shortcuts.capture(event) { return true }
+        let library = libraryWindow?.isKeyWindow == true
+        guard (panels.key || library), model.editingBoard == nil, NSApp.modalWindow == nil else { return false }
+        let code = event.keyCode
+        let flags = event.modifierFlags
+        let editing = panels.searching && !library || (library && libraryWindow?.firstResponder is NSTextView)
+        if code == 53 {
+            if panels.showingPreview { panels.closePreview() }
+            else if !model.query.isEmpty { model.query = "" }
+            else if library { libraryWindow?.orderOut(nil) }
+            else { panels.dismiss() }
+            return true
+        }
+        if flags.contains(.command) {
+            if let n = Int(event.charactersIgnoringModifiers ?? ""), (1...9).contains(n), n <= model.items.count {
+                handle(.paste, item: model.items[n - 1]); return true
+            }
+            if code == 3 { NotificationCenter.default.post(name: .init("FocusStashSearch"), object: nil); return true }
+            if code == 14, let item = model.selected, item.kind.isPicture { handle(.edit, item: item); return true }
+            if code == 8, !editing, let entry = model.selected { handle(.copy, item: entry); return true }
+            if code == 0, library, !editing { model.multi = Set(model.items.map(\.id)); return true }
+            if code == 12 { quit(); return true }
+            return false
+        }
+        if editing && (event.window?.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
+        if code == 36 || code == 76 {
+            if let entry = model.next { handle(flags.contains(.option) ? .plain : .paste, item: entry) }
+            return true
+        }
+        if editing { return false }
+        if code == 49, let entry = model.selected { handle(.preview, item: entry); return true }
+        if code == 51, let entry = model.selected { handle(.delete, item: entry); return true }
+        if (123...126).contains(code) {
+            model.move(code == 123 || code == 126 ? -1 : 1)
+            model.multi.removeAll()
+            return true
+        }
+        if !library, !flags.contains(.control), let input = event.characters,
+           input.rangeOfCharacter(from: .alphanumerics) != nil {
+            model.query = input
+            NotificationCenter.default.post(name: .init("FocusStashSearch"), object: nil)
+            return true
+        }
+        return false
+    }
+
+    @objc private func welcome() {
+        let content = Welcome { [weak self] enable in
+            guard let self else { return }
+            self.defaults.set(true, forKey: "welcomed")
+            self.defaults.set(!enable, forKey: "paused")
+            self.welcomeWindow?.orderOut(nil)
+            self.begin()
+            self.performAction(.shelf)
+        }
+        welcomeWindow = showWindow(welcomeWindow, title: L("Welcome to Stash", "欢迎使用 Stash"), size: CGSize(width: 526, height: 340), content: content)
+    }
+
+    func showSettings(_ page: Page = .general) {
+        let content = SettingsView(page: page, shortcuts: shortcuts, translation: translation, store: store,
+                                   cleanup: { [weak self] in self?.cleanup($0) }, notify: { [weak self] in self?.panels.notify($0) })
+        settingsWindow = showWindow(settingsWindow, title: L("Stash Settings", "Stash 设置"), size: CGSize(width: 846, height: 650), content: content)
+    }
+
+    private func showWindow<V: View>(_ old: NSWindow?, title: String, size: CGSize, content: V) -> NSWindow {
+        let frame = FloatingPanel.screen
+        let size = CGSize(width: min(size.width, frame.width - 40), height: min(size.height, frame.height - 50))
+        let window = old ?? NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = title
+        let host = NSHostingView(rootView: content)
+        host.sizingOptions = [.minSize]
+        window.contentView = host
+        if old == nil { window.center() }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        return window
+    }
+
+    func confirm(_ message: String, label: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: L("Cancel", "取消"))
+        alert.addButton(withTitle: label).hasDestructiveAction = true
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    func cleanup(_ all: Bool) {
+        if all && !confirm(L("Delete all unpinned history and its local media?", "要删除所有未固定历史及关联的本地媒体吗？"), label: L("Delete", "删除")) { return }
+        guard all || Preferences.days > 0 else { return }
+        do {
+            try store.clean(before: all ? .distantFuture : Date().addingTimeInterval(-86400 * Double(Preferences.days)))
+            model.reload()
+        } catch { panels.notify(error.localizedDescription) }
     }
 }
