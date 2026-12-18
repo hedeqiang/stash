@@ -8,10 +8,17 @@ extension App {
         capture.onImage = { [weak self] image in self?.receive(image) }
         capture.onVideo = { [weak self] url in self?.receiveMovie(url) }
         capture.onError = { [weak self] message in self?.panels.notify(message) }
-        capture.onText = { [weak self] text in self?.saveText(text) }
+        capture.onText = { [weak self] text in
+            guard let self else { return }
+            if self.captureStamp == self.clipboard.board.changeCount {
+                self.saveText(text)
+            } else {
+                self.saveText(text, copy: false)
+            }
+        }
         capture.onTranslation = { [weak self] text in
             guard let self else { return }
-            self.translation.open(text: text, target: self.previous)
+            self.translation.open(text: text, target: self.captureTarget)
         }
         translation.isIgnored = { Preferences.ignored.contains($0.lowercased()) }
         translation.setCopySuspended = { [weak self] in self?.clipboard.suspended = $0 }
@@ -34,13 +41,13 @@ extension App {
     func writeText(_ text: String) -> Bool {
         clipboard.write(Entry(kind: .text, text: text, source: "Stash"), url: store.root, plain: true)
     }
-    func saveText(_ text: String) {
+    func saveText(_ text: String, copy: Bool = true) {
         guard !text.isEmpty else { panels.notify(L("No text detected", "没有识别到文字")); return }
         do {
             try store.insert(Entry(kind: .text, text: text, source: "Stash"))
-            writeText(text)
+            if copy { writeText(text) }
             model.reload()
-            panels.notify(L("Text copied", "文字已复制"))
+            panels.notify(copy ? L("Text copied", "文字已复制") : L("Clipboard changed. Text saved to Shelf.", "剪贴板已变化，文字已存入 Shelf。"))
         } catch { panels.notify(error.localizedDescription) }
     }
 
@@ -96,6 +103,8 @@ extension App {
     }
 
     func indexImage(_ item: Entry, then action: ItemAction? = nil) {
+        let target = previous
+        let change = action == nil ? nil : clipboard.board.changeCount
         let file = store.url(item)
         let stamp = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         Task {
@@ -108,6 +117,11 @@ extension App {
                 try store.update(current)
                 model.reload()
                 if let action {
+                    guard change == clipboard.board.changeCount, previous?.processIdentifier == target?.processIdentifier,
+                          foreground == nil || foreground?.processIdentifier == target?.processIdentifier else {
+                        panels.notify(L("Target changed. Text is available on Shelf.", "目标已改变，识别结果已保存在 Shelf。"))
+                        return
+                    }
                     if text.isEmpty { panels.notify(L("No text detected", "没有识别到文字")) }
                     else { handle(action, item: current) }
                 }

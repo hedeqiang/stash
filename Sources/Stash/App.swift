@@ -19,18 +19,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         withExtendedLifetime(delegate) { app.run() }
     }
 
-    let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    lazy var status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     let shortcuts = Shortcuts()
     let panels = Panels()
     let capture = CaptureController()
     let editor = EditorController()
     let translation = TranslationController()
     let defaults = UserDefaults.standard
-    let demo = CommandLine.arguments.contains("--demo")
+    var demo = CommandLine.arguments.contains("--demo")
     lazy var clipboard = Clipboard(board: demo ? .withUniqueName() : .general)
     var store: History!
     var model: Browser!
     var previous: NSRunningApplication?
+    var captureTarget: NSRunningApplication?
+    var captureStamp: Int?
     var libraryWindow: NSWindow?
     var settingsWindow: NSWindow?
     var welcomeWindow: NSWindow?
@@ -233,6 +235,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 capture.includesCursor = defaults.bool(forKey: "cursor")
                 capture.includesShadow = !defaultsValueOff("shadow")
                 capture.playsSound = !defaultsValueOff("sound")
+                captureTarget = previous
+                captureStamp = clipboard.board.changeCount
                 capture.start(mode)
             }
         }
@@ -247,6 +251,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let code = event.keyCode
         let flags = event.modifierFlags
         let editing = panels.searching && !library || (library && libraryWindow?.firstResponder is NSTextView)
+        if library && !model.library { model.library = true }
         if code == 53 {
             if panels.showingPreview { panels.closePreview() }
             else if !model.query.isEmpty { model.query = "" }
@@ -268,6 +273,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if editing && (event.window?.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
         if code == 36 || code == 76 {
             if let entry = model.next { handle(flags.contains(.option) ? .plain : .paste, item: entry) }
+            return true
+        }
+        if editing && (code == 125 || code == 126) {
+            event.window?.makeFirstResponder(nil)
+            model.move(code == 125 ? 1 : -1)
             return true
         }
         if editing { return false }

@@ -114,7 +114,9 @@ final class Panels {
         review = panel
     }
 
+    var notificationHandler: ((String) -> Void)?
     func notify(_ text: String) {
+        if let notificationHandler { notificationHandler(text); return }
         toast?.orderOut(nil)
         let frame = FloatingPanel.screen
         let panel = FloatingPanel(Text(text).font(.body).lineLimit(4).padding().frame(maxWidth: .infinity, maxHeight: .infinity)
