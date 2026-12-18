@@ -103,13 +103,14 @@ struct ScrollAssembler {
 @MainActor
 final class ScrollCapture: ObservableObject {
     var completion: (CGImage?) -> Void = { _ in }
-    var error: (String) -> Void = { _ in }
     @Published var height = 0
     @Published var warning: String?
     @Published var limited = false
+    @Published private(set) var finishing = false
     private var worker: Task<Void, Never>?
     private let controls = CapturePanel()
     private var assembler: ScrollAssembler?
+    private var sample: (@MainActor () async throws -> CGImage)?
 
     func start(_ source: CaptureSource, content: SCShareableContent) async throws {
         let apps = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
@@ -120,50 +121,101 @@ final class ScrollCapture: ObservableObject {
         }
         let first = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         try Task.checkCancellation()
+        try start(first: first) {
+            try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        }
+        controls.show(at: source.controlPosition, screen: source.screen) { ScrollControls(session: self) }
+    }
+
+    func start(first: CGImage, sample: @escaping @MainActor () async throws -> CGImage) throws {
         assembler = try ScrollAssembler(first: first)
         height = first.height
-        controls.show(at: source.controlPosition, screen: source.screen) { ScrollControls(session: self) }
+        self.sample = sample
+        poll()
+    }
+
+    func bringForward() {
+        if controls.isVisible { controls.orderFrontRegardless() }
+    }
+
+    func retry() {
+        guard !finishing, !limited, warning != nil, assembler != nil else { return }
+        warning = nil
+        poll()
+    }
+
+    private func poll() {
         worker = Task {
             var misses = 0
-            while !Task.isCancelled {
-                do {
-                    try await Task.sleep(for: .milliseconds(180))
-                    guard warning == nil else { misses = 0; continue }
-                    let frame = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                    try Task.checkCancellation()
-                    switch try assembler?.append(frame) {
-                    case .unchanged, .appended:
-                        height = assembler?.height ?? height
-                        misses = 0
-                    case .noOverlap:
-                        misses += 1
-                        if misses >= 3 {
-                            warning = local("No overlap. Scroll back, then retry.", "未匹配到重叠区域，请向上滚回后重试。")
-                        }
-                    case .limit:
-                        limited = true
-                        warning = local("Size limit reached. Keep captured part.", "已达长度上限，请保留已截部分。")
-                    case nil: return
-                    }
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    warning = local("Capture failed. Retry or keep captured part.", "截取失败。请重试或保留已截部分。")
-                }
+            while !Task.isCancelled && warning == nil {
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
+                if await appendSample(allowMiss: misses < 2) { misses = 0 }
+                else { misses += 1 }
             }
         }
     }
 
-    func finish() {
-        let image = assembler?.result()
-        cancel()
-        if image == nil { error(local("Could not compose the image.", "无法拼接长图。")) }
-        completion(image)
+    private func appendSample(allowMiss: Bool) async -> Bool {
+        guard let sample else { return false }
+        do {
+            let frame = try await sample()
+            try Task.checkCancellation()
+            switch try assembler?.append(frame) {
+            case .unchanged, .appended:
+                height = assembler?.height ?? height
+                return true
+            case .noOverlap:
+                if !allowMiss {
+                    warning = local("No overlap. Scroll back, then retry.", "未匹配到重叠区域，请向上滚回后重试。")
+                }
+            case .limit:
+                limited = true
+                warning = local("Size limit reached. Keep captured part.", "已达长度上限，请保留已截部分。")
+            case nil: break
+            }
+        } catch {
+            if !Task.isCancelled {
+                warning = local("Capture failed. Retry or keep captured part.", "截取失败。请重试或保留已截部分。")
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    func finish() -> Task<Void, Never>? {
+        guard !finishing, assembler != nil else { return nil }
+        finishing = true
+        let previous = worker
+        previous?.cancel()
+        worker = Task {
+            defer { finishing = false }
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            // Done can land between two 180 ms samples. Take the last frame
+            // once, unless the user explicitly chose Keep after a failure.
+            if warning == nil {
+                guard await appendSample(allowMiss: false) else { return }
+            }
+            guard let assembler, !Task.isCancelled else { return }
+            let image = await Task.detached(priority: .userInitiated) { assembler.result() }.value
+            guard !Task.isCancelled else { return }
+            guard let image else {
+                limited = true
+                warning = local("Not enough memory. Try keeping again.", "内存不足，请再次尝试保留。")
+                return
+            }
+            cancel()
+            completion(image)
+        }
+        return worker
     }
 
     func cancel() {
         worker?.cancel()
         worker = nil
         assembler = nil
+        sample = nil
         controls.orderOut(nil)
         controls.contentView = nil
     }
@@ -175,13 +227,16 @@ private struct ScrollControls: View {
         HStack(spacing: 12) {
             Image(systemName: "arrow.down").foregroundStyle(.orange)
             Text("\(session.height) px").monospacedDigit()
-            Text(session.warning ?? local("Scroll down slowly", "缓慢向下滚动")).frame(width: 200)
-            if session.warning != nil && !session.limited {
-                Button(local("Retry", "重试")) { session.warning = nil }
-            }
+            HStack {
+                Text(session.finishing ? local("Finishing…", "正在拼接…") : session.warning ?? local("Scroll down slowly", "缓慢向下滚动"))
+                    .lineLimit(2, reservesSpace: true).frame(maxWidth: .infinity)
+                if session.warning != nil && !session.limited {
+                    Button(local("Retry", "重试")) { session.retry() }.disabled(session.finishing)
+                }
+            }.frame(width: 270)
             Button(local("Cancel", "取消")) { session.completion(nil) }
             Button(session.warning == nil ? local("Done", "完成") : local("Keep", "保留")) { session.finish() }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).disabled(session.finishing)
         }
     }
 }

@@ -157,6 +157,10 @@ public final class CaptureController {
             recording.bringForward()
             return
         }
+        if let scrolling, scrolling.height > 0 {
+            scrolling.bringForward()
+            return
+        }
         cancel()
         guard authorization.status(.screen) == .authorized else {
             showPermission(.screen)
@@ -275,7 +279,6 @@ public final class CaptureController {
                 self?.cancel()
                 if let image { self?.deliver(image) }
             }
-            session.error = { [weak self] message in self?.onError(message) }
             try await session.start(choice.source, content: content)
             return
         }

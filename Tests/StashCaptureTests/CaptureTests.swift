@@ -44,14 +44,18 @@ struct CaptureTests {
         #expect(ScrollAssembler.displacement(old, [UInt64](repeating: 9, count: old.count)) == nil)
     }
 
-    @Test func tenThousandPixelScroll() throws {
-        let canvas = try Self.canvas(160, 10_000)
+    private func page(height: Int) throws -> CGImage {
+        let canvas = try Self.canvas(160, height)
         for row in 0..<canvas.height {
             canvas.setFillColor(red: CGFloat(row % 251) / 250, green: CGFloat((row * 7) % 239) / 238,
                                 blue: CGFloat((row * 19) % 233) / 232, alpha: 1)
             canvas.fill(.init(x: 0, y: row, width: canvas.width, height: 1))
         }
-        let expected = try #require(canvas.makeImage())
+        return try #require(canvas.makeImage())
+    }
+
+    @Test func tenThousandPixelScroll() throws {
+        let expected = try page(height: 10_000)
         func slice(_ y: Int) throws -> CGImage {
             try #require(expected.cropping(to: .init(x: 0, y: y, width: 160, height: 500)))
         }
@@ -68,6 +72,74 @@ struct CaptureTests {
         let expectedBytes = try #require(expected.dataProvider?.data)
         let resultBytes = try #require(result.dataProvider?.data)
         #expect(CFEqual(expectedBytes, resultBytes))
+    }
+
+    @MainActor @Test func scrollDoneIncludesLastMotionAndCanRetryAMiss() async throws {
+        _ = NSApplication.shared
+        let expected = try page(height: 500)
+        let first = try #require(expected.cropping(to: .init(x: 0, y: 0, width: 160, height: 300)))
+        let final = try #require(expected.cropping(to: .init(x: 0, y: 200, width: 160, height: 300)))
+        let session = ScrollCapture()
+        defer { session.cancel() }
+        var count = 0
+        var result: CGImage?
+        session.completion = { result = $0 }
+        try session.start(first: first) {
+            count += 1
+            return count == 1 ? expected : final
+        }
+        let missed = try #require(session.finish())
+        #expect(session.finish() == nil)
+        await missed.value
+        #expect(result == nil)
+        #expect(session.warning != nil)
+        #expect(session.height == first.height)
+        session.retry()
+        let done = try #require(session.finish())
+        await done.value
+        let image = try #require(result)
+        #expect(count == 2)
+        #expect(image.height == expected.height)
+        let pixels = try #require(image.dataProvider?.data)
+        let expectedPixels = try #require(expected.dataProvider?.data)
+        #expect(CFEqual(pixels, expectedPixels))
+    }
+
+    @MainActor @Test func scrollKeepAfterFailureDoesNotCaptureAgain() async throws {
+        _ = NSApplication.shared
+        let first = try page(height: 240)
+        let session = ScrollCapture()
+        defer { session.cancel() }
+        var count = 0
+        var result: CGImage?
+        session.completion = { result = $0 }
+        try session.start(first: first) {
+            count += 1
+            throw CapturePermission.screen
+        }
+        let failed = try #require(session.finish())
+        await failed.value
+        #expect(session.warning != nil)
+        #expect(result == nil)
+        let keep = try #require(session.finish())
+        await keep.value
+        #expect(count == 1)
+        #expect(result === first)
+    }
+
+    @MainActor @Test func cancellingScrollCompletionNeverPublishesAnImage() async throws {
+        _ = NSApplication.shared
+        let first = try page(height: 240)
+        let session = ScrollCapture()
+        session.completion = { _ in Issue.record("Cancelled capture produced an image") }
+        try session.start(first: first) {
+            Issue.record("Cancelled capture sampled a new frame")
+            return first
+        }
+        let done = try #require(session.finish())
+        session.cancel()
+        await done.value
+        #expect(session.finish() == nil)
     }
 
     @Test func recognizesGeneratedText() async throws {
