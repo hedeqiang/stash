@@ -94,6 +94,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         connectBrowsers()
         observeDeletions()
         panels.quickChanged = { [weak self] active in self?.shortcuts.quickEdit(active) }
+        panels.copyQuick = { [weak self] entry in
+            guard let self, let current = try? self.store.item(entry.id) else { return false }
+            return self.clipboard.write(current, url: self.store.url(current), plain: false)
+        }
         shortcuts.invoke = { [weak self] in self?.performAction($0) }
         Preferences.appearance(defaults.string(forKey: "appearance") ?? Preferences.defaultAppearance)
         installMenus()
@@ -267,10 +271,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         status.button?.target = self
         status.button?.action = #selector(statusClicked)
         status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        panels.shortcutLabel = { [weak self] action in
-            guard let self, !self.shortcuts.conflicts.contains(action) else { return nil }
-            return self.shortcuts.bindings[action]?.label
-        }
+        panels.shortcutLabel = { [weak self] action in self?.shortcutLabel(action) }
     }
 
     @objc private func statusClicked(_ button: NSStatusBarButton) {
