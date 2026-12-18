@@ -13,7 +13,7 @@ Stash 是一款开源的 macOS 菜单栏工具。截图、录屏、剪贴板历�
 
 Stash 支持 macOS 15 及以上版本，包括 Apple 芯片和 Intel Mac。预览版使用项目自签证书，未经 Apple 公证，不包含 iCloud 权限。首次打开可能被系统拦截，请先核对签名和校验和，并阅读 [Apple 的安全说明](https://support.apple.com/zh-cn/102445)。无需安装证书。
 
-[下载 0.1.0-beta.7 通用版 ZIP](https://github.com/hedeqiang/stash/releases/download/v0.1.0-beta.7/Stash-0.1.0-beta.7.zip) · [发布页与校验和](https://github.com/hedeqiang/stash/releases/tag/v0.1.0-beta.7) · [预览版说明](Docs/PREVIEW.md)
+[下载 0.1.0-beta.8 通用版 ZIP](https://github.com/hedeqiang/stash/releases/download/v0.1.0-beta.8/Stash-0.1.0-beta.8.zip) · [发布页与校验和](https://github.com/hedeqiang/stash/releases/tag/v0.1.0-beta.8) · [预览版说明](Docs/PREVIEW.md)
 
 ### 使用 Homebrew
 
@@ -58,6 +58,8 @@ open dist/Stash.app
 | 资料库 | 按日期、类型、来源、收藏或固定板查找内容。支持网格、列表、Shift 连选、批量删除和保留期限。 |
 
 ![链接卡片的网页封面和离线显示效果](Docs/Media/Links.png)
+
+在「设置 → 通用 → 外观」切换深色、浅色或跟随系统。查看[浅色链接卡片](Docs/Media/LinksLight.png)、[翻译浮窗](Docs/Media/TranslationLight.png)和[标注窗口](Docs/Media/EditorLight.png)。
 
 ![Stash 图层标注编辑器](Docs/Media/Editor.png)
 

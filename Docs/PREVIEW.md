@@ -1,11 +1,12 @@
 Stash 是一款 macOS 菜单栏工具。打开右上角取景框即可截图、录屏或翻译。按 ⇧⌘V 搜索剪贴板和截图，按 Return 粘贴回原应用。
 
-**beta.7 改进了窄屏和离线链接卡片。** 复制网址后按 ⇧⌘V，在选中链接时点击底栏「联网加载预览」或按 ⌘R。按空格看大图和摘要。自动联网默认关闭。[查看使用方法与隐私说明](https://github.com/hedeqiang/stash/blob/main/Docs/GUIDE.md#链接卡片)
+**beta.8 支持浅色界面和跟随系统。** 在「设置 → 通用 → 外观」切换。未设置过外观时保留深色。切换外观不改变标注图片的导出颜色。
 
-- [窄屏和复制模式](https://github.com/hedeqiang/stash/blob/main/Docs/Media/LinkCompact.png)也能直接加载网页预览。即使刷新失败，仍可显示和搜索缓存中的内容。
-- [同一网站的离线卡片](https://github.com/hedeqiang/stash/blob/main/Docs/Media/LinkRelated.png)保持相同配色，构图随条目变化。没有标题的 GitHub Issue、PR 和讨论会标明仓库、类型和编号。
-- 卡片的辅助功能名称会随标题刷新，包含域名，加载和失败时有状态提示。
-- 改进了历史库中较早的中文片段和无匹配项的搜索。在「设置 → 通用」中可以检查更新。
+- [链接卡片](https://github.com/hedeqiang/stash/blob/main/Docs/Media/LinksLight.png)在深浅界面都能看清站点图标。复制网址后按 ⇧⌘V，选中卡片按 ⌘R 加载网页封面，空格看大图和摘要。自动联网默认关闭。[使用方法和隐私说明](https://github.com/hedeqiang/stash/blob/main/Docs/GUIDE.md#链接卡片)
+- 左键菜单增加全屏截图、截图翻译和输入翻译。菜单较高时可以滚动，也可以用方向键选择。
+- 暂停记录后可直接在 Shelf 恢复，只记录新复制的内容。小窗口中的新建固定板按钮仍可用。
+- 截图和录屏选区在等待画面时准备窗口。显示器布局发生变化时取消选区，避免截取错误的位置。
+- 预览版的 iCloud 开关会显示为不可用。私有存储分享可以独立配置。
 
 **权限拖拽指引**
 

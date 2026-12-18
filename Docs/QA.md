@@ -1,6 +1,26 @@
 # Stash 验收矩阵
 
-应用源码核对至 `509cde2`，覆盖[实施阶段](ROADMAP.md) M0 至 M7 和 1.1。2026-12-18 在 Apple 芯片、macOS 27.0.1、Swift 6.4 上完成模块测试与定向体验。下表标明证据范围，正式发布前仍需确认用户稳定性、实体设备行为与 Apple 公证。
+应用源码核对至 `8a70102`，覆盖[实施阶段](ROADMAP.md) M0 至 M7 和 1.1。2026-12-18 在 Apple 芯片、macOS 27.0.1、Swift 6.4 上完成模块测试与定向体验。下表标明证据范围，正式发布前仍需确认用户稳定性、实体设备行为与 Apple 公证。
+
+## 0.1.0-beta.8 外观、链接与恢复
+
+在 macOS 27.0.1、Apple 芯片、Swift 6.4 上，使用 `Scripts/test.sh -c release --no-parallel` 加下方全部基准开关，217 项 Swift 测试通过。短链 Worker 的 3 项 Node 测试通过。测试使用独立资料库和粘贴板。
+
+- **视觉回归**　中英文各跑 22 项离屏测试，各存 90 张界面截图。检查链接卡片、翻译、标注、菜单、队列和权限窗口。730 点宽的 Shelf 同时显示暂停状态、队列和新建固定板按钮。逐一计算深浅色下卡片和操作按钮指定文字与底色的对比度，均达到 4.5∶1。编辑器切换外观后，带标注和模糊遮罩的 2× 导出像素不变。未覆盖所有系统控件和真实 VoiceOver 朗读。
+- **链接**　用本项目公开 GitHub 地址验证默认显示本地封面。手动请求后取得站点图标、网页封面、标题和摘要。按网页标题搜索并复制，原网址保持不变。清空内存缓存后再次确认网页标题未写入历史库。黑色、白色和完全透明的图标另用本地样本测试。
+- **截图**　在模拟 50 ms 取帧等待、2880×1800 画面及离屏遮罩绘制的条件下，一次优化构建的首轮耗时 73.53 ms，接下来 12 轮中位数 69.43 ms。与前版交错启动的另一组合成测试中，新版 3 次冷启动中位数为 100.38 ms。未计入真实热键、系统抓屏、工具栏及桌面合成，冷启动仍可能超标。
+- **录制与识别**　1080p、30 fps 合成画面连续 180 秒。预定 5,400 帧，提交和读回均为 5,394 帧，定时器错过 6 帧，队列满和编码丢帧均为 0，总损耗 0.11%。未测真实音视频输入。合成 OCR 识别正确 309/310 个字。英译简中及反向的系统语言包均提示需要下载，未得到实际系统译文。
+- **同步**　模拟上传成功后丢失回执、本地删除、分页期间切换账户、附件缺失或变化，验证重连和冲突策略。没有 CloudKit 权限的签名不会开启同步或写入启用偏好。实际双机同步、传输请求发出后切换账户和账户配额仍需签名与专用测试账户。
+
+对一万条混合历史按下方命令分别串行检索，每个视图 7 个词、每词 30 次。计时到离屏窗口完成布局，覆盖查询、模型更新和界面布局，不含显示器呈现。表中 p95 取各词第 95 百分位数中的最大值。
+
+| 视图 | 各词中位数范围 | 最高 p95 | 最慢单次 |
+| --- | ---: | ---: | ---: |
+| Shelf | 7.19–17.42 ms | 41.87 ms | 95.51 ms |
+| 资料库网格 | 18.18–40.92 ms | 70.61 ms | 80.08 ms |
+| 资料库列表 | 15.58–32.02 ms | 38.55 ms | 73.51 ms |
+
+本轮 630 次均在 100 ms 以内。其他构建同时运行时曾超标，详细条件见下一节。
 
 ## 0.1.0-beta.7 窄屏卡片和检索
 
@@ -91,13 +111,16 @@
 
 ```sh
 Scripts/test.sh
+STASH_CAPTURE_BENCHMARK=1 STASH_LIBRARY_BENCHMARK=1 STASH_LIBRARY_SAMPLES=30 STASH_LIBRARY_STRICT=1 \
+  STASH_OCR_BENCHMARK=1 STASH_TEST_SYSTEM_LANGUAGES=1 STASH_RECORDING_STRESS=1 STASH_RECORDING_SECONDS=180 \
+  Scripts/test.sh -c release --no-parallel
 Scripts/preview.sh
 STASH_OCR_BENCHMARK=1 Scripts/test.sh --filter PrintedOCR
 STASH_RECORDING_STRESS=1 STASH_RECORDING_SECONDS=180 Scripts/test.sh --filter sustainedRecording
 STASH_TEST_SYSTEM_LANGUAGES=1 Scripts/test.sh --filter localSystemLanguageReadiness
 for view in shelf grid list; do
   STASH_LIBRARY_BENCHMARK=1 STASH_LIBRARY_VIEW="$view" STASH_LIBRARY_SAMPLES=30 STASH_LIBRARY_STRICT=1 \
-    Scripts/test.sh --no-parallel --filter mixedLibraryPerformance
+    Scripts/test.sh -c release --no-parallel --filter mixedLibraryPerformance
 done
 node --test Sources/StashShare/Worker/worker.test.mjs
 UNIVERSAL=1 Scripts/build.sh
@@ -133,7 +156,7 @@ dist/Stash.app/Contents/MacOS/Stash --demo
 | 指标 | 本轮观察 | 复测条件 |
 | --- | --- | --- |
 | 一万条检索 ≤100 ms | 1 万条文本，首屏上限 100 条。单条命中 9.56 ms，常见词加类型筛选 2.18 ms，中文子串 0.97 ms，指定来源无命中 11.65 ms | 同次调试测试的 SQLite 查询与解码，未包含界面刷新。需另测大量图片与 OCR。 |
-| 呼出 Shelf ≤150 ms，截图遮罩 ≤100 ms | 已预热的 Shelf 测得 108 ms（不含全局热键），截图遮罩未计时 | 分别记录冷、热启动，自热键事件至首个可操作画面。 |
+| 呼出 Shelf ≤150 ms，截图遮罩 ≤100 ms | 已预热的 Shelf 测得 108 ms（不含全局热键），截图遮罩合成样例首轮 73.53 ms，另 3 次独立冷启动中位数 100.38 ms，未含实际系统抓屏 | 分别记录冷、热启动，自热键事件至首个可操作画面。 |
 | 系统翻译开始显示 ≤1 秒 | 未计时 | 语言包已安装，排除首次模型准备，记录划词到首段结果。 |
 | 空闲 CPU <1%，常驻内存 ≤150 MB | `c7a4ee2` 通用版演示模式启动 3 秒后，每秒一次共 10 次，进程平均 CPU 0.28%，平均 RSS 92.39 MiB | 此时不轮询真实剪贴板。还需在普通模式、空库及一万条历史下长时间采样。 |
 | OCR 准确率 ≥95% | 8 张合成图共 310 字，中文 100/101，英文 209/209，整体 99.68%。中文标题单项为 13/14 | 标题、多行、深色和小字，按 NFC 归一化后忽略空白，以编辑距离除以总字符数计算错误率。样本不涵盖拍照、低清和复杂版面。 |
