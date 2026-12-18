@@ -89,8 +89,18 @@ final class Browser: ObservableObject {
     @Published var queue: [UUID] = []
     @Published var queuing = false
     @Published var multi = Set<UUID>()
-    @Published var editingBoard: Board?
-    @Published var dragID: UUID?
+    @Published var editingBoard: Board? {
+        didSet { if editingBoard == nil { pinOnSave = nil } }
+    }
+    private var pinOnSave: UUID?
+    private var boardInLibrary = false
+    static let dragType = "com.hedeqiang.stash.entry"
+    private let dragSession = UUID()
+    private struct Drag: Codable {
+        let session: UUID
+        let item: UUID
+        let origin: UUID?
+    }
     @Published var hasMore = false
     @Published var message = ""
     var library = false
@@ -175,28 +185,49 @@ final class Browser: ObservableObject {
         } catch { failed(error.localizedDescription) }
     }
 
+    func startBoard(_ board: Board? = nil, pinning item: Entry? = nil, inLibrary: Bool) {
+        pinOnSave = item?.id
+        boardInLibrary = inLibrary
+        editingBoard = board ?? Board(name: "", color: 0)
+    }
+
+    func boardEditor(inLibrary: Bool) -> Binding<Board?> {
+        Binding(get: { self.boardInLibrary == inLibrary ? self.editingBoard : nil },
+                set: { if self.boardInLibrary == inLibrary { self.editingBoard = $0 } })
+    }
+
     func board(_ board: Board, remove: Bool = false) {
         do {
             if remove {
                 try store.removeBoard(board.id)
                 if filter == .board(board.id) { filter = .all }
-            } else { try store.save(board) }
+            } else {
+                try store.save(board, pinning: editingBoard?.id == board.id ? pinOnSave : nil)
+            }
             editingBoard = nil
             reload()
         } catch { failed(error.localizedDescription) }
     }
 
-    func drop(_ id: UUID, on board: Board?) {
+    func drop(_ id: UUID, on board: Board?, removing sourceBoard: UUID? = nil) {
+        guard board != nil || sourceBoard != nil else { return }
+        if let board, !boards.contains(where: { $0.id == board.id }) { return }
         guard let item = try? store.item(id) else { return }
         modify(item) { current in
             if let board { current.boards.insert(board.id) }
-            else if case .board(let id) = filter { current.boards.remove(id) }
-            else { current.boards.removeAll() }
+            else if let sourceBoard { current.boards.remove(sourceBoard) }
         }
     }
 
+    func acceptDrop(_ data: Data, on board: Board?) {
+        guard let drag = try? JSONDecoder().decode(Drag.self, from: data), drag.session == dragSession else { return }
+        drop(drag.item, on: board, removing: drag.origin)
+    }
+
     func provider(_ item: Entry) -> NSItemProvider {
-        dragID = item.id
+        let origin: UUID?
+        if case .board(let id) = filter { origin = id } else { origin = nil }
+        let drag = Drag(session: dragSession, item: item.id, origin: origin)
         let url = store.url(item)
         let provider: NSItemProvider
         if item.kind.isPicture || item.kind == .recording {
@@ -216,8 +247,8 @@ final class Browser: ObservableObject {
                 }
             }
         }
-        provider.registerDataRepresentation(forTypeIdentifier: "com.hedeqiang.stash.entry", visibility: .ownProcess) { done in
-            done(Data(item.id.uuidString.utf8), nil)
+        provider.registerDataRepresentation(forTypeIdentifier: Self.dragType, visibility: .ownProcess) { done in
+            do { done(try JSONEncoder().encode(drag), nil) } catch { done(nil, error) }
             return nil
         }
         return provider

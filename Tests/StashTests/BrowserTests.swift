@@ -54,3 +54,56 @@ import Testing
         #expect(model.selection == nil)
     }
 }
+
+@MainActor @Test func newBoardPinsItsOriginWithoutASecondClick() throws {
+    try temporaryHistory { store in
+        let note = try store.insert(Entry(kind: .text, text: "Keep", source: "Editor"))
+        let model = Browser(store)
+        model.startBoard(pinning: note, inLibrary: true)
+        #expect(model.boardEditor(inLibrary: false).wrappedValue == nil)
+        var board = try #require(model.boardEditor(inLibrary: true).wrappedValue)
+        board.name = "Review"
+        model.board(board)
+        #expect(try store.item(note.id)?.boards == [board.id])
+        try store.clean(before: .distantFuture)
+        #expect(try store.item(note.id) != nil)
+        model.startBoard(pinning: note, inLibrary: false)
+        model.boardEditor(inLibrary: false).wrappedValue = nil
+        model.startBoard(inLibrary: false)
+        var other = try #require(model.editingBoard)
+        other.name = "Empty"
+        model.board(other)
+        #expect(try store.item(note.id)?.boards == [board.id])
+        try store.delete([note.id])
+        #expect(throws: StorageError.self) {
+            try store.save(Board(name: "No orphan", color: 1), pinning: note.id)
+        }
+        #expect(try store.boards().count == 2)
+    }
+}
+
+@MainActor @Test func dropsUseTheDragOriginAndPreserveOtherPins() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try History(root: root)
+    let a = Board(name: "A", color: 0), b = Board(name: "B", color: 1)
+    try store.save(a)
+    try store.save(b)
+    let item = try store.insert(Entry(kind: .text, text: "Keep twice", source: "Editor", boards: [a.id, b.id]))
+    let model = Browser(store)
+    model.drop(item.id, on: nil)
+    #expect(try store.item(item.id)?.boards == [a.id, b.id])
+    model.filter = .board(a.id)
+    let provider = model.provider(item)
+    model.filter = .board(b.id)
+    let data: Data? = await withCheckedContinuation { continuation in
+        provider.loadDataRepresentation(forTypeIdentifier: Browser.dragType) { data, _ in
+            continuation.resume(returning: data)
+        }
+    }
+    let local = try #require(data)
+    Browser(store).acceptDrop(local, on: nil)
+    #expect(try store.item(item.id)?.boards == [a.id, b.id])
+    model.acceptDrop(local, on: nil)
+    #expect(try store.item(item.id)?.boards == [b.id])
+}

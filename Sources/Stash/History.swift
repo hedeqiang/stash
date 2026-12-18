@@ -253,8 +253,17 @@ final class History {
     func update(_ entry: Entry) throws { try transaction { try replace(entry) } }
 
     func boards() throws -> [Board] { try fetch("SELECT data FROM boards ORDER BY rowid") }
-    func save(_ board: Board) throws {
-        try run("INSERT OR REPLACE INTO boards VALUES(?,?)", [board.id.uuidString, try encoder.encode(board)])
+    func save(_ board: Board, pinning entryID: UUID? = nil) throws {
+        try transaction {
+            try run("INSERT OR REPLACE INTO boards VALUES(?,?)", [board.id.uuidString, try encoder.encode(board)])
+            if let entryID {
+                guard var entry = try item(entryID) else {
+                    throw StorageError(L("This item is no longer available.", "此条目已被删除。"))
+                }
+                entry.boards.insert(board.id)
+                try replace(entry)
+            }
+        }
     }
 
     func removeBoard(_ id: UUID) throws {

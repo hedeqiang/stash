@@ -33,7 +33,7 @@ struct Library: View {
             }
         }.frame(minWidth: 920, minHeight: 530).font(.system(size: 12))
             .background(Ink.base).foregroundStyle(.white).environment(\.colorScheme, .dark)
-            .sheet(item: $model.editingBoard) { board in BoardEdit(model: model, board: board) }
+            .sheet(item: model.boardEditor(inLibrary: true)) { board in BoardEdit(model: model, board: board) }
     }
 
     var sidebar: some View {
@@ -45,9 +45,9 @@ struct Library: View {
                     HStack {
                         section(L("Pinboards", "固定板"))
                         Spacer()
-                        Symbol("plus", L("New pinboard", "新建固定板")) { model.editingBoard = Board(name: "", color: 0) }
+                        Symbol("plus", L("New pinboard", "新建固定板")) { model.startBoard(inLibrary: true) }
                     }.padding(.top, 12)
-                    ForEach(model.boards) { board in BoardChip(model: model, board: board) }
+                    ForEach(model.boards) { board in BoardChip(model: model, board: board, inLibrary: true) }
                     section(L("Smart filters", "智能筛选")).padding(.top, 18)
                     tab(.ocr)
                     ForEach(sources.split(separator: "\n").map(String.init), id: \.self) { name in
@@ -151,7 +151,7 @@ struct Detail: View {
                         }
                     }
                     ForEach(model.boards.filter { item.boards.contains($0.id) }) { board in
-                        BoardChip(model: model, board: board)
+                        BoardChip(model: model, board: board, inLibrary: true)
                     }
                     if !item.ocr.isEmpty {
                         Text(L("Text found in image", "识别出的文字")).foregroundStyle(.secondary)

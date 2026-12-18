@@ -170,7 +170,7 @@ struct Card: View {
             .onTapGesture(count: 2) { model.act(.paste, item) }
             .simultaneousGesture(TapGesture().onEnded { choose() })
             .onDrag { model.provider(item) }
-            .contextMenu { ItemMenu(model: model, item: item) }
+            .contextMenu { ItemMenu(model: model, item: item, inLibrary: index == nil) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(item.kind.title) · \(item.title) · \(item.source)")
             .accessibilityAddTraits(selected ? [.isSelected, .isButton] : [.isButton])
@@ -181,6 +181,7 @@ struct Card: View {
 struct ItemMenu: View {
     @ObservedObject var model: Browser
     let item: Entry
+    var inLibrary = true
     var body: some View {
         Button(L("Paste", "粘贴")) { model.act(.paste, item) }
         Button(L("Copy", "复制")) { model.act(.copy, item) }
@@ -209,7 +210,7 @@ struct ItemMenu: View {
                     }
                 }
             }
-            Button(L("New pinboard…", "新建固定板…")) { model.editingBoard = Board(name: "", color: 0) }
+            Button(L("New pinboard…", "新建固定板…")) { model.startBoard(pinning: item, inLibrary: inLibrary) }
         }
         Button(L("Delete…", "删除…"), role: .destructive) { model.act(.delete, item) }
     }
@@ -227,6 +228,7 @@ struct BoardEdit: View {
                     Button { board.color = i } label: {
                         Circle().fill(Ink.dots[i]).frame(width: 24).overlay { if board.color == i { Image(systemName: "checkmark").foregroundStyle(.black) } }
                     }.buttonStyle(.plain).accessibilityLabel(L("Color ", "颜色 ") + "\(i + 1)")
+                        .accessibilityAddTraits(board.color == i ? .isSelected : [])
                 }
             }
             HStack {
@@ -245,21 +247,25 @@ struct BoardEdit: View {
 struct BoardChip: View {
     @ObservedObject var model: Browser
     let board: Board?
+    var inLibrary = false
     var filter: Filter { board.map { .board($0.id) } ?? .all }
     var body: some View {
         Button { model.filter = filter } label: {
             HStack(spacing: 6) {
                 if let board { Circle().fill(Ink.dots[board.color % Ink.dots.count]).frame(width: 7) }
                 Text(board?.name ?? L("Inbox", "收件箱")).lineLimit(1)
-                if model.library { Spacer(minLength: 0) }
+                if inLibrary { Spacer(minLength: 0) }
+                if model.filter == filter { Image(systemName: "checkmark").font(.caption) }
             }.padding(.horizontal, 10).frame(height: 26).contentShape(Rectangle())
                 .background(model.filter == filter ? Color.white.opacity(0.11) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
         }.buttonStyle(.plain)
-            .contextMenu { if let board { Button(L("Edit pinboard…", "编辑固定板…")) { model.editingBoard = board } } }
-            .onDrop(of: ["com.hedeqiang.stash.entry"], isTargeted: nil) { _ in
-                guard let id = model.dragID else { return false }
-                model.drop(id, on: board)
-                model.dragID = nil
+            .accessibilityAddTraits(model.filter == filter ? .isSelected : [])
+            .contextMenu { if let board { Button(L("Edit pinboard…", "编辑固定板…")) { model.startBoard(board, inLibrary: inLibrary) } } }
+            .onDrop(of: [Browser.dragType], isTargeted: nil) { providers in
+                guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(Browser.dragType) }) else { return false }
+                provider.loadDataRepresentation(forTypeIdentifier: Browser.dragType) { data, _ in
+                    if let data { Task { @MainActor in model.acceptDrop(data, on: board) } }
+                }
                 return true
             }
     }
@@ -304,7 +310,7 @@ struct Shelf: View {
                     HStack(spacing: 3) {
                         BoardChip(model: model, board: nil)
                         ForEach(model.boards) { board in BoardChip(model: model, board: board) }
-                        Symbol("plus", L("New pinboard", "新建固定板")) { model.editingBoard = Board(name: "", color: 0) }
+                        Symbol("plus", L("New pinboard", "新建固定板")) { model.startBoard(inLibrary: false) }
                     }
                 }.scrollIndicators(.hidden)
                 if model.queuing || !model.queue.isEmpty {
@@ -346,6 +352,6 @@ struct Shelf: View {
         .padding(.horizontal, 24).padding(.vertical, 17)
         .font(.system(size: 12)).foregroundStyle(.white).background(Ink.base)
         .environment(\.colorScheme, .dark)
-        .sheet(item: $model.editingBoard) { board in BoardEdit(model: model, board: board) }
+        .sheet(item: model.boardEditor(inLibrary: false)) { board in BoardEdit(model: model, board: board) }
     }
 }
