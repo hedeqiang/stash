@@ -114,6 +114,7 @@ final class Browser: ObservableObject {
     var libraryColumns = 1 {
         didSet { if oldValue != libraryColumns { preferredColumn = nil } }
     }
+    @Published var editingFilter: SmartFilter?
     @Published var editingBoard: Board? {
         didSet { if editingBoard == nil { pinOnSave = nil } }
     }

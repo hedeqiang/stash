@@ -3,7 +3,6 @@ import SwiftUI
 struct Library: View {
     @ObservedObject var model: Browser
     @AppStorage("grid") var grid = true
-    @AppStorage("smartSources") var sources = ""
     @AppStorage("retention") var daysKept = 30
     @Local private var usage = ""
     let primary: [Filter] = [.all, .captures, .clipboard, .recordings, .translations, .favorites]
@@ -22,7 +21,14 @@ struct Library: View {
                 Ink.line.frame(width: 1)
                 Group {
                     if let selected = model.selected {
-                        Detail(model: model, item: selected, sources: $sources)
+                        Detail(model: model, item: selected)
+                    } else if case .smart(let rule) = model.filter, model.items.isEmpty {
+                        VStack(spacing: 12) {
+                            Image(systemName: "line.3.horizontal.decrease.circle").font(.title).foregroundStyle(Ink.muted)
+                            Text(rule.name).font(.headline).lineLimit(3)
+                            Text(rule.summary).foregroundStyle(Ink.muted).font(.callout).lineLimit(4)
+                            Button(L("Edit filter…", "编辑筛选…")) { model.editingFilter = rule }
+                        }.multilineTextAlignment(.center).padding(22)
                     } else {
                         ContentUnavailableView(L("Select an item", "选择条目"), systemImage: "square.stack")
                     }
@@ -30,6 +36,7 @@ struct Library: View {
             }
         }.frame(minWidth: 920, minHeight: 530).font(.system(size: 13))
             .background(Ink.base).foregroundStyle(Ink.text)
+            .sheet(item: $model.editingFilter) { draft in SmartFilterEditor(model: model, draft: draft) }
             .sheet(item: model.boardEditor(inLibrary: true)) { board in BoardEdit(model: model, board: board) }
     }
 
@@ -44,13 +51,21 @@ struct Library: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            Text(name(model.filter)).font(.system(size: 18, weight: .bold)).lineLimit(1)
-                .help(name(model.filter))
+        HStack(spacing: 8) {
+            HStack(spacing: 4) {
+                Text(name(model.filter)).font(.system(size: 18, weight: .bold)).lineLimit(1)
+                    .help(name(model.filter))
+                if case .smart(let rule) = model.filter {
+                    Symbol("slider.horizontal.3", L("Edit filter", "编辑筛选")) { model.editingFilter = rule }
+                }
+            }
             let count = model.counts[model.filter, default: 0]
             let total = "\(count)" + L(count == 1 ? " item" : " items", " 项")
             let matches = "\(model.items.count)" + (model.hasMore ? "+" : "")
-            Text(model.query.isEmpty ? total : matches).foregroundStyle(Ink.muted).fixedSize()
+            ViewThatFits(in: .horizontal) {
+                Text(model.query.isEmpty ? total : matches).fixedSize()
+                Text(model.query.isEmpty ? String(count) : matches).fixedSize()
+            }.foregroundStyle(Ink.muted)
             Spacer(minLength: 0)
             SearchBar(model: model, inLibrary: true)
             HStack(spacing: 2) {
@@ -66,7 +81,7 @@ struct Library: View {
                 }
             }.padding(4).background(Ink.card, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Ink.line))
-        }.padding(.horizontal, 22).frame(height: 65)
+        }.padding(.horizontal, 16).frame(height: 65)
     }
 
     var sidebar: some View {
@@ -84,13 +99,15 @@ struct Library: View {
                             Symbol("plus", L("New pinboard", "新建固定板")) { model.startBoard(inLibrary: true) }
                         }.padding(.top, 6)
                         ForEach(model.boards) { board in BoardChip(model: model, board: board, inLibrary: true).id(Filter.board(board.id)) }
-                        section(L("Smart filters", "智能筛选")).padding(.top, 14).padding(.bottom, 5)
-                        ForEach(sources.split(separator: "\n").map(String.init), id: \.self) { source in
-                            tab(.source(source)).contextMenu {
-                                Button(L("Remove filter", "移除筛选")) {
-                                    sources = sources.components(separatedBy: "\n").filter { $0 != source }.joined(separator: "\n")
-                                    model.filter = .all
-                                }
+                        HStack {
+                            section(L("Smart filters", "智能筛选"))
+                            Spacer()
+                            Symbol("plus", L("New smart filter", "新建智能筛选")) { model.startFilter() }
+                                .keyboardShortcut("n", modifiers: [.command, .option])
+                        }.padding(.top, 6)
+                        ForEach(model.savedFilters) { rule in
+                            tab(.smart(rule)).help(rule.summary).contextMenu {
+                                Button(L("Edit filter…", "编辑筛选…")) { model.editingFilter = rule }
                             }
                         }
                         tab(.ocr)
@@ -218,7 +235,6 @@ struct Library: View {
 struct Detail: View {
     @ObservedObject var model: Browser
     let item: Entry
-    @Binding var sources: String
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             ScrollView {
@@ -288,10 +304,8 @@ struct Detail: View {
                 }
                 Spacer(minLength: 0)
                 Menu {
-                    if !sources.components(separatedBy: "\n").contains(item.source) {
-                        Button(L("Save source filter", "保存来源筛选")) {
-                            sources = ([sources, item.source].filter { !$0.isEmpty }).joined(separator: "\n")
-                        }
+                    if !item.source.isEmpty {
+                        Button(L("Filter by source…", "按来源筛选…")) { model.startFilter(source: item.source) }
                         Divider()
                     }
                     ItemMenu(model: model, item: item)

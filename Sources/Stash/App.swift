@@ -66,7 +66,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
-        if !demo { store.linkPreviews.connect(defaults) }
+        if !demo {
+            store.linkPreviews.connect(defaults)
+            do { try store.importSourceFilters(defaults) }
+            catch { panels.notify(L("Could not import saved filters. ", "无法迁移已保存的筛选。") + error.localizedDescription) }
+        }
         model = Browser(store)
         observeDeletions()
         model.resumeHistory = { [weak self] in
@@ -385,7 +389,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return true
         }
         let library = libraryWindow?.isKeyWindow == true
-        guard (panels.key || library), model.editingBoard == nil, NSApp.modalWindow == nil else { return false }
+        guard (panels.key || library), model.editingBoard == nil, model.editingFilter == nil,
+              NSApp.modalWindow == nil else { return false }
         let code = event.keyCode
         let flags = event.modifierFlags
         let modifiers = flags.intersection([.command, .option, .control, .shift])

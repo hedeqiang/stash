@@ -117,6 +117,12 @@ struct KeyboardTests {
         #expect(try !f.key(kVK_Return))
         #expect(f.alerts.isEmpty)
         model.editingBoard = nil
+        model.startFilter()
+        #expect(try !f.key(kVK_Return))
+        #expect(try !f.key(kVK_Escape))
+        #expect(try !f.key(kVK_Delete))
+        #expect(f.alerts.isEmpty)
+        model.editingFilter = nil
         model.query = "two"
         #expect(try f.key(kVK_Escape))
         #expect(model.query.isEmpty)

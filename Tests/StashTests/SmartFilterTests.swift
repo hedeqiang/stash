@@ -79,3 +79,51 @@ import StashSync
         #expect(try history.smartFilters() == rules)
     }
 }
+
+@MainActor @Test func savedRulesCanBeEditedReopenedAndRemovedWithoutTouchingItems() throws {
+    try temporaryHistory { store in
+        let link = Entry(kind: .link, text: "https://example.org/reading", source: "Safari")
+        try store.insert(link)
+        try store.insert(Entry(kind: .text, text: "Read next", source: "Notes"))
+        let library = Browser(store)
+        library.library = true
+        library.startFilter(source: "Safari")
+        let source = try #require(library.editingFilter)
+        try library.saveFilter(source)
+        #expect(library.editingFilter == nil)
+        #expect(library.filter == .smart(source))
+        #expect(library.selection == link.id)
+        library.startFilter(source: "Safari")
+        #expect(library.editingFilter?.id == source.id)
+        var rule = source
+        rule.name = "Reading list"
+        rule.kind = .link
+        rule.favoritesOnly = true
+        try library.saveFilter(rule)
+        #expect(library.savedFilters == [rule])
+        #expect(library.items.isEmpty)
+        #expect(library.counts[.smart(rule)] == 0)
+        #expect(library.counts[.smart(source)] == nil)
+        library.modify(link) { $0.favorite = true }
+        #expect(library.items.map(\.id) == [link.id])
+
+        let reopened = Browser(try History(root: store.root))
+        #expect(reopened.savedFilters == [rule])
+        #expect(reopened.sources(including: "Mail") == ["Mail", "Notes", "Safari"])
+        reopened.filter = .favorites
+        reopened.startFilter()
+        let draft = try #require(reopened.editingFilter)
+        #expect(draft.favoritesOnly)
+        #expect(throws: StorageError.self) { try reopened.saveFilter(draft) }
+        #expect(reopened.editingFilter == draft)
+        reopened.filter = .smart(rule)
+        reopened.query = "reading"
+        try reopened.removeFilter(rule)
+        #expect(reopened.query == "reading")
+        #expect(reopened.savedFilters.isEmpty)
+        #expect(reopened.filter == .all)
+        reopened.query = ""
+        #expect(reopened.items.count == 2)
+        #expect(try store.smartFilters().isEmpty)
+    }
+}

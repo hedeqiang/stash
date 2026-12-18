@@ -91,6 +91,7 @@ struct InterfaceTests {
         let libraryStore = try History(root: root.appendingPathComponent("Library"))
         try seed(libraryStore, library: true)
         defaults.set("Safari", forKey: "smartSources")
+        try libraryStore.importSourceFilters(defaults)
         let library = Browser(libraryStore)
         library.library = true
         #expect(library.counts[.all] == 12)
@@ -109,6 +110,17 @@ struct InterfaceTests {
         try await render("Library-List-Light", 960, 630, Library(model: library), defaults, appearance: .aqua)
 
         #expect(library.libraryColumns == 1)
+        let links = SmartFilter(name: L("Reading list", "稍后阅读"), source: "Safari", kind: .link)
+        try await render("Filter-Editor", 440, 324, SmartFilterEditor(model: library, draft: links), defaults)
+        try library.saveFilter(links)
+        #expect(library.items.count == 1)
+        try await render("Filter-Library", 920, 570, Library(model: library), defaults)
+        try await render("Filter-Editor-Light", 440, 324, SmartFilterEditor(model: library, draft: links), defaults, appearance: .aqua)
+        var onlyFavorites = links
+        onlyFavorites.favoritesOnly = true
+        try library.saveFilter(onlyFavorites)
+        #expect(library.items.isEmpty)
+        try await render("Filter-Empty", 920, 570, Library(model: library), defaults)
 
         let appURL = try appFixture(in: root)
         let permissions = PermissionState(preview: appURL)
