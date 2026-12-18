@@ -227,3 +227,28 @@ private func preferences(_ engine: ScriptedEngine, suite: String) -> Translation
     #expect(TranslationSettings.packLanguages(preferred: "zh-Hans", reverse: "en") == ["zh-Hans", "en", "ja", "ko"])
     #expect(TranslationSettings.packLanguages(preferred: "fr", reverse: "de").prefix(2) == ["fr", "de"])
 }
+
+/// Beside a comparison that leaves this Mac, the Apple lane must not claim that nothing was sent.
+@MainActor @Test func comparisonStatusNamesEachLaneTruthfully() async throws {
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let remote = ScriptedEngine()
+    let prefs = preferences(remote, suite: suite)
+    prefs.options.provider = "apple"
+    let workspace = TranslationWorkspace(preferences: prefs, text: "Hello", isSelection: true,
+                                         local: ScriptedEngine()) { _, _ in }
+    workspace.source = "en"
+    workspace.target = "zh-Hans"
+    workspace.request()
+    await settle(workspace)
+    try #require(workspace.result.complete)
+    #expect(workspace.privacyStatus.contains("Nothing was sent") || workspace.privacyStatus.contains("未向外部发送"))
+    workspace.compareWith = "second"
+    workspace.refreshTranslation()
+    await settle(workspace)
+    try #require(workspace.comparison.complete)
+    let status = workspace.privacyStatus
+    #expect(!status.contains("Nothing was sent") && !status.contains("未向外部发送"))
+    #expect(status.contains("|") && status.contains("Second"))
+    #expect(status.hasPrefix(workspace.name(of: "apple")))
+}

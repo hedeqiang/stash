@@ -842,8 +842,58 @@ private func fieldEditor(_ window: NSWindow) throws -> NSTextView {
             try png.write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
         }
     }
+    // The selected layer's outline and handles, then typing into a label on the canvas, in both languages.
+    if let path = ProcessInfo.processInfo.environment["STASH_SNAPSHOTS"], !path.isEmpty {
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.setFrame(CGRect(origin: .zero, size: full), display: false)
+        session.showingShortcuts = false
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let label = try #require(session.annotations.first { $0.tool == .text })
+        let box = try #require(session.annotations.first { $0.tool == .rectangle })
+        for language in ["en", "zh-Hans"] {
+            let suffix = language == "en" ? "" : "-zh"
+            try await inPreviewLanguage(language) {
+                // Rebuild the window so every label reads in this language.
+                let localized = EditorController.makeWindow(for: session, size: full)
+                defer { localized.contentView = nil; localized.close() }
+                localized.appearance = NSAppearance(named: .darkAqua)
+                let view = try #require(localized.contentView)
+                session.choose(.select)
+                session.select(session.annotations.first { $0.id == box.id })
+                func shoot(_ name: String) async throws {
+                    view.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(125))
+                    view.layoutSubtreeIfNeeded()
+                    let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: bitmap)
+                    try #require(bitmap.representation(using: .png, properties: [:]))
+                        .write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
+                }
+                try await shoot("Editor-Selected" + suffix)
+                session.askText(label)
+                let canvas = try #require(canvasIn(view))
+                canvas.syncTextField()
+                #expect(canvas.inlineTextField != nil)
+                try await shoot("Editor-Text" + suffix)
+                session.cancelText()
+                #expect(session.annotations.contains { $0.id == label.id && $0.label == label.label })
+            }
+        }
+    }
     window.appearance = nil
     #expect(host.effectiveAppearance.name == NSApp.effectiveAppearance.name)
+}
+
+/// Render snapshots in another language. Only for the serial preview run: the override is process-wide.
+@MainActor func inPreviewLanguage(_ language: String, _ body: @MainActor () async throws -> Void) async rethrows {
+    let defaults = UserDefaults.standard
+    let previous = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+    var next = previous
+    next["AppleLanguages"] = [language]
+    defaults.setVolatileDomain(next, forName: UserDefaults.argumentDomain)
+    defer { defaults.setVolatileDomain(previous, forName: UserDefaults.argumentDomain) }
+    try await body()
 }
 
 @MainActor

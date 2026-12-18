@@ -302,22 +302,21 @@ private final class ScrollOutline {
         override func draw(_ dirtyRect: NSRect) {
             NSColor.clear.setFill()
             dirtyRect.fill(using: .copy)
-            // Stroke just outside the area so the border never covers captured content.
-            let border = NSBezierPath(roundedRect: area.insetBy(dx: -2, dy: -2), xRadius: 3, yRadius: 3)
-            border.lineWidth = 2
-            CaptureDecoration.highlight.setStroke()
-            border.stroke()
+            CaptureDecoration.scrollOutline(area)
         }
     }
 }
 
-private struct ScrollControls: View {
+struct ScrollControls: View {
     @ObservedObject var session: ScrollCapture
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "arrow.down").font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.captureAccentLight).accessibilityHidden(true)
+            // A warning replaces the "keep scrolling" arrow, so the bar never asks for both.
+            Image(systemName: session.warning == nil ? "arrow.down" : "exclamationmark.triangle")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(session.warning == nil ? Color.captureAccentLight : Color.capturePaused)
+                .frame(width: 16).accessibilityHidden(true)
             // A fixed width keeps the panel from clipping a warning or the Retry button.
             HStack(spacing: 8) {
                 Text(session.status).monospacedDigit()

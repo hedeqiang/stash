@@ -156,8 +156,9 @@ struct RecordingControls: View {
             .background(.white.opacity(enabled ? 0.095 : 0), in: RoundedRectangle(cornerRadius: 9))
         }
         .disabled(!available || session.paused || session.changing != nil)
-        .help(available ? feature.label + (enabled ? local(": on", "：开启") : local(": off", "：关闭"))
-              : feature.label + " · " + hint)
+        .help(!available ? feature.label + " · " + hint
+              : session.paused ? feature.label + " · " + local("Resume to change", "继续录制后可切换")
+              : feature.label + (enabled ? local(": on", "：开启") : local(": off", "：关闭")))
         .accessibilityLabel(feature.label)
         .accessibilityValue(enabled ? local("On", "开启") : local("Off", "关闭"))
     }
@@ -458,6 +459,8 @@ private struct TrimStrip: View {
     private static let count = 12
     private static let inset: CGFloat = 4
     private static let handle: CGFloat = 12
+    private enum Grip: Hashable { case start, end }
+    @FocusState private var focus: Grip?
 
     private func position(_ seconds: Double, width: CGFloat) -> CGFloat {
         Self.inset + CGFloat(seconds / max(duration, 0.001)) * (width - 2 * Self.inset)
@@ -498,7 +501,23 @@ private struct TrimStrip: View {
                 let step = direction == .increment ? 0.1 : -0.1
                 if leading { setStart(start + step) } else { setEnd(end + step) }
             }
-            .help(label)
+            // Tab reaches each handle. Arrows move it 0.1 s, or 1 s with Shift.
+            .focusable()
+            .focusEffectDisabled()
+            .focused($focus, equals: leading ? .start : .end)
+            .overlay {
+                if focus == (leading ? .start : .end) {
+                    UnevenRoundedRectangle(topLeadingRadius: leading ? 7 : 1, bottomLeadingRadius: leading ? 7 : 1,
+                                           bottomTrailingRadius: leading ? 1 : 7, topTrailingRadius: leading ? 1 : 7)
+                        .strokeBorder(Color.white, lineWidth: 2).padding(-2).allowsHitTesting(false)
+                }
+            }
+            .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
+                let step = (press.modifiers.contains(.shift) ? 1 : 0.1) * (press.key == .leftArrow ? -1 : 1)
+                if leading { setStart(start + step) } else { setEnd(end + step) }
+                return .handled
+            }
+            .help(label + local(" · ← → to adjust", " · 按 ← → 调整"))
     }
 
     var body: some View {
@@ -590,9 +609,10 @@ struct RecordingPreview: View {
     private var outputLabel: String {
         let format = trim.format
         let size = movie.outputSize(format, options: trim.options)
-        var parts = [format.rawValue, "\(movie.outputRate(format, options: trim.options)) fps",
-                     "\(Int(size.width)) × \(Int(size.height))"]
-        if !movie.hasAudio(format, options: trim.options) { parts.append(local("no audio", "无音频")) }
+        // Non-breaking spaces keep a value on one line when the label wraps.
+        var parts = [format.rawValue, "\(movie.outputRate(format, options: trim.options))\u{00A0}fps",
+                     "\(Int(size.width))\u{00A0}×\u{00A0}\(Int(size.height))"]
+        if !movie.hasAudio(format, options: trim.options) { parts.append(local("no\u{00A0}audio", "无音频")) }
         return parts.joined(separator: " · ")
     }
 
@@ -756,8 +776,11 @@ struct RecordingPreview: View {
                     Button(local("Cancel", "取消")) { session.cancelExport() }.buttonStyle(CaptureActionButton())
                 }
             } else {
-                Button(local("Save as \(trim.format.rawValue)…", "另存为 \(trim.format.rawValue)…"), action: saveAs)
-                    .buttonStyle(CaptureActionButton()).frame(maxWidth: .infinity)
+                Button(action: saveAs) {
+                    Text(local("Save as \(trim.format.rawValue)…", "另存为 \(trim.format.rawValue)…"))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(CaptureActionButton())
             }
             if let warning = session.warning {
                 Text(warning).font(.callout).foregroundStyle(Color.captureAccentLight)

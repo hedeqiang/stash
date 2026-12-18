@@ -634,6 +634,59 @@ struct CapturePreview {
         #expect(rect == CGRect(x: 24, y: 24, width: 68, height: 68))
     }
 
+    /// Every overlay style, both languages: hover and keyboard windows, full screen,
+    /// scrolling, recording selection and Grab text, plus each toolbar mode.
+    @Test func overlayStylesInBothLanguages() async throws {
+        guard ProcessInfo.processInfo.environment["STASH_CAPTURE_KEYS"] != nil else { return }
+        _ = NSApplication.shared
+        let background = try desktop(recording: false)
+        let candidates = [CaptureOverlay.Candidate(frame: selection, name: "Dashboard — Safari"),
+                          CaptureOverlay.Candidate(frame: CGRect(x: 70, y: 40, width: 1262, height: 681), name: "Reports")]
+        for language in ["en", "zh-Hans"] {
+            let suffix = language == "en" ? "" : "-zh"
+            try await inPreviewLanguage(language) {
+                @MainActor func overlay(_ mode: CaptureMode, recording: Bool = false) -> (CaptureOverlay, CapturePanel) {
+                    let picker = CapturePicker(mode: mode, cursor: false, shadow: true)
+                    if recording {
+                        picker.modes = [.region, .window, .display]
+                        picker.forRecording = true
+                    } else {
+                        picker.record = {}
+                        picker.shortcutLabel = { $0 == .region ? "⇧⌘4" : $0 == .record ? "⇧⌘7" : nil }
+                    }
+                    let view = CaptureOverlay(picker: picker, size: size, image: background, candidates: candidates) { _, _, _ in }
+                    let panel = CapturePanel()
+                    panel.setFrame(CGRect(origin: .zero, size: size), display: false)
+                    panel.contentView = view
+                    return (view, panel)
+                }
+                let (hover, hoverPanel) = overlay(.window)
+                defer { hoverPanel.contentView = nil; hoverPanel.close() }
+                let point = CGPoint(x: selection.midX, y: size.height - selection.midY)
+                let move = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
+                    timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+                hover.mouseMoved(with: move)
+                #expect(hover.hovered == 0)
+                try snapshot("Window-Hover" + suffix, hover)
+                let (screen, screenPanel) = overlay(.display)
+                defer { screenPanel.contentView = nil; screenPanel.close() }
+                screen.refreshMode(keyboard: true)
+                try snapshot("Display" + suffix, screen)
+                for (mode, name, recording) in [(CaptureMode.scroll, "Scrolling", false), (.text, "GrabText", false),
+                                                (.region, "Record-Area", true)] {
+                    let (view, panel) = overlay(mode, recording: recording)
+                    defer { panel.contentView = nil; panel.close() }
+                    try press(49, " ", in: view)
+                    try snapshot(name + suffix, view)
+                }
+                let (guide, guidePanel) = overlay(.region)
+                defer { guidePanel.contentView = nil; guidePanel.close() }
+                try press(44, "?", .shift, in: guide)
+                try snapshot("Keys" + suffix, guide)
+            }
+        }
+    }
+
     @Test func compactToolbarAndSelectionClearance() {
         _ = NSApplication.shared
         let picker = CapturePicker(mode: .window, cursor: true, shadow: true)
@@ -709,6 +762,58 @@ struct CapturePreview {
         }
         try render(to: root.appendingPathComponent("Recording.png"), background: desktop(recording: true), bar: bar, top: 722) {
             CaptureDecoration.recording(bounds: $0, area: target, pixels: CGSize(width: 1840, height: 1120), fps: 30, paused: false)
+        }
+    }
+
+    /// The paused recording bar, the scrolling controls and every toolbar mode, in both languages.
+    @Test func barsInBothLanguages() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["STASH_SNAPSHOTS"], !folder.isEmpty else { return }
+        _ = NSApplication.shared
+        let root = URL(fileURLWithPath: folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for language in ["en", "zh-Hans"] {
+            let suffix = language == "en" ? "" : "-zh"
+            try await inPreviewLanguage(language) {
+                let session = RecordingSession()
+                session.options.microphone = true
+                session.options.shortcuts = true
+                session.paused = true
+                let bar = NSHostingView(rootView: RecordingControls(session: session))
+                try render(to: root.appendingPathComponent("Recording-Paused\(suffix).png"),
+                           background: desktop(recording: true), bar: bar, top: 722) {
+                    CaptureDecoration.recording(bounds: $0, area: target, pixels: CGSize(width: 1840, height: 1120),
+                                                fps: 30, paused: true)
+                }
+                let scroll = ScrollCapture()
+                scroll.height = 2140
+                let background = try desktop(recording: false)
+                for warning in [nil, local("No overlap. Scroll back, then retry.", "未匹配到重叠区域，请向上滚回后重试。")] {
+                    scroll.warning = warning
+                    let controls = NSHostingView(rootView: ScrollControls(session: scroll))
+                    let name = (warning == nil ? "Scroll" : "Scroll-Warning") + suffix
+                    try render(to: root.appendingPathComponent(name + ".png"), background: background, bar: controls,
+                               top: selection.maxY + 14) { _ in CaptureDecoration.scrollOutline(selection) }
+                }
+                // One row per mode, then the compact bar used below 900 pt.
+                let pickers = CaptureMode.allCases.filter { $0 != .record }.map { mode in
+                    let picker = CapturePicker(mode: mode, cursor: mode == .window, shadow: true)
+                    picker.record = {}
+                    picker.delay = mode == .display ? 5 : 0
+                    picker.shortcutLabel = { $0 == .region ? "⇧⌘4" : $0 == .window ? "⇧⌘5" : nil }
+                    return picker
+                }
+                let rows = VStack(alignment: .leading, spacing: 12) {
+                    ForEach(pickers.indices, id: \.self) { CaptureTools(picker: pickers[$0], capture: {}) }
+                    CaptureTools(picker: pickers[0], capture: {}, compact: true)
+                }.padding(16).background(Color(white: 0.42))
+                let host = NSHostingView(rootView: rows)
+                host.frame = CGRect(origin: .zero, size: host.fittingSize)
+                host.layoutSubtreeIfNeeded()
+                let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                try #require(bitmap.representation(using: .png, properties: [:]))
+                    .write(to: root.appendingPathComponent("Toolbars\(suffix).png"), options: .atomic)
+            }
         }
     }
 
@@ -913,6 +1018,14 @@ struct RecordingSetupPreview {
             #expect(session.warning == nil)
             session.options[keyPath: option] = true
         }
+        guard ProcessInfo.processInfo.environment["STASH_CAPTURE_STATES"] != nil else { return }
+        try await inPreviewLanguage("zh-Hans") {
+            try await renderSetup("Setup-zh", RecordingSession())
+            let denied = RecordingSession()
+            denied.options.microphone = true
+            denied.setupFailed(CapturePermission.microphone)
+            try await renderSetup("Setup-Microphone-zh", denied)
+        }
     }
 
     private func renderSetup(_ name: String, _ session: RecordingSession) async throws {
@@ -947,4 +1060,15 @@ struct RecordingSetupPreview {
             }
         }
     }
+}
+
+/// Render snapshots in another language. Only for the serial preview run: the override is process-wide.
+@MainActor func inPreviewLanguage(_ language: String, _ body: @MainActor () async throws -> Void) async rethrows {
+    let defaults = UserDefaults.standard
+    let previous = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+    var next = previous
+    next["AppleLanguages"] = [language]
+    defaults.setVolatileDomain(next, forName: UserDefaults.argumentDomain)
+    defer { defaults.setVolatileDomain(previous, forName: UserDefaults.argumentDomain) }
+    try await body()
 }

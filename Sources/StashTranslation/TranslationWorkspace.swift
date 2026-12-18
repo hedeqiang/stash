@@ -241,9 +241,17 @@ final class TranslationWorkspace {
     }
 
     var privacyStatus: String {
-        let primary = privacyStatus(result, provider: provider)
-        guard let compareWith else { return primary }
-        return primary + "  |  " + privacyStatus(comparison, provider: compareWith)
+        guard let compareWith else { return privacyStatus(result, provider: provider) }
+        // Name each lane. "Nothing was sent anywhere" would be false beside a remote comparison.
+        func lane(_ lane: TranslationResult, _ id: String) -> String {
+            if let language = lane.alreadyIn, !lane.fallback {
+                return name(of: id) + localized(": already in \(language)", "：原文已是\(language)")
+            }
+            if id == "apple" && !lane.fallback { return localized("Apple Translation on this Mac", "系统翻译在本机完成") }
+            let status = privacyStatus(lane, provider: id)
+            return status.hasPrefix(name(of: id)) ? status : name(of: id) + localized(": ", "：") + status
+        }
+        return lane(result, provider) + "  |  " + lane(comparison, compareWith)
     }
 
     var destination: String {

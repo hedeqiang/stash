@@ -408,8 +408,13 @@ struct TranslationCard: View {
                         if lane === workspace.comparison {
                             saveIcon(lane, size: 20)
                             icon("square.on.square", localized("Copy translation", "复制译文"), size: 20) { copyResult(lane) }
-                            icon("arrow.left.arrow.right", localized("Paste second translation", "粘贴第二个译文"), size: 20) {
-                                paste(lane.text)
+                            // A screenshot has nowhere to paste. Copy already covers this lane.
+                            if !workspace.isScreenshot {
+                                icon(workspace.isSelection ? "arrow.left.arrow.right" : "doc.on.clipboard",
+                                     secondaryPasteTitle, size: 20) {
+                                    guard workspace.checkSource(), lane.complete else { return }
+                                    paste(lane.text)
+                                }
                             }
                         }
                     }
@@ -479,6 +484,13 @@ struct TranslationCard: View {
         guard workspace.editing, workspace.sourceText.isEmpty, let request = workspace.requestAccessibility else { return }
         close()
         request()
+    }
+
+    /// The comparison lane's own paste, named like the primary action without its Return key.
+    private var secondaryPasteTitle: String {
+        if workspace.isSelection { return localized("Replace selection with this translation", "用此译文替换选中文字") }
+        if let targetName { return localized("Paste this translation into \(targetName)", "将此译文粘贴到 \(targetName)") }
+        return localized("Paste this translation", "粘贴此译文")
     }
 
     /// Name the primary action by what Return does in this mode.
