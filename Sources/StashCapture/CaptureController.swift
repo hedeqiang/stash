@@ -1,4 +1,4 @@
-import AppKit
+import SwiftUI
 import ScreenCaptureKit
 import Vision
 
@@ -57,6 +57,7 @@ public final class CaptureController {
     private var picker: CapturePicker?
     private var scrolling: ScrollCapture?
     private var countdown: CapturePanel?
+    private var recognitionFeedback: Task<Void, Error>?
 
     public init() {}
 
@@ -67,6 +68,8 @@ public final class CaptureController {
         picker = nil
         countdown?.orderOut(nil)
         countdown = nil
+        recognitionFeedback?.cancel()
+        recognitionFeedback = nil
         scrolling?.cancel()
         scrolling = nil
     }
@@ -154,6 +157,31 @@ public final class CaptureController {
         }
         try Task.checkCancellation()
         if choice.mode == .text || choice.mode == .translate {
+            recognitionFeedback = Task { [self] in
+                try await Task.sleep(for: .milliseconds(600))
+                let panel = CapturePanel()
+                countdown = panel
+                let screen = NSScreen.atMouse
+                let frame = screen?.visibleFrame ?? .zero
+                panel.escape = { [weak self] in self?.cancel() }
+                panel.show(at: .init(x: frame.midX, y: frame.maxY - 24), screen: screen, key: true) {
+                    HStack(spacing: 12) {
+                        ProgressView().controlSize(.small)
+                        Text(local("Reading text on device. First use may take a few minutes.",
+                                   "正在本机识别文字，首次启动可能需要几分钟。"))
+                        Button(local("Cancel", "取消")) { [weak self] in self?.cancel() }
+                            .keyboardShortcut(.cancelAction)
+                    }
+                }
+            }
+            defer {
+                if !Task.isCancelled {
+                    recognitionFeedback?.cancel()
+                    recognitionFeedback = nil
+                    countdown?.orderOut(nil)
+                    countdown = nil
+                }
+            }
             let text = try await Self.recognize(image)
             try Task.checkCancellation()
             guard !text.isEmpty else {
@@ -171,6 +199,16 @@ public final class CaptureController {
     }
 
     public nonisolated static func recognize(_ image: CGImage) async throws -> String {
+        try await recognizer.read(image)
+    }
+
+    private nonisolated static let recognizer = TextRecognition()
+}
+
+/// Serialize model initialization and inference. Launching many Vision requests during the
+/// system's first on-device model compilation otherwise ties up the cooperative thread pool.
+private actor TextRecognition {
+    func read(_ image: CGImage) throws -> String {
         try Task.checkCancellation()
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
