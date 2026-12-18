@@ -1,5 +1,62 @@
 import AppKit
 import ImageIO
+import UniformTypeIdentifiers
+
+private enum CopiedLink {
+    static let name = NSPasteboard.PasteboardType("public.url-name")
+    private static let webTitles = NSPasteboard.PasteboardType("WebURLsWithTitlesPboardType")
+
+    static func address(_ text: String?) -> String? {
+        guard let value = text?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.contains(where: \.isWhitespace), let url = URL(string: value),
+              ["http", "https"].contains(url.scheme?.lowercased()), url.host?.isEmpty == false else { return nil }
+        return value
+    }
+
+    static func title(_ raw: String?) -> String? {
+        guard let raw, raw.utf8.count <= 4096 else { return nil }
+        // Preserve emoji sequences while removing directional overrides and hidden controls.
+        let visible = raw.unicodeScalars.filter {
+            $0.properties.isWhitespace || $0.value == 0x200D ||
+                ($0.properties.generalCategory != .control && $0.properties.generalCategory != .format)
+        }
+        let clean = String(visible).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !clean.isEmpty, address(clean) == nil else { return nil }
+        return String(clean.prefix(240))
+    }
+
+    // Safari stores parallel arrays of addresses and titles under a legacy pasteboard name.
+    private static func safariLink(_ board: NSPasteboard) -> (url: String, title: String?)? {
+        guard board.types?.contains(webTitles) == true, let data = board.data(forType: webTitles),
+              data.count <= 64 * 1024,
+              let rows = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [[String]],
+              rows.count == 2, rows[0].count == 1, rows[1].count == 1,
+              let url = address(rows[0][0]) else { return nil }
+        return (url, title(rows[1][0]))
+    }
+
+    static func read(_ board: NSPasteboard, text: String?, url: String?) -> (url: String, title: String)? {
+        let safari = safariLink(board)
+        let named = title(board.string(forType: name))
+        guard url != nil || safari != nil || named != nil,
+              let link = address(url ?? safari?.url ?? text) else { return nil }
+        let label = named ?? (safari?.url == link ? safari?.title : nil)
+        if let text, !text.isEmpty, text.trimmingCharacters(in: .whitespacesAndNewlines) != link {
+            // A selection can include its source URL. Only use a distinct string as
+            // a title if it matches the label or is a standalone plain link label.
+            guard let candidate = title(text) else { return nil }
+            if let label {
+                guard candidate == label else { return nil }
+            } else {
+                guard url != nil, !text.contains(where: \.isNewline), text.count <= 240,
+                      board.availableType(from: [.rtf, .rtfd, .html]) == nil else { return nil }
+            }
+            return (link, candidate)
+        }
+        if let text, !text.isEmpty { return (text, label ?? "") }
+        return (url ?? link, label ?? "")
+    }
+}
 
 struct ClipboardValue {
     var entry: Entry
@@ -20,7 +77,7 @@ struct ClipboardValue {
     static func classify(_ text: String) -> Kind {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if value.range(of: "^#(?:[A-Fa-f0-9]{3}|[A-Fa-f0-9]{6}|[A-Fa-f0-9]{8})$", options: .regularExpression) != nil { return .color }
-        if let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased()), url.host != nil, !value.contains(where: \.isWhitespace) { return .link }
+        if CopiedLink.address(value) != nil { return .link }
         if value.range(of: #"^(?:[\$>]?\s*(?:git |npm |swift |brew |func |import |let |var |def |const |class |SELECT |sudo |curl )|#!)"#, options: .regularExpression) != nil { return .code }
         return .text
     }
@@ -29,7 +86,8 @@ struct ClipboardValue {
         let types = Set((board.types ?? []).map(\.rawValue))
         guard types.isDisjoint(with: privateTypes) else { return nil }
         let origin = NSPasteboard.PasteboardType("org.nspasteboard.source")
-        for item in board.pasteboardItems ?? [] {
+        let items = board.pasteboardItems ?? []
+        for item in items {
             guard privateTypes.isDisjoint(with: item.types.map(\.rawValue)) else { return nil }
             if item.types.contains(origin) {
                 guard let name = item.string(forType: origin), !ignored.contains(name.lowercased()) else { return nil }
@@ -47,16 +105,24 @@ struct ClipboardValue {
             let parts = [color.redComponent, color.greenComponent, color.blueComponent].map { Int(($0 * 255).rounded()) }
             return value(.color, String(format: "#%02X%02X%02X", parts[0], parts[1], parts[2]))
         }
-        if let data = board.data(forType: .png) ?? board.data(forType: .tiff),
-           let image = Bitmap.load(data) {
+        if let imageType = board.availableType(from: [.png, .tiff]) ?? items.first?.types.first(where: {
+            UTType($0.rawValue)?.conforms(to: .image) == true
+        }) {
+            guard let data = board.data(forType: imageType), let image = Bitmap.load(data) else { return nil }
             var result = value(.image, L("Copied image", "复制的图片"), Bitmap.png(image))
             result.entry.detail = "\(image.width) × \(image.height) · PNG"
             return result.payload == nil ? nil : result
         }
-        let raw = board.string(forType: .string) ?? board.string(forType: .URL)
-        if let rtf = board.data(forType: .rtf), let text = raw ?? NSAttributedString(rtf: rtf, documentAttributes: nil)?.string {
-            return value(.rich, text, rtf)
+        let rtf = board.data(forType: .rtf)
+        let text = board.string(forType: .string) ?? rtf.flatMap { NSAttributedString(rtf: $0, documentAttributes: nil)?.string }
+        let url = board.string(forType: .URL)
+        if items.count == 1, let link = CopiedLink.read(board, text: text, url: url) {
+            var result = value(.link, link.url)
+            result.entry.detail = link.title
+            return result
         }
+        let raw = text ?? url
+        if let rtf, let raw { return value(.rich, raw, rtf) }
         guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return value(classify(raw), raw)
     }
@@ -154,7 +220,10 @@ final class Clipboard {
         let text = item.kind.isPicture ? item.ocr : item.text
         guard !text.isEmpty else { return false }
         board.clearContents()
-        if !plain && item.kind == .link { board.setString(text, forType: .URL) }
+        if !plain && item.kind == .link {
+            board.setString(text, forType: .URL)
+            if let title = CopiedLink.title(item.detail) { board.setString(title, forType: CopiedLink.name) }
+        }
         return board.setString(text, forType: .string)
     }
 }

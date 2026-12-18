@@ -99,3 +99,113 @@ import Testing
     #expect(clipboard.consume(ignored: ["org.test.passwords"]) == nil)
     #expect(clipboard.hasPending == false)
 }
+
+@MainActor struct BrowserClipboardTests {
+    let address = "https://example.org/guide?q=a%20b#start"
+    let name = NSPasteboard.PasteboardType("public.url-name")
+    let webTitles = NSPasteboard.PasteboardType("WebURLsWithTitlesPboardType")
+
+    @Test func browserTitleRoundTripsWithoutChangingThePastedURL() throws {
+        let paste = NSPasteboard.withUniqueName()
+        defer { paste.releaseGlobally() }
+        let clipboard = Clipboard(board: paste)
+        paste.clearContents()
+        paste.setString(address, forType: .URL)
+        paste.setString(address, forType: .string)
+        paste.setString("  标题\n\t\u{202e}Test\u{200b} 👩‍💻  ", forType: name)
+        let value = try #require(clipboard.poll(source: "Browser", ignored: false))
+        #expect(value.entry.kind == .link)
+        #expect(value.entry.detail == "标题 Test 👩‍💻")
+        #expect(value.entry.text == address)
+        #expect(value.payload == nil)
+        let unused = URL.temporaryDirectory
+        #expect(clipboard.write(value.entry, url: unused, plain: false))
+        #expect(paste.string(forType: .string) == address)
+        #expect(paste.string(forType: .URL) == address)
+        #expect(paste.string(forType: name) == value.entry.detail)
+        #expect(clipboard.write(value.entry, url: unused, plain: true))
+        #expect(paste.string(forType: .string) == address)
+        #expect(paste.string(forType: .URL) == nil)
+        #expect(paste.string(forType: name) == nil)
+    }
+
+    @Test func browserRepresentationsAndUntrustedTitles() throws {
+        let paste = NSPasteboard.withUniqueName()
+        defer { paste.releaseGlobally() }
+        func read() -> Entry? { ClipboardValue.read(paste, source: "Browser")?.entry }
+        paste.setString(address, forType: .URL)
+        #expect(read()?.kind == .link)
+        #expect(read()?.detail == "")
+        paste.setString("Example Guide", forType: .string)
+        #expect(read()?.text == address)
+        #expect(read()?.detail == "Example Guide")
+        paste.clearContents()
+        paste.setPropertyList([[address], ["指南"]], forType: webTitles)
+        #expect(read()?.text == address)
+        #expect(read()?.detail == "指南")
+        paste.setString("https://different.example.org/", forType: .URL)
+        #expect(read()?.detail == "")
+        paste.clearContents()
+        paste.setString(address, forType: .string)
+        paste.setPropertyList([[address], []], forType: webTitles)
+        #expect(read()?.detail == "")
+        paste.setString(String(repeating: "页", count: 320), forType: name)
+        #expect(read()?.detail.count == 240)
+        for invalid in [address, " \u{202a}\u{202c} ", String(repeating: "z", count: 5000)] {
+            paste.setString(invalid, forType: name)
+            #expect(read()?.detail == "")
+        }
+        for invalid in ["file:///tmp/link", "javascript:example", "mailto:test@example.org", "https:///bad"] {
+            paste.clearContents()
+            paste.setString(invalid, forType: .URL)
+            paste.setString("Title", forType: name)
+            #expect(read()?.kind == .text)
+            #expect(read()?.detail == "")
+        }
+    }
+
+    @Test func selectionsAndImagesKeepTheirOwnPayloads() throws {
+        let paste = NSPasteboard.withUniqueName()
+        defer { paste.releaseGlobally() }
+        func read() -> ClipboardValue? { ClipboardValue.read(paste, source: "Browser") }
+        let label = NSAttributedString(string: "Guide")
+        let rtf = try label.data(from: NSRange(location: 0, length: label.length),
+                                 documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+        paste.setString(address, forType: .URL)
+        paste.setData(rtf, forType: .rtf)
+        #expect(read()?.entry.kind == .rich)
+        #expect(read()?.entry.text == "Guide")
+        paste.setString("Guide", forType: .string)
+        paste.setString("Guide", forType: name)
+        #expect(read()?.entry.kind == .link)
+        #expect(read()?.entry.text == address)
+        #expect(read()?.payload == nil)
+        paste.setString("Different page title", forType: name)
+        #expect(read()?.entry.kind == .rich)
+        #expect(read()?.payload == rtf)
+        paste.setString(address, forType: .string)
+        #expect(read()?.entry.kind == .link)
+        #expect(read()?.entry.detail == "Different page title")
+        paste.clearContents()
+        paste.setString(address, forType: .string)
+        paste.setData(rtf, forType: .rtf)
+        #expect(read()?.entry.kind == .rich)
+        #expect(read()?.payload == rtf)
+        paste.clearContents()
+        paste.setString("An ordinary selection", forType: .string)
+        paste.setPropertyList([[address], ["Page title"]], forType: webTitles)
+        #expect(read()?.entry.kind == .text)
+        #expect(read()?.entry.text == "An ordinary selection")
+        let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        paste.setString(address, forType: .URL)
+        paste.setData(rep.representation(using: .png, properties: [:]), forType: .png)
+        #expect(read()?.entry.kind == .image)
+        paste.clearContents()
+        paste.setString(address, forType: .URL)
+        paste.setString("Title", forType: name)
+        paste.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+        #expect(read() == nil)
+    }
+}
