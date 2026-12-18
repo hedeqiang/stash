@@ -93,7 +93,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitoring = true
         cloud.configure(model)
         clipboard.paused = defaults.bool(forKey: "paused")
-        clipboard.reset()
+        updateStatusIcon()
         lastSource = NSWorkspace.shared.frontmostApplication
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appChanged),
             name: NSWorkspace.didActivateApplicationNotification, object: nil)
@@ -107,7 +107,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func tick() {
-        if clipboard.changed || clipboard.hasPending && !defaults.bool(forKey: "onDemand") {
+        if !clipboard.paused && (clipboard.changed || clipboard.hasPending && !defaults.bool(forKey: "onDemand")) {
             poll(read: !defaults.bool(forKey: "onDemand"))
         }
         if Date().timeIntervalSince(lastCleanup) > 86400 { lastCleanup = Date(); cleanup(false) }
@@ -117,7 +117,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func poll(read: Bool = true) {
-        guard monitoring else { return }
+        guard monitoring, !clipboard.paused else { return }
         let front = NSWorkspace.shared.frontmostApplication
         let before = lastSource
         lastSource = front
@@ -137,6 +137,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if entry.kind.isPicture, entry.ocr.isEmpty { indexImage(entry) }
             model.reload(reset: !panels.showing && !model.library)
         } catch { panels.notify(error.localizedDescription) }
+    }
+
+    private func updateStatusIcon() {
+        let label = clipboard.paused ? L("Stash · History paused", "Stash · 记录已暂停") : "Stash"
+        status.button?.image = NSImage(systemSymbolName: clipboard.paused ? "pause.circle" : "viewfinder", accessibilityDescription: label)
+        status.button?.toolTip = label
     }
 
     private func installMenus() {
@@ -232,9 +238,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .settings: showSettings()
         case .pause:
             clipboard.paused.toggle()
-            clipboard.reset()
+            lastSource = NSWorkspace.shared.frontmostApplication
             defaults.set(clipboard.paused, forKey: "paused")
-            status.button?.image = NSImage(systemSymbolName: clipboard.paused ? "pause.circle" : "viewfinder", accessibilityDescription: "Stash")
+            updateStatusIcon()
         case .skip: clipboard.skipNext.toggle()
         case .selection: translation.translateSelection()
         case .input: translation.open(target: previous)
@@ -272,6 +278,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let flags = event.modifierFlags
         let editing = panels.searching && !library || (library && libraryWindow?.firstResponder is NSTextView)
         if library && !model.library { model.library = true }
+        if editing && (event.window?.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
         if code == 53 {
             if panels.showingPreview { panels.closePreview() }
             else if !model.query.isEmpty { model.query = "" }
@@ -283,7 +290,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let n = Int(event.charactersIgnoringModifiers ?? ""), (1...9).contains(n), n <= model.items.count {
                 handle(.paste, item: model.items[n - 1]); return true
             }
-            if code == 3 { NotificationCenter.default.post(name: .init("FocusStashSearch"), object: nil); return true }
+            if code == 3 { NotificationCenter.default.post(name: .init("FocusStashSearch"), object: library); return true }
             if code == 14, let item = model.selected, item.kind.isPicture { handle(.edit, item: item); return true }
             if code == 8, !editing, let entry = model.selected { handle(.copy, item: entry); return true }
             if code == 0, library, !editing {
@@ -294,7 +301,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if code == 12 { quit(); return true }
             return false
         }
-        if editing && (event.window?.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
         if code == 36 || code == 76 {
             if let entry = model.next { handle(flags.contains(.option) ? .plain : .paste, item: entry) }
             return true
@@ -314,7 +320,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !library, !flags.contains(.control), let input = event.characters,
            input.rangeOfCharacter(from: .alphanumerics) != nil {
             model.query = input
-            NotificationCenter.default.post(name: .init("FocusStashSearch"), object: nil)
+            NotificationCenter.default.post(name: .init("FocusStashSearch"), object: false)
             return true
         }
         return false

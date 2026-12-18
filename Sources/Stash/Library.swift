@@ -16,7 +16,7 @@ struct Library: View {
                         .font(.headline).lineLimit(1)
                     Text("\(model.items.count)" + (model.hasMore ? "+" : "")).foregroundStyle(.secondary)
                     Spacer()
-                    SearchBar(model: model)
+                    SearchBar(model: model, inLibrary: true)
                     Picker(L("View", "视图"), selection: $grid) {
                         Image(systemName: "list.bullet").tag(false).accessibilityLabel(L("List", "列表"))
                         Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel(L("Grid", "网格"))

@@ -51,13 +51,16 @@ struct Primary: ButtonStyle {
 
 struct SearchBar: View {
     @ObservedObject var model: Browser
+    var inLibrary = false
     @FocusState var focused: Bool
     var body: some View {
         HStack {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField(L("Search, even text in images", "搜索内容或图片中的文字"), text: $model.query)
                 .textFieldStyle(.plain).focused($focused)
-                .onReceive(NotificationCenter.default.publisher(for: .init("FocusStashSearch"))) { _ in focused = true }
+                .onReceive(NotificationCenter.default.publisher(for: .init("FocusStashSearch"))) { notification in
+                    if (notification.object as? Bool) == inLibrary { focused = true }
+                }
             if !model.query.isEmpty {
                 Symbol("xmark.circle.fill", L("Clear", "清除")) { model.query = "" }
             }

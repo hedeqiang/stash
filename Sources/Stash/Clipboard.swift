@@ -90,7 +90,9 @@ final class Clipboard {
     let board: NSPasteboard
     private var stamp: Int
     private var pending: (name: String, bundle: String)?
-    var paused = false
+    var paused = false {
+        didSet { reset() }
+    }
     var skipNext = false
     var suspended = false {
         didSet { if !suspended { reset() } }

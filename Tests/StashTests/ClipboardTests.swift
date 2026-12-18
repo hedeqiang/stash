@@ -2,6 +2,24 @@ import AppKit
 import Testing
 @testable import Stash
 
+@MainActor @Test func resumingDoesNotImportPendingOrPausedCopies() throws {
+    let paste = NSPasteboard.withUniqueName()
+    defer { paste.releaseGlobally() }
+    let clipboard = Clipboard(board: paste)
+    paste.clearContents()
+    paste.setString("Deferred", forType: .string)
+    clipboard.observe(source: "Test", bundle: "test", ignored: false)
+    #expect(clipboard.hasPending)
+    clipboard.paused = true
+    paste.clearContents()
+    paste.setString("While paused", forType: .string)
+    clipboard.paused = false
+    #expect(clipboard.poll(source: "Visible", ignored: false) == nil)
+    paste.clearContents()
+    paste.setString("After resume", forType: .string)
+    #expect(clipboard.poll(source: "Visible", ignored: false)?.entry.text == "After resume")
+}
+
 @MainActor @Test func privacyAndSkip() throws {
     let paste = NSPasteboard.withUniqueName()
     defer { paste.releaseGlobally() }
