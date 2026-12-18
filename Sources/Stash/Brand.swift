@@ -8,8 +8,8 @@ enum StashBrand {
         if let file = Bundle.main.url(forResource: name, withExtension: "pdf") {
             return NSImage(contentsOf: file)
         }
-        #if DEBUG && SWIFT_PACKAGE
-        // SwiftPM tests and 'swift run' have no .app resource bundle.
+        #if SWIFT_PACKAGE && (DEBUG || STASH_TESTING)
+        // Only development and test builds may look outside the .app bundle.
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         return NSImage(contentsOf: root.appendingPathComponent("Resources/\(name).pdf"))
