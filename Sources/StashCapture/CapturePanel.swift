@@ -1,10 +1,18 @@
 import SwiftUI
 
 extension Color {
-    static let captureAccent = Color(red: 0.835, green: 0.346, blue: 0.143)
+    /// #D35A2B, the brand accent for selected controls and primary actions.
+    static let captureAccent = Color(red: 211 / 255, green: 90 / 255, blue: 43 / 255)
+    /// #F08A5D, the lighter accent for active toggles and hints on dark surfaces.
+    static let captureAccentLight = Color(red: 240 / 255, green: 138 / 255, blue: 93 / 255)
     static let captureSurface = Color(red: 0.078, green: 0.082, blue: 0.098)
     static let captureSecondary = Color(red: 0.68, green: 0.69, blue: 0.73)
-    static let captureRed = Color(red: 0.78, green: 0.20, blue: 0.16)
+    /// #C2352B, the stop button and the selected Record mode.
+    static let captureRed = Color(red: 194 / 255, green: 53 / 255, blue: 43 / 255)
+    /// #E5544A, the live recording dot and outline.
+    static let captureRecording = Color(red: 229 / 255, green: 84 / 255, blue: 74 / 255)
+    /// #E9B44C, paused recordings and the trim range.
+    static let capturePaused = Color(red: 233 / 255, green: 180 / 255, blue: 76 / 255)
 }
 
 /// Keep unavailable icons distinguishable on a dark, nonactivating panel.
@@ -66,20 +74,37 @@ final class CapturePanel: NSPanel {
         isMovableByWindowBackground = true
     }
 
+    /// With `area`, the panel sits below that region, or above it when the region
+    /// reaches the bottom of the screen, so controls never cover what is being captured.
     func show<Content: View>(at anchor: NSPoint, screen: NSScreen?, key: Bool = false, bar: Bool = false,
-                             @ViewBuilder content: () -> Content) {
+                             around area: CGRect? = nil, @ViewBuilder content: () -> Content) {
         let root = NSHostingView(rootView: content()
             .padding(bar ? 0 : 10)
             .background(bar ? Color.clear : Color.captureSurface, in: RoundedRectangle(cornerRadius: 14))
             .tint(.captureAccent).preferredColorScheme(.dark))
         contentView = root
         let size = root.fittingSize
-        let bounds = (screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero).insetBy(dx: 8, dy: 8)
-        let frame = CGRect(x: max(bounds.minX, min(anchor.x - size.width / 2, bounds.maxX - size.width)),
-                           y: max(bounds.minY, min(anchor.y - size.height - 10, bounds.maxY - size.height)),
-                           width: size.width, height: size.height)
+        let visible = screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+        let bounds = visible.insetBy(dx: 8, dy: 8)
+        let frame = area.map { Self.barFrame(size: size, around: $0, in: visible) } ??
+            CGRect(x: max(bounds.minX, min(anchor.x - size.width / 2, bounds.maxX - size.width)),
+                   y: max(bounds.minY, min(anchor.y - size.height - 10, bounds.maxY - size.height)),
+                   width: size.width, height: size.height)
         setFrame(frame, display: true)
         if key { makeKeyAndOrderFront(nil) } else { orderFrontRegardless() }
+    }
+
+    /// AppKit coordinates. Prefer the space below `area`, then above it. Only a region
+    /// that leaves no room on either side (a full screen) gets the bar inside its bottom edge.
+    static func barFrame(size: CGSize, around area: CGRect, in visible: CGRect, gap: CGFloat = 12) -> CGRect {
+        let bounds = visible.insetBy(dx: 8, dy: 8)
+        let x = max(bounds.minX, min(area.midX - size.width / 2, bounds.maxX - size.width))
+        let below = area.minY - gap - size.height
+        if below >= bounds.minY { return CGRect(x: x, y: below, width: size.width, height: size.height) }
+        let above = area.maxY + gap
+        if above + size.height <= bounds.maxY { return CGRect(x: x, y: above, width: size.width, height: size.height) }
+        let inside = max(bounds.minY, area.minY + gap)
+        return CGRect(x: x, y: min(inside, bounds.maxY - size.height), width: size.width, height: size.height)
     }
 
     func showCountdown(_ remaining: Int, cancel: @escaping () -> Void) {

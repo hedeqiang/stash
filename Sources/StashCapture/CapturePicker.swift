@@ -13,16 +13,48 @@ final class CapturePicker: ObservableObject {
     private(set) var confirm: (CaptureChoice) -> Void = { _ in }
     var modes: [CaptureMode] = [.region, .window, .display, .scroll, .record, .text, .translate]
     var shortcutLabel: (CaptureMode) -> String? = { _ in nil }
-    var actionTitle = local("Capture", "截取")
+    /// Selects the area for a recording rather than a still capture.
+    var forRecording = false
+    private(set) var content: SCShareableContent?
     private var windows: [CapturePanel] = []
     private var observer: NSObjectProtocol?
     var multipleDisplays: Bool { windows.count > 1 }
+    static let delays = [0, 3, 5, 10]
 
-    init(mode: CaptureMode, cursor: Bool, shadow: Bool) {
+    /// `freezeCursor` decides only whether the frozen backdrop shows the pointer.
+    /// A recording picker never bakes a second, motionless pointer into its backdrop.
+    init(mode: CaptureMode, cursor: Bool, shadow: Bool, freezeCursor: Bool? = nil) {
         self.mode = mode
         self.cursor = cursor
         self.shadow = shadow
-        frozenCursor = cursor
+        frozenCursor = freezeCursor ?? cursor
+    }
+
+    var actionTitle: String { title(for: mode) }
+
+    func title(for mode: CaptureMode) -> String {
+        if forRecording { return local("Record", "录制") }
+        switch mode {
+        case .text: return local("Copy text", "复制文字")
+        case .translate: return local("Translate", "翻译")
+        default: return local("Capture", "截取")
+        }
+    }
+
+    var delayLabel: String { delay == 0 ? local("Off", "关闭") : "\(delay) s" }
+
+    func cycleDelay() {
+        delay = Self.delays[((Self.delays.firstIndex(of: delay) ?? 0) + 1) % Self.delays.count]
+    }
+
+    /// The area, window or display currently chosen in the overlay, so Record can
+    /// begin with it instead of asking the user to select the same thing again.
+    func currentSource() -> CaptureSource? {
+        let ordered = windows.filter(\.isKeyWindow) + windows.filter { !$0.isKeyWindow }
+        for window in ordered {
+            if let source = (window.contentView as? CaptureOverlay)?.currentSource() { return source }
+        }
+        return nil
     }
 
     struct Screen: Equatable, Sendable {
@@ -115,6 +147,7 @@ final class CapturePicker: ObservableObject {
             stage.view.install(display: display, image: image, candidates: desktop.windows)
         }
         try Task.checkCancellation()
+        self.content = content
         confirm = { onConfirm($0, content) }
         windows = stages.map(\.panel)
         let active = screens.firstIndex { $0.frame.contains(NSEvent.mouseLocation) } ?? 0
@@ -239,8 +272,37 @@ struct CaptureTools: View {
     var capture: () -> Void
     var compact = false
 
+    private static let idle = Color(red: 201 / 255, green: 203 / 255, blue: 209 / 255)
+    /// Below this display width the bar drops its captions.
+    static let compactWidth: CGFloat = 900
+
     private var separator: some View {
         Rectangle().fill(.white.opacity(0.14)).frame(width: 1, height: 22).padding(.horizontal, 5)
+    }
+
+    private func tip(_ mode: CaptureMode) -> String {
+        picker.shortcutLabel(mode).map { "\(mode.label) (\($0))" } ?? mode.label
+    }
+
+    private func caption(_ mode: CaptureMode) -> some View {
+        HStack(spacing: 4) {
+            Text(mode.shortLabel).lineLimit(1)
+            if let shortcut = picker.shortcutLabel(mode) {
+                Text(shortcut).foregroundStyle(Color.captureSecondary).lineLimit(1)
+                    .frame(maxWidth: 86).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// Every variable label reserves the width of its longest value, so switching
+    /// modes or cycling the delay never slides the bar out from under the pointer.
+    private func reserving<Value: Hashable, Label: View>(_ values: [Value], alignment: Alignment = .leading,
+                                                       @ViewBuilder _ label: @escaping (Value) -> Label,
+                                                       current: Value) -> some View {
+        ZStack(alignment: alignment) {
+            ForEach(values, id: \.self) { label($0).hidden() }
+            label(current)
+        }
     }
 
     var body: some View {
@@ -252,76 +314,77 @@ struct CaptureTools: View {
                         if mode == .text { Text("T").font(.system(size: 16, weight: .medium)) }
                         else { Image(systemName: mode.symbol).font(.system(size: 14)) }
                     }
-                    .foregroundStyle(selected ? .white : .white.opacity(0.84))
+                    .foregroundStyle(selected ? .white : Self.idle)
                     .frame(width: selected ? 36 : 33, height: 36)
                     .contentShape(Rectangle())
-                    .background(selected ? Color(red: 0.782, green: 0.295, blue: 0.105) : .clear,
+                    .background(selected ? (mode == .record ? Color.captureRed : Color.captureAccent) : .clear,
                                 in: RoundedRectangle(cornerRadius: 9))
                 }
                 .accessibilityLabel(mode.label)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .help(mode.label)
+                .help(tip(mode))
             }
             if !compact {
-                HStack(spacing: 4) {
-                    Text(picker.mode.label)
-                    if let shortcut = picker.shortcutLabel(picker.mode) {
-                        Text(shortcut).foregroundStyle(Color.captureSecondary).lineLimit(1)
-                            .frame(maxWidth: 86).fixedSize(horizontal: false, vertical: true)
-                    }
-                }.font(.system(size: 12)).padding(.horizontal, 5)
+                reserving(picker.modes.filter { $0 != .record }, { caption($0) }, current: picker.mode)
+                    .font(.system(size: 12)).foregroundStyle(Self.idle).padding(.horizontal, 6)
             }
             separator
-            Menu {
-                ForEach([0, 3, 5, 10], id: \.self) { seconds in
-                    Button(seconds == 0 ? local("No delay", "无延时") : "\(seconds)s") { picker.delay = seconds }
+            Button { picker.cycleDelay() } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "timer")
+                    reserving(CapturePicker.delays.filter { $0 > 0 }.map { "\($0) s" }, { Text($0) },
+                              current: picker.delay == 0 ? "" : "\(picker.delay) s")
                 }
-            } label: {
-                HStack(spacing: 2) {
-                    Image(systemName: "timer").symbolRenderingMode(.palette).foregroundStyle(.white)
-                    if picker.delay > 0 { Text("\(picker.delay)s").font(.caption).foregroundStyle(.white) }
-                }.frame(minWidth: 28, minHeight: 32).environment(\.colorScheme, .dark)
+                .font(.system(size: 12)).monospacedDigit()
+                .foregroundStyle(picker.delay > 0 ? Color.captureAccentLight : Self.idle)
+                .padding(.horizontal, 8).frame(minHeight: 36).contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(.white)
-            .accessibilityLabel(local("Delay", "延时")).accessibilityValue("\(picker.delay)s")
-            .help(local("Delay", "延时"))
-            if picker.mode != .scroll {
-                Button { picker.cursor.toggle() } label: {
-                    Image(systemName: picker.cursor ? "cursorarrow.rays" : "cursorarrow")
-                        .frame(width: 34, height: 36).contentShape(Rectangle())
-                        .foregroundStyle(picker.cursor ? Color.orange : Color.captureSecondary)
-                }.help(local("Include pointer", "包含光标")).accessibilityLabel(local("Include pointer", "包含光标"))
-                    .accessibilityValue(picker.cursor ? local("On", "开启") : local("Off", "关闭"))
+            .accessibilityLabel(local("Delay", "延时")).accessibilityValue(picker.delayLabel)
+            .help(local("Delay: ", "延时：") + picker.delayLabel + " (D)")
+            Button { picker.cursor.toggle() } label: {
+                Image(systemName: picker.cursor ? "cursorarrow.rays" : "cursorarrow")
+                    .frame(width: 34, height: 36).contentShape(Rectangle())
+                    .foregroundStyle(picker.cursor && picker.mode != .scroll ? Color.captureAccentLight : Color.captureSecondary)
             }
-            if picker.mode == .window && picker.record != nil {
+            .disabled(picker.mode == .scroll)
+            .help(local("Include pointer (C)", "包含光标 (C)")).accessibilityLabel(local("Include pointer", "包含光标"))
+            .accessibilityValue(picker.cursor ? local("On", "开启") : local("Off", "关闭"))
+            if picker.record != nil {
+                let available = picker.mode == .window
                 Button { picker.shadow.toggle() } label: {
                     Group {
                         if compact { Image(systemName: "square.on.square") }
                         else { Text(local("Shadow", "阴影")).font(.system(size: 12)) }
                     }.padding(.horizontal, 6).frame(minWidth: 32, minHeight: 32)
-                        .foregroundStyle(picker.shadow ? Color.orange : .captureSecondary)
-                        .background(.white.opacity(picker.shadow ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 7))
-                }.accessibilityLabel(local("Shadow", "阴影"))
-                    .accessibilityValue(picker.shadow ? local("On", "开启") : local("Off", "关闭"))
-                    .help(local("Include window shadow", "包含窗口阴影"))
+                        .foregroundStyle(picker.shadow && available ? Color.captureAccentLight : .captureSecondary)
+                        .background(.white.opacity(picker.shadow && available ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 7))
+                }
+                .disabled(!available)
+                .accessibilityLabel(local("Shadow", "阴影"))
+                .accessibilityValue(picker.shadow ? local("On", "开启") : local("Off", "关闭"))
+                .help(available ? local("Include window shadow (S)", "包含窗口阴影 (S)")
+                      : local("Window shadow · Window mode only", "窗口阴影 · 仅窗口模式可用"))
             }
             separator
             Button(action: capture) {
                 HStack(spacing: 8) {
-                    if !compact { Text(picker.actionTitle).fontWeight(.semibold) }
+                    if !compact {
+                        reserving(Array(Set(picker.modes.map(picker.title(for:)))).sorted(), { Text($0) },
+                                  current: picker.actionTitle).fontWeight(.semibold)
+                    }
                     Image(systemName: "return").font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color(white: 0.28))
+                        .foregroundStyle(Color(white: 0.36))
                 }
-                .padding(.horizontal, 8).frame(minWidth: compact ? 36 : 90, minHeight: 32)
+                .padding(.horizontal, 10).frame(minWidth: compact ? 36 : 90, minHeight: 32)
                 .foregroundStyle(Color.captureSurface).background(Color(white: 0.95), in: RoundedRectangle(cornerRadius: 8))
-            }.accessibilityLabel(picker.actionTitle).help(picker.actionTitle)
+            }.accessibilityLabel(picker.actionTitle).help(picker.actionTitle + " (↩)")
             Button { picker.cancel() } label: {
                 HStack(spacing: 4) {
-                    Text("Esc")
+                    Text("Esc").fontWeight(.semibold).foregroundStyle(Self.idle)
                     if !compact { Text(local("cancel", "取消")).foregroundStyle(Color.captureSecondary) }
                 }
                 .font(.system(size: 12)).padding(.horizontal, 8).frame(height: 36).contentShape(Rectangle())
-            }.accessibilityLabel(local("Cancel", "取消"))
+            }.accessibilityLabel(local("Cancel", "取消")).help(local("Cancel (Esc)", "取消 (Esc)"))
         }.captureBar()
     }
 }

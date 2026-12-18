@@ -129,9 +129,10 @@ final class RecordingSession: ObservableObject {
                     }
                     begin(CaptureSource(display: display), content: content)
                 } else {
-                    let picker = CapturePicker(mode: options.mode, cursor: options.cursor, shadow: false)
+                    let picker = CapturePicker(mode: options.mode, cursor: options.cursor, shadow: false,
+                                               freezeCursor: false)
                     picker.modes = [.region, .window, .display]
-                    picker.actionTitle = local("Record", "录制")
+                    picker.forRecording = true
                     picker.cancel = { [weak self] in self?.completion(nil) }
                     self.picker = picker
                     try await picker.present { [weak self, weak picker] choice, content in

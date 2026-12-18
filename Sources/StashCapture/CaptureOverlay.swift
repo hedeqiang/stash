@@ -13,6 +13,7 @@ final class CaptureOverlay: NSView {
         let background: NSImage
         let candidates: [Candidate]
         let submit: (Int?, CGRect?, CGImage?) -> Void
+        var source: ((Int?, CGRect?) -> CaptureSource)?
     }
     private var frozen: FrozenFrame?
     private var candidates: [Candidate] { frozen?.candidates ?? [] }
@@ -33,15 +34,39 @@ final class CaptureOverlay: NSView {
     func install(display: SCDisplay, image: CGImage, candidates: [SCWindow]) {
         let windows = candidates.filter { display.frame.intersects($0.frame) }
         let choices = windows.map { window in
-            let title = window.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let name = title.isEmpty ? window.owningApplication?.applicationName ?? "" : title
-            return Candidate(frame: window.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY),
-                             name: String(name.prefix(60)).split(whereSeparator: \.isWhitespace).joined(separator: " "))
+            Candidate(frame: window.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY),
+                      name: Self.name(title: window.title, app: window.owningApplication?.applicationName))
         }
         install(image: image, candidates: choices) { [picker] index, rect, frozen in
             let source = CaptureSource(display: display, window: index.map { windows[$0] }, selection: rect)
             picker.confirm(.init(mode: picker.mode, source: source, frozen: frozen,
                                  cursor: picker.cursor, shadow: picker.shadow, delay: picker.delay))
+        }
+        frozen?.source = { index, rect in
+            CaptureSource(display: display, window: index.map { windows[$0] }, selection: rect)
+        }
+    }
+
+    /// "Title — App", the way the window reads in the overlay label.
+    static func name(title: String?, app: String?) -> String {
+        let clean = { (text: String?) in
+            String((text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        let title = clean(title), app = clean(app)
+        if title.isEmpty || title == app { return app }
+        return app.isEmpty ? title : title + " — " + app
+    }
+
+    /// The window, display or area chosen right now, if it is large enough to record.
+    func currentSource() -> CaptureSource? {
+        guard let make = frozen?.source else { return nil }
+        switch picker.mode {
+        case .window: return hovered.map { make($0, nil) }
+        case .display: return make(nil, nil)
+        default:
+            guard selection.isValid, min(selection.pixels.width, selection.pixels.height) >= 32 else { return nil }
+            return make(nil, selection.rect)
         }
     }
 
@@ -69,7 +94,7 @@ final class CaptureOverlay: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         let tools = NSHostingView(rootView: CaptureTools(picker: picker, capture: { [weak self] in self?.finish() },
-                                                         compact: size.width < 760))
+                                                         compact: size.width < CaptureTools.compactWidth))
         addSubview(tools)
         tools.translatesAutoresizingMaskIntoConstraints = false
         let bottom = tools.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -52)
@@ -237,6 +262,14 @@ final class CaptureOverlay: NSView {
         return "\(hovered + 1)/\(candidates.count) · " + title
     }
 
+    private var clickHint: String {
+        if picker.forRecording { return local("click to record", "点击录制") }
+        if picker.record != nil && picker.shadow {
+            return local("click to capture window with shadow", "点击截取窗口（含阴影）")
+        }
+        return local("click to capture", "点击截取")
+    }
+
     private var feedback: String?
     private var hint: (String, String)? {
         let help = local("? Keys", "? 快捷键")
@@ -245,13 +278,20 @@ final class CaptureOverlay: NSView {
             if candidates.isEmpty {
                 return (windowName, local("1 Area  ·  3 Screen", "1 区域  ·  3 全屏"))
             }
-            let name = keyboard || hovered == nil ? windowName : picker.mode.label
-            let limit = bounds.width < 720 ? 20 : 34
+            let name = keyboard || hovered == nil ? windowName : hovered.map { candidates[$0].name } ?? ""
+            let limit = bounds.width < 720 ? 20 : 40
             let short = name.count > limit ? String(name.prefix(limit - 1)) + "…" : name
-            return (short, "← →  ·  ↩ " + picker.actionTitle + "  ·  " + help)
+            if keyboard || hovered == nil {
+                return (short, "← →  ·  ↩ " + picker.actionTitle + "  ·  " + help)
+            }
+            return (short.isEmpty ? picker.mode.label : short, clickHint)
         }
         if picker.mode == .display {
-            return (picker.mode.label, "↩ " + picker.actionTitle + "  ·  " + help)
+            let screen = window?.screen?.localizedName ?? picker.mode.label
+            let size = frozen.map { "\($0.pixels.width) × \($0.pixels.height)" } ?? ""
+            let title = [screen, size].filter { !$0.isEmpty }.joined(separator: " · ")
+            if keyboard { return (title, "↩ " + picker.actionTitle + "  ·  " + help) }
+            return (title, local("click anywhere", "点击任意位置"))
         }
         if !selection.isValid {
             return (local("Drag or press Space to select", "拖动或按空格创建选区"), help)
@@ -350,9 +390,8 @@ final class CaptureOverlay: NSView {
                 picker.choose(mode, keyboard: true)
                 if mode == .window { hovered = hovered ?? candidates.indices.first }
             } else if key == "d" {
-                let delays = [0, 3, 5, 10]
-                picker.delay = delays[((delays.firstIndex(of: picker.delay) ?? 0) + 1) % delays.count]
-                feedback = picker.delay == 0 ? local("No delay", "无延时") : local("Delay ", "延时 ") + "\(picker.delay)s"
+                picker.cycleDelay()
+                feedback = local("Delay: ", "延时：") + picker.delayLabel
             } else if key == "c", picker.mode != .scroll {
                 picker.cursor.toggle()
                 feedback = picker.cursor ? local("Pointer on", "包含光标") : local("Pointer off", "不含光标")
@@ -410,21 +449,22 @@ final class CaptureOverlay: NSView {
         guard let frozen else { return }
         let image = frozen.pixels
         frozen.background.draw(in: bounds, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
-        let area: CGRect
-        let region = picker.mode != .window && picker.mode != .display
-        if picker.mode == .display {
-            area = bounds
-        } else if picker.mode == .window {
-            area = hovered.map { candidates[$0].frame.intersection(bounds) } ?? .zero
-        } else {
-            area = selection.rect
+        switch picker.mode {
+        case .display:
+            CaptureDecoration.display(bounds: bounds, note: hint)
+        case .window:
+            let area = hovered.map { candidates[$0].frame.intersection(bounds) } ?? .zero
+            CaptureDecoration.window(bounds: bounds, area: area, note: hint)
+        default:
+            let area = selection.rect
+            let lens = dragging || area.isEmpty || selection.handles.contains { handle in
+                guard let pointer else { return false }
+                return hypot(pointer.x - handle.x, pointer.y - handle.y) <= 14
+            }
+            CaptureDecoration.selection(bounds: bounds, area: area, handles: selection.handles, image: image,
+                                        pointer: lens ? pointer : nil, action: picker.actionTitle, note: hint,
+                                        recording: picker.forRecording)
         }
-        let lens = region && (dragging || area.isEmpty || selection.handles.contains { handle in
-            guard let pointer else { return false }
-            return hypot(pointer.x - handle.x, pointer.y - handle.y) <= 14
-        })
-        CaptureDecoration.selection(bounds: bounds, area: area, handles: region ? selection.handles : [],
-                                    image: image, pointer: lens ? pointer : nil, action: picker.actionTitle, note: hint)
     }
 }
 
@@ -433,8 +473,18 @@ final class CaptureOverlay: NSView {
 @MainActor
 enum CaptureDecoration {
     static let surface = NSColor(srgbRed: 0.078, green: 0.082, blue: 0.098, alpha: 1)
-    private static let highlight = NSColor(srgbRed: 1, green: 0.44, blue: 0.20, alpha: 1)
-    private static let red = NSColor(srgbRed: 1, green: 0.33, blue: 0.28, alpha: 1)
+    private static func rgb(_ value: Int, alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat(value >> 16 & 0xFF) / 255, green: CGFloat(value >> 8 & 0xFF) / 255,
+                blue: CGFloat(value & 0xFF) / 255, alpha: alpha)
+    }
+    /// #F08A5D, the brand accent on dark surfaces.
+    static let highlight = rgb(0xF08A5D)
+    /// #E5544A while recording, #E9B44C while paused.
+    static let red = rgb(0xE5544A)
+    static let paused = rgb(0xE9B44C)
+    private static let recordingHint = rgb(0xF08A80)
+    private static let windowFill = rgb(0x5B8DEF, alpha: 0.28)
+    private static let windowOutline = rgb(0x6E95F0)
 
     /// Prefer the bottom edge, but keep handles reachable after selecting near that edge.
     static func toolbarInset(in bounds: CGRect, size: CGSize, avoiding area: CGRect) -> CGFloat {
@@ -456,12 +506,41 @@ enum CaptureDecoration {
         path.fill()
     }
 
+    /// Window mode tints the hovered window instead of dimming everything else.
+    static func window(bounds: CGRect, area: CGRect, note: (String, String)?) {
+        guard !area.isEmpty else {
+            if let note {
+                label(note.0, hint: note.1, relativeTo: CGRect(x: bounds.midX, y: 90, width: 0, height: 0),
+                      in: bounds, centered: true)
+            }
+            return
+        }
+        let path = NSBezierPath(roundedRect: area, xRadius: 10, yRadius: 10)
+        windowFill.setFill()
+        path.fill()
+        windowOutline.setStroke()
+        path.lineWidth = 3
+        path.stroke()
+        if let note { label(note.0, hint: note.1, relativeTo: area, in: bounds, centered: true, middle: true) }
+    }
+
+    /// Full-screen mode marks the whole display with an inset accent border.
+    static func display(bounds: CGRect, note: (String, String)?) {
+        let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 7.5, dy: 7.5), xRadius: 6, yRadius: 6)
+        highlight.setStroke()
+        border.lineWidth = 3
+        border.stroke()
+        if let note { label(note.0, hint: note.1, relativeTo: bounds, in: bounds, centered: true, middle: true) }
+    }
+
     static func selection(bounds: CGRect, area: CGRect, handles: [CGPoint], image: CGImage,
-                          pointer: CGPoint?, action: String, note: (String, String)? = nil) {
+                          pointer: CGPoint?, action: String, note: (String, String)? = nil, recording: Bool = false) {
         shade(bounds, outside: area)
         if !area.isEmpty {
-            NSColor.white.setStroke()
-            NSBezierPath(rect: area).stroke()
+            (recording ? red : NSColor.white).setStroke()
+            let outline = NSBezierPath(rect: area)
+            outline.lineWidth = 1.5
+            outline.stroke()
             for (index, point) in handles.enumerated() {
                 // Mid-edge handles remain available without covering the content at rest.
                 if index % 2 == 1, pointer.map({ hypot($0.x - point.x, $0.y - point.y) > 14 }) ?? true { continue }
@@ -474,7 +553,8 @@ enum CaptureDecoration {
             }
             let size = "\(Int(area.width.rounded())) × \(Int(area.height.rounded())) pt"
             let hint = pointer == nil ? "↩ \(action)" : local("Drag to select", "拖动选区")
-            label(note?.0 ?? size, hint: note?.1 ?? hint, relativeTo: area, in: bounds)
+            label(note?.0 ?? size, hint: note?.1 ?? hint, relativeTo: area, in: bounds,
+                  tint: recording ? recordingHint : highlight)
         } else {
             let hint = local("Drag to select  ·  Arrows to move  ·  ⌥ Arrows to resize",
                              "拖动选区  ·  方向键移动  ·  ⌥ 方向键调整大小")
@@ -485,7 +565,7 @@ enum CaptureDecoration {
 
     static func recording(bounds: CGRect, area: CGRect, pixels: CGSize, fps: Int, paused: Bool) {
         shade(bounds, outside: area)
-        let color = paused ? highlight : red
+        let color = paused ? Self.paused : red
         color.setStroke()
         let border = NSBezierPath(roundedRect: area.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5)
         border.lineWidth = 2
@@ -495,19 +575,21 @@ enum CaptureDecoration {
               relativeTo: area, in: bounds, dot: color)
     }
 
-    private static func label(_ text: String, hint: String = "", relativeTo area: CGRect, in bounds: CGRect,
-                              centered: Bool = false, dot: NSColor? = nil) {
+    static func label(_ text: String, hint: String = "", relativeTo area: CGRect, in bounds: CGRect,
+                      centered: Bool = false, middle: Bool = false, dot: NSColor? = nil, tint: NSColor? = nil) {
         let font = NSFont.monospacedSystemFont(ofSize: dot == nil ? 12.5 : 11.75, weight: .regular)
         let title = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.white])
         if !hint.isEmpty {
-            title.append(NSAttributedString(string: "  " + hint, attributes: [.font: font, .foregroundColor: highlight]))
+            title.append(NSAttributedString(string: "  " + hint, attributes: [.font: font, .foregroundColor: tint ?? highlight]))
         }
         let size = title.size()
         let width = ceil(size.width) + (dot == nil ? 20 : 36)
         let height: CGFloat = dot == nil ? 30 : 26
         let ideal = centered ? area.midX - width / 2 : area.minX
         let x = max(6, min(bounds.maxX - width - 6, ideal))
-        let y = max(6, min(bounds.maxY - height - 6, area.minY < height + 12 ? area.minY + 9 : area.minY - height - 7))
+        let preferred = middle ? area.midY - height / 2
+            : area.minY < height + 12 ? area.minY + 9 : area.minY - height - 7
+        let y = max(6, min(bounds.maxY - height - 6, preferred))
         let rect = CGRect(x: x, y: y, width: width, height: height)
         surface.setFill()
         NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7).fill()

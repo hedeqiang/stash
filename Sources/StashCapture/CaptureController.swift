@@ -17,6 +17,16 @@ public enum CaptureMode: String, CaseIterable {
         }
     }
 
+    /// The toolbar caption, short enough that the bar keeps one width for every mode.
+    var shortLabel: String {
+        switch self {
+        case .scroll: local("Scrolling", "滚动截图")
+        case .text: local("Grab text", "取字")
+        case .translate: local("Translate", "翻译")
+        default: label
+        }
+    }
+
     var symbol: String {
         switch self {
         case .region: "viewfinder"
@@ -195,8 +205,10 @@ public final class CaptureController {
             return
         }
         run {
-            try await self.wait(seconds: self.delay)
             if mode == .display {
+                // Full screen skips the overlay, so only this mode waits before it starts.
+                // Every other mode shows the delay in the toolbar and waits after selection.
+                try await self.wait(seconds: self.delay)
                 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
                 try Task.checkCancellation()
                 guard let display = content.displays.first(where: { $0.displayID == NSScreen.atMouse?.displayID }) else {
@@ -272,6 +284,7 @@ public final class CaptureController {
     private func select(_ mode: CaptureMode) async throws {
         let picker = CapturePicker(mode: mode, cursor: includesCursor, shadow: includesShadow)
         picker.shortcutLabel = shortcutLabel
+        picker.delay = CapturePicker.delays.contains(delay) ? delay : 0
         self.picker = picker
         picker.cancel = { [weak self] in self?.cancel() }
         picker.record = { [weak self] in self?.start(.record) }

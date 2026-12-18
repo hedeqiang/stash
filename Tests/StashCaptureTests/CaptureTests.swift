@@ -596,7 +596,7 @@ struct CapturePreview {
         _ = NSApplication.shared
         let picker = CapturePicker(mode: .window, cursor: true, shadow: false)
         picker.modes = [.region, .window, .display]
-        picker.actionTitle = local("Record", "录制")
+        picker.forRecording = true
         var count = 0
         let view = CaptureOverlay(picker: picker, size: size, image: try desktop(recording: false),
                                   candidates: []) { _, _, _ in count += 1 }
@@ -643,9 +643,19 @@ struct CapturePreview {
         let small = NSHostingView(rootView: CaptureTools(picker: picker, capture: {}, compact: true))
         #expect(small.fittingSize.width < 510)
         let normal = NSHostingView(rootView: CaptureTools(picker: picker, capture: {}))
-        #expect(normal.fittingSize.width < 760)
-        let bounds = CGRect(origin: .zero, size: size)
+        #expect(normal.fittingSize.width < CaptureTools.compactWidth - 40)
+        // Switching modes or cycling the delay must never resize the centered bar.
         let width = normal.fittingSize.width
+        for mode in picker.modes where mode != .record {
+            picker.mode = mode
+            for _ in CapturePicker.delays {
+                picker.cycleDelay()
+                normal.layoutSubtreeIfNeeded()
+                #expect(normal.fittingSize.width == width, "\(mode) · \(picker.delay)")
+            }
+        }
+        picker.mode = .window
+        let bounds = CGRect(origin: .zero, size: size)
         let bar = CGSize(width: width, height: 48)
         let bottom = CGRect(x: 510, y: 650, width: 390, height: 212)
         #expect(CaptureDecoration.toolbarInset(in: bounds, size: bar, avoiding: bottom) == 800)
