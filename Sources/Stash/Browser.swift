@@ -86,6 +86,7 @@ final class Browser: ObservableObject {
     @Published private(set) var items: [Entry] = []
     @Published var selection: UUID?
     @Published var boards: [Board] = []
+    @Published private(set) var counts = [Filter: Int]()
     @Published var queue: [UUID] = []
     @Published var queuing = false
     @Published var multi = Set<UUID>()
@@ -122,6 +123,8 @@ final class Browser: ObservableObject {
     func reload(reset: Bool = false) {
         do {
             boards = try store.boards()
+            let totals = try store.counts()
+            if counts != totals { counts = totals }
             if reset { count = library ? 500 : 100; multi.removeAll() }
             let filtered = try store.list(query, limit: count + 1, filter: filter)
             hasMore = filtered.count > count

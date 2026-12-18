@@ -23,6 +23,7 @@ import Testing
         ]
         for (filter, expected) in cases {
             let entries = try store.list("sam", filter: filter)
+            #expect(try store.counts()[filter] == expected.count)
             #expect(Set(entries.map(\.kind)) == expected)
             let page = try store.list("eensh", limit: 1, filter: filter)
             #expect(page == Array(entries.prefix(1)))
@@ -30,6 +31,8 @@ import Testing
         }
         #expect(try store.list("文识", filter: .ocr).count == 1)
         try store.removeBoard(board.id)
+        #expect(try store.counts()[.board(board.id)] == nil)
+        #expect(try store.counts()[.all] == Kind.allCases.count)
         #expect(try store.list(filter: .board(board.id)).isEmpty)
     }
 }

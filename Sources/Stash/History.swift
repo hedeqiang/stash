@@ -72,6 +72,7 @@ final class History {
     private let files = FileManager.default
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private var cachedCounts: (revision: Int32, values: [Filter: Int])?
 
     init(root: URL) throws {
         self.root = root
@@ -149,6 +150,48 @@ final class History {
 
     func item(_ id: UUID) throws -> Entry? {
         try fetch("SELECT data FROM entries WHERE id=?", [id.uuidString]).first
+    }
+
+    /// Sidebar totals cover the whole library, even when only its first page is loaded.
+    /// History owns one SQLite connection. A search or a focus change reuses its totals.
+    func counts() throws -> [Filter: Int] {
+        let revision = sqlite3_total_changes(db)
+        if let cachedCounts, cachedCounts.revision == revision { return cachedCounts.values }
+        var values = [Filter: Int]()
+        func grouped(_ statement: String, _ add: @escaping (String, Int) -> Void) throws {
+            try run(statement) { row in
+                guard let text = sqlite3_column_text(row, 0) else { return }
+                add(String(cString: text), Int(sqlite3_column_int64(row, 1)))
+            }
+        }
+        try grouped("SELECT json_extract(CAST(data AS TEXT),'$.kind'), count(*) FROM entries GROUP BY 1") { raw, count in
+            guard let kind = Kind(rawValue: raw) else { return }
+            values[.all, default: 0] += count
+            if kind.isPicture { values[.captures, default: 0] += count }
+            if !kind.isCapture && kind != .translation { values[.clipboard, default: 0] += count }
+            if kind.isText { values[.text, default: 0] += count }
+            switch kind {
+            case .recording: values[.recordings] = count
+            case .translation: values[.translations] = count
+            case .link: values[.links] = count
+            case .color: values[.colors] = count
+            case .file: values[.files] = count
+            default: break
+            }
+        }
+        try grouped("SELECT json_extract(CAST(data AS TEXT),'$.source'), count(*) FROM entries GROUP BY 1") {
+            values[.source($0)] = $1
+        }
+        try grouped("SELECT p.value, count(*) FROM entries e, json_each(CAST(e.data AS TEXT),'$.boards') p WHERE e.pinned=1 GROUP BY p.value") {
+            if let id = UUID(uuidString: $0) { values[.board(id)] = $1 }
+        }
+        for (filter, condition) in [(Filter.favorites, "'$.favorite')=1"), (.ocr, "'$.ocr')!=''")] {
+            try run("SELECT count(*) FROM entries WHERE json_extract(CAST(data AS TEXT), " + condition) {
+                values[filter] = Int(sqlite3_column_int64($0, 0))
+            }
+        }
+        cachedCounts = (revision, values)
+        return values
     }
 
     func list(_ query: String = "", limit: Int = 200, filter: Filter = .all) throws -> [Entry] {
