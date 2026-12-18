@@ -2,4 +2,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source Scripts/toolchain.sh
-swift test --build-system native --disable-xctest "$@"
+if [[ "$(xcode-select -p)" == /Library/Developer/CommandLineTools ]]; then
+    clt=/Library/Developer/CommandLineTools
+    frameworks="$clt/Library/Developer/Frameworks"
+    swift test --build-system native --disable-xctest \
+        -Xswiftc -F -Xswiftc "$frameworks" \
+        -Xswiftc -plugin-path -Xswiftc "$clt/usr/lib/swift/host/plugins/testing" \
+        -Xlinker -F -Xlinker "$frameworks" \
+        -Xlinker -rpath -Xlinker "$frameworks" \
+        -Xlinker -rpath -Xlinker "$clt/Library/Developer/usr/lib" "$@"
+else
+    swift test --disable-xctest "$@"
+fi
