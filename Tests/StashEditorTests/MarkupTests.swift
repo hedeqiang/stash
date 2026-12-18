@@ -672,6 +672,16 @@ private func fieldEditor(_ window: NSWindow) throws -> NSTextView {
     #expect(session.selection == nil)
     #expect(session.tool == .rectangle)
     #expect(session.annotations.count == 1)
+
+    // With the Text tool, clicking an existing label edits it.
+    var label = Layer(tool: .text, points: [CGPoint(x: 120, y: 80), CGPoint(x: 200, y: 104)])
+    label.label = "Note"
+    session.edit { $0.put(label) }
+    try press(window, kVK_ANSI_T, "t")
+    canvas.mouseDown(with: try mouse(.leftMouseDown, CGPoint(x: 150, y: 90)))
+    #expect(session.editingTextID == label.id)
+    #expect(canvas.inlineTextField?.stringValue == "Note")
+    #expect(session.annotations.count == 2)
 }
 
 @MainActor

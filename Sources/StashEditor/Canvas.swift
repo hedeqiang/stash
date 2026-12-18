@@ -325,6 +325,12 @@ final class MarkupCanvas: NSView, NSTextFieldDelegate {
                 if event.clickCount == 2 && hit.tool == .text { session.askText(hit) }
                 else { drag = .move(hit, p) }
             }
+        } else if session.tool == .text, let label = session.annotations.reversed().first(where: {
+            $0.visible && $0.tool == .text && $0.box.contains(p)
+        }) {
+            // The Text tool edits a label it lands on instead of stacking a new one.
+            session.selection = label.id
+            session.askText(label)
         } else if view.crop.contains(p) {
             if session.tool == .text || session.tool == .counter {
                 session.add(at: p)
