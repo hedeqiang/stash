@@ -1,0 +1,165 @@
+import AVFoundation
+import SwiftUI
+
+/// A single result column. A new request always has a new generation, even
+/// when a third-party source keeps emitting events after cancellation.
+@Observable @MainActor
+final class TranslationResult {
+    let system = SystemEngine()
+    private(set) var text = ""
+    private(set) var pending = false
+    private(set) var complete = false
+    private(set) var failure: String?
+    private(set) var fallback = false
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var generation = UUID()
+
+    func run(_ request: TranslationRequest, preferences: TranslationPreferences, provider: String,
+             onSuccess: @escaping (String, String) -> Void) {
+        reset()
+        pending = true
+        let id = generation
+        task = Task { [self] in
+            defer { if id == generation { pending = false } }
+            let append: @MainActor (String) -> Void = { [weak self] chunk in
+                guard let self, self.generation == id, self.pending, !Task.isCancelled else { return }
+                self.text += chunk
+            }
+            do {
+                do {
+                    let engine = try preferences.engine(id: provider, system: system)
+                    try await engine.translate(request, receive: append)
+                    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationFailure.empty }
+                } catch {
+                    try Task.checkCancellation()
+                    guard provider != "apple", preferences.options.fallback else { throw error }
+                    fallback = true
+                    text = ""
+                    try await system.translate(request, receive: append)
+                }
+                try Task.checkCancellation()
+                guard id == generation else { return }
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationFailure.empty }
+                complete = true
+                if preferences.options.save { onSuccess(request.text, text) }
+            } catch {
+                guard id == generation, !Task.isCancelled else { return }
+                text = ""
+                if provider == "apple" || fallback {
+                    failure = error.localizedDescription + " " + localized("Check language packs or switch services.", "请检查语言包或切换服务。")
+                } else {
+                    failure = (error as? TranslationFailure)?.localizedDescription
+                        ?? localized("Service unavailable. Try again or switch services.", "服务不可用，请重试或切换服务。")
+                }
+            }
+        }
+    }
+
+    func reset() {
+        generation = UUID()
+        task?.cancel()
+        task = nil
+        text = ""
+        failure = nil
+        pending = false
+        complete = false
+        fallback = false
+    }
+}
+
+@Observable @MainActor
+final class TranslationWorkspace {
+    let preferences: TranslationPreferences
+    let result = TranslationResult()
+    let comparison = TranslationResult()
+    let isSelection: Bool
+    var sourceText: String
+    var editing: Bool
+    var source = ""
+    var target = ""
+    var provider: String
+    var compareWith: String?
+    var prompt = Prompt.translate
+    var notice: String?
+    var consent: TranslationPreferences.Choice?
+    private let onSave: (String, String) -> Void
+    @ObservationIgnored private var speech: AVSpeechSynthesizer?
+
+    init(preferences: TranslationPreferences, text: String, isSelection: Bool,
+         onSave: @escaping (String, String) -> Void) {
+        self.preferences = preferences
+        sourceText = text
+        editing = text.isEmpty
+        self.isSelection = isSelection
+        self.onSave = onSave
+        provider = preferences.defaultID
+    }
+
+    var detected: String { source.isEmpty ? TranslationRequest.detect(sourceText) : source }
+
+    var destination: String {
+        if !target.isEmpty { return target }
+        let options = preferences.options
+        return TranslationRequest.destination(from: detected, preferred: options.preferred, reverse: options.reverse, swap: options.swap)
+    }
+
+    func request() {
+        reset()
+        guard !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            editing = true
+            return
+        }
+        editing = false
+        let options = preferences.options
+        let ids = [provider, compareWith].compactMap { $0 }
+        for id in ids {
+            guard let choice = preferences.choices.first(where: { $0.id == id }) else {
+                notice = localized("Service disabled. Choose another service.", "该服务已关闭，请切换服务。")
+                return
+            }
+            if choice.destination != nil && options.ask && !options.accepted.contains(id) {
+                consent = choice
+                return
+            }
+        }
+        let mode = provider == "apple" && compareWith == nil ? Prompt.translate : prompt
+        let custom = options.prompts[mode.rawValue] ?? ""
+        let instruction = custom.isEmpty ? mode.instruction : custom
+        let request = TranslationRequest(text: sourceText, source: detected, target: destination, prompt: instruction)
+        result.run(request, preferences: preferences, provider: provider, onSuccess: onSave)
+        if let compareWith {
+            comparison.run(request, preferences: preferences, provider: compareWith, onSuccess: onSave)
+        }
+    }
+
+    func allow(_ choice: TranslationPreferences.Choice) {
+        guard preferences.choices.contains(where: { $0.id == choice.id && $0.destination == choice.destination }) else { return }
+        preferences.options.accepted.insert(choice.id)
+        request()
+    }
+
+    func save(_ text: String) {
+        onSave(sourceText, text)
+        notice = localized("Saved to Shelf", "已存入 Shelf")
+    }
+
+    func speak(_ text: String, language: String) {
+        if let speech, speech.isSpeaking {
+            speech.stopSpeaking(at: .immediate)
+            return
+        }
+        let synthesizer = speech ?? AVSpeechSynthesizer()
+        speech = synthesizer
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: language)
+        synthesizer.speak(utterance)
+    }
+
+    func reset() {
+        consent = nil
+        notice = nil
+        result.reset()
+        comparison.reset()
+        speech?.stopSpeaking(at: .immediate)
+    }
+}
