@@ -36,6 +36,44 @@ struct LinkPreviewTests {
         #expect(Entry.safeLabel("Release notes") == "Release notes")
     }
 
+    @Test func previewSearchFollowsTheVisibleCardAndNeverWritesMetadataToHistory() async throws {
+        let name = UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = try History(root: root)
+        let item = try store.insert(link("https://example.org/%E5%B0%81%E9%9D%A2"))
+        #expect(try store.list("封面").first?.id == item.id)
+        var requests = 0
+        store.linkPreviews.connect(defaults) { _ in
+            requests += 1
+            return LinkMetadata(title: "独家访谈", summary: "Typography Guide")
+        }
+        let shelf = Browser(store), library = Browser(store)
+        library.filter = .links
+        library.query = "  tYpography "
+        shelf.query = "访谈"
+        #expect(requests == 0 && shelf.items.isEmpty && library.items.isEmpty)
+        store.linkPreviews.request(item, manual: true)
+        for _ in 0..<100 where shelf.items.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(shelf.selected?.text == item.text)
+        #expect(library.items.map(\.id) == [item.id])
+        #expect(try store.list("访谈").isEmpty)
+        #expect(try store.item(item.id)?.detail == item.detail)
+        let other = try store.insert(Entry(kind: .text, text: "独家访谈", source: "Notes"))
+        shelf.reload()
+        #expect(shelf.items.map(\.id) == [other.id, item.id])
+        #expect(try store.list("访谈", limit: 1, previewMatches: [item.id]).first?.id == other.id)
+        shelf.filter = .text
+        #expect(shelf.items.map(\.id) == [other.id])
+        store.linkPreviews.clear()
+        #expect(library.items.isEmpty && library.selection == nil)
+        #expect(requests == 1)
+    }
+
     @Test func networkOffByDefaultAndOnlyVisibleEligibleLinksLoadOnce() async throws {
         let name = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))

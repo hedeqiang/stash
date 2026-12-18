@@ -47,7 +47,11 @@ struct Entry: Identifiable, Codable, Equatable {
         }
     }
     var displayFile: String { edited ? "rendered.png" : filename }
-    var search: String { [text, original, source, ocr, detail].joined(separator: " ").lowercased() }
+    var search: String {
+        var fields = [text, original, source, ocr, detail]
+        if kind == .link && detail.isEmpty { fields.append(displayTitle) }
+        return fields.joined(separator: " ").lowercased()
+    }
     var title: String {
         let first = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         return first.isEmpty ? kind.title : String(first.prefix(96))
@@ -196,7 +200,8 @@ final class History {
         return values
     }
 
-    func list(_ query: String = "", limit: Int = 200, filter: Filter = .all) throws -> [Entry] {
+    func list(_ query: String = "", limit: Int = 200, filter: Filter = .all,
+              previewMatches: [UUID] = []) throws -> [Entry] {
         var predicates = [String]()
         var args = [Any]()
         func matchKinds(_ kinds: [Kind]) {
@@ -227,12 +232,15 @@ final class History {
         if !term.isEmpty {
             // Match a token prefix first. Check literal infixes for CJK, URLs, and punctuation
             // only on remaining candidate rows, and stop once the current page is full.
+            let ids = Array(repeating: "?", count: previewMatches.count).joined(separator: ",")
+            let preview = ids.isEmpty ? "" : " OR entries.id IN (\(ids))"
             predicates.append("""
               (rowid IN (SELECT rowid FROM search WHERE search MATCH ?)
-               OR EXISTS (SELECT 1 FROM search WHERE search.rowid=entries.rowid AND instr(body,?) > 0))
+               OR EXISTS (SELECT 1 FROM search WHERE search.rowid=entries.rowid AND instr(body,?) > 0)\(preview))
               """)
             let literal = "\"" + term.replacingOccurrences(of: "\"", with: "\"\"") + "\"*"
             args += [literal, term]
+            args.append(contentsOf: previewMatches.map(\.uuidString))
         }
         let clause = predicates.isEmpty ? "" : " WHERE " + predicates.joined(separator: " AND ")
         return try fetch("SELECT data FROM entries" + clause + " ORDER BY stamp DESC LIMIT ?", args + [limit])

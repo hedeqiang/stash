@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 extension Entry {
@@ -54,6 +55,16 @@ final class LinkPreviews: ObservableObject {
     private var completed = [UUID]()
     @Published private var rows = [UUID: (url: URL, state: State)]()
     @Published private(set) var automatic = false
+    let searchChanged = PassthroughSubject<Void, Never>()
+    private var labels = [UUID: String]()
+
+    // Network metadata has the same lifetime as its preview. Only matching IDs
+    // go to SQLite, keeping the page title and summary out of the history file.
+    func matches(_ query: String) -> [UUID] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !term.isEmpty else { return [] }
+        return labels.compactMap { $0.value.contains(term) ? $0.key : nil }
+    }
 
     func connect(_ defaults: UserDefaults, loader: @escaping Loader = { try await LinkMetadataLoader.load($0) }) {
         self.defaults = defaults
@@ -114,7 +125,13 @@ final class LinkPreviews: ObservableObject {
                     $0 == LinkMetadata() ? nil : State.loaded($0)
                 } ?? .failed)
                 self.completed.append(job.id)
+                if let result {
+                    let text = [result.title, result.summary].compactMap(Entry.safeLabel)
+                        .joined(separator: "\n").lowercased()
+                    if !text.isEmpty { self.labels[job.id] = text }
+                }
                 self.trimCache()
+                self.searchChanged.send()
                 self.drain()
             }
             running[job.id] = (job.token, task)
@@ -131,7 +148,10 @@ final class LinkPreviews: ObservableObject {
             if bytes > 12 * 1024 * 1024 || retained == 64 { break }
             retained += 1
         }
-        for id in completed.prefix(completed.count - retained) { rows[id] = nil }
+        for id in completed.prefix(completed.count - retained) {
+            rows[id] = nil
+            labels[id] = nil
+        }
         completed.removeFirst(completed.count - retained)
     }
 
@@ -140,6 +160,7 @@ final class LinkPreviews: ObservableObject {
         waiting.removeAll { $0.id == id }
         completed.removeAll { $0 == id }
         rows[id] = nil
+        if labels.removeValue(forKey: id) != nil { searchChanged.send() }
     }
 
     func discard(_ ids: Set<UUID>) {
@@ -153,6 +174,8 @@ final class LinkPreviews: ObservableObject {
         waiting.removeAll()
         completed.removeAll()
         rows.removeAll()
+        labels.removeAll()
+        searchChanged.send()
     }
 
     deinit { for job in running.values { job.task.cancel() } }

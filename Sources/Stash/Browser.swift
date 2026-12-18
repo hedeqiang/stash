@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -139,7 +140,17 @@ final class Browser: ObservableObject {
         return selected
     }
     private var count = 100
-    init(_ store: History) { self.store = store; reload(reset: true) }
+    private var previewSearch: AnyCancellable?
+    init(_ store: History) {
+        self.store = store
+        reload(reset: true)
+        previewSearch = store.linkPreviews.searchChanged.sink { [weak self] in
+            guard let self, !query.isEmpty else { return }
+            let matches = self.store.linkPreviews.matches(query)
+            if matches != previewMatches { reload() }
+        }
+    }
+    private var previewMatches = [UUID]()
 
     func reload(reset: Bool = false) {
         do {
@@ -151,7 +162,8 @@ final class Browser: ObservableObject {
                 multi.removeAll()
                 resetNavigation()
             }
-            let filtered = try store.list(query, limit: count + 1, filter: filter)
+            previewMatches = store.linkPreviews.matches(query)
+            let filtered = try store.list(query, limit: count + 1, filter: filter, previewMatches: previewMatches)
             hasMore = filtered.count > count
             items = Array(filtered.prefix(count))
             if !multi.isEmpty { multi.formIntersection(items.map(\.id)) }
