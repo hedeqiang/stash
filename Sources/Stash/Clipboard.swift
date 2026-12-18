@@ -262,6 +262,19 @@ final class Clipboard {
         self.board = board
         stamp = board.changeCount
     }
+
+    // Scrollbars, menu tracking and drags can hold the run loop outside its
+    // default mode for seconds. Continue sampling, but stay out of modal alerts.
+    static func monitor(_ tick: @escaping @MainActor () -> Void) -> Timer {
+        let timer = Timer(timeInterval: 0.25, repeats: true) { _ in
+            MainActor.assumeIsolated { tick() }
+        }
+        timer.tolerance = 0.04
+        RunLoop.main.add(timer, forMode: .default)
+        RunLoop.main.add(timer, forMode: .eventTracking)
+        return timer
+    }
+
     var hasPending: Bool { pending != nil }
     var changed: Bool { board.changeCount != stamp }
     func reset() { stamp = board.changeCount; pending = nil }

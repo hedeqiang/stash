@@ -246,3 +246,68 @@ import Testing
     #expect(board.setData(dragData, forType: .color))
     #expect(ClipboardValue.read(board, source: "Drop")?.entry.text == entry.text)
 }
+
+@MainActor @Test func trackedEventsDoNotStallClipboardToShelfDelivery() throws {
+    _ = NSApplication.shared
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let clipboard = Clipboard(board: board)
+    try temporaryHistory { history in
+        let browser = Browser(history)
+        let timer = Clipboard.monitor {
+            guard let value = clipboard.poll(source: "Synthetic", ignored: false) else { return }
+            do {
+                try history.insert(value.entry, payload: value.payload)
+                browser.reload(reset: true)
+            } catch { Issue.record(error) }
+        }
+        defer { timer.invalidate() }
+        let clock = ContinuousClock()
+        for (n, mode) in [RunLoop.Mode.eventTracking, .eventTracking, .default, .eventTracking].enumerated() {
+            let text = "触发 \(n)"
+            board.clearContents()
+            board.setString(text, forType: .string)
+            let start = clock.now
+            let limit = Date(timeIntervalSinceNow: 1.5)
+            while browser.selected?.text != text && Date() < limit {
+                _ = RunLoop.main.run(mode: mode, before: Date(timeIntervalSinceNow: 0.01))
+            }
+            let time = start.duration(to: clock.now)
+            print("Private pasteboard to Shelf · \(mode.rawValue) · \(time)")
+            try #require(browser.selected?.text == text)
+            #expect(browser.items.count == n + 1)
+            if ProcessInfo.processInfo.environment["STASH_LIBRARY_BENCHMARK"] == "1" {
+                #expect(time < .milliseconds(500))
+            }
+        }
+    }
+}
+
+@MainActor @Test func appKitTextViewsAcceptStashRichPlainAndLinkRepresentations() throws {
+    _ = NSApplication.shared
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let clipboard = Clipboard(board: board)
+    let word = "Stash 测试"
+    let attributed = NSAttributedString(string: word, attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
+    let rtf = try attributed.data(from: NSRange(location: 0, length: attributed.length),
+                                  documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+    try temporaryHistory { history in
+        let rich = try history.insert(Entry(kind: .rich, text: word, source: "Example"), payload: rtf)
+        let link = try history.insert(Entry(kind: .link, text: "https://example.org/page?q=one#section",
+                                            source: "Browser", detail: "Page title"))
+        for (entry, plain, richTarget) in [(rich, false, true), (rich, true, true), (rich, false, false),
+                                           (link, false, false), (link, true, true)] {
+            let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 420, height: 100))
+            editor.isRichText = richTarget
+            editor.string = "begin ... end"
+            editor.setSelectedRange(NSRange(location: 6, length: 3))
+            try #require(clipboard.write(entry, url: history.url(entry), plain: plain))
+            try #require(editor.readSelection(from: board))
+            #expect(editor.string == "begin " + entry.text + " end")
+            let underline = (editor.textStorage?.attribute(.underlineStyle, at: 6, effectiveRange: nil) as? Int) ?? 0
+            #expect((underline != 0) == (entry.kind == .rich && !plain && richTarget))
+            #expect(!clipboard.changed)
+        }
+    }
+}

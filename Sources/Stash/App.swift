@@ -117,10 +117,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             name: NSWorkspace.didActivateApplicationNotification, object: nil)
         shortcuts.start()
         if !shortcuts.conflicts.isEmpty { panels.notify(L("Some shortcuts are in use. Open Settings → Shortcuts.", "部分快捷键已被占用，请在设置 → 快捷键中更改。")) }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
-        timer?.tolerance = 0.04
+        timer = Clipboard.monitor { [weak self] in self?.tick() }
         tick()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self, self.monitoring, !self.model.library, let screen = NSScreen.main else { return }
