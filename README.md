@@ -13,7 +13,7 @@ Stash 是一款开源的 macOS 菜单栏工具。截图、录屏、剪贴板历�
 
 Stash 支持 macOS 15 及以上版本，包括 Apple 芯片和 Intel Mac。预览版使用项目自签证书，未经 Apple 公证，不包含 iCloud 权限。首次打开可能被系统拦截，请先核对签名和校验和，并阅读 [Apple 的安全说明](https://support.apple.com/zh-cn/102445)。无需安装证书。
 
-[下载 0.1.0-beta.1 通用版 ZIP](https://github.com/hedeqiang/stash/releases/download/v0.1.0-beta.1/Stash-0.1.0-beta.1.zip) · [发布页与校验和](https://github.com/hedeqiang/stash/releases/tag/v0.1.0-beta.1) · [预览版说明](Docs/PREVIEW.md)
+[下载 0.1.0-beta.2 通用版 ZIP](https://github.com/hedeqiang/stash/releases/download/v0.1.0-beta.2/Stash-0.1.0-beta.2.zip) · [发布页与校验和](https://github.com/hedeqiang/stash/releases/tag/v0.1.0-beta.2) · [预览版说明](Docs/PREVIEW.md)
 
 ### 使用 Homebrew
 
@@ -24,7 +24,7 @@ brew tap hedeqiang/tap
 brew install --cask --require-sha hedeqiang/tap/stash
 ```
 
-Homebrew 验证下载文件的 SHA-256。macOS 会另行检查应用的签名和公证状态。
+已安装的用户可运行 `brew update`，再运行 `brew upgrade --cask hedeqiang/tap/stash`。Homebrew 验证下载文件的 SHA-256。macOS 会另行检查应用的签名和公证状态。
 
 ### 从源码构建
 
@@ -68,7 +68,7 @@ open dist/Stash.app
 
 - 初次启动可选择是否记录剪贴板。历史和媒体默认保存在 `~/Library/Application Support/Stash/`。默认保留 30 天，固定板条目免于到期清理。可按需读取、暂停、跳过下一次复制或忽略指定应用。
 - Stash 跳过标为隐藏或临时的内容。来源应用未标记的密码和验证码仍可能进入历史。标注保留原图和图层，请只分发检查过的导出件。
-- 屏幕截图和录制需屏幕录制权限。自动粘贴和划词依赖辅助功能。麦克风、摄像头按需授权。系统翻译首次使用可能要下载语言包。
+- 屏幕截图和录制需屏幕录制权限。自动粘贴和划词依赖辅助功能。在首次引导或「设置 → 隐私」中，可将 Stash.app 拖入这两项的系统权限列表，再手动打开开关。[查看拖拽指引](Docs/GUIDE.md#设置系统权限)。麦克风、摄像头按需授权。系统翻译首次使用可能要下载语言包。
 - 模型翻译、iCloud 同步、分享和诊断默认关闭。开启模型翻译后，原文会发送到你选定的接口。密钥存入钥匙串。iCloud 需要具有相应权限的签名版本。分享使用自己的 S3 或 R2 存储，链接过期后仍需按存储策略清理对象。
 
 ## 开发与反馈

@@ -9,7 +9,7 @@
 先运行验证任务，确认测试、双架构构建、证书比对、签名、权限、压缩包和 Cask 校验均通过。发布时把 publish 改为 true。发布任务会确保 main 仍指向受测提交。已发布的标签不可复用。
 
 ```sh
-gh workflow run preview.yml --ref main -f tag=v0.1.0-beta.1 -f publish=false
+gh workflow run preview.yml --ref main -f tag=v0.1.0-beta.2 -f publish=false
 ```
 
 GitHub 只在签名步骤将凭据传入临时钥匙串。预览包会标记为 prerelease，不占用 Latest。预览包没有 Apple 公证票据，不能用于确认 Developer ID、CloudKit、签名升级或 Gatekeeper 放行。分发说明见[预览版说明](PREVIEW.md)。
