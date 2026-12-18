@@ -92,6 +92,40 @@ struct PanelTests {
         }
     }
 
+    @Test func finderSelectionPreservesLongUnicodePathsAndTheEntireFileGroup() throws {
+        _ = NSApplication.shared
+        try temporaryHistory { store in
+            let names = [String(repeating: "设计稿", count: 22) + " #1.pdf", "方案\n第二版 🎨.png"]
+            let files = names.map { store.root.appendingPathComponent($0) }
+            for file in files { try Data([1]).write(to: file) }
+            let entry = try store.insert(Entry(kind: .file, text: files.map(\.path).joined(separator: "\n"), source: "Finder"),
+                                         payload: JSONEncoder().encode(files))
+            #expect(files[0].path.count > 96 && entry.title != files[0].path)
+            let panels = Panels()
+            var selections = [[URL]](), alerts = [String]()
+            panels.notificationHandler = { alerts.append($0) }
+            @MainActor func reveal() { panels.revealFiles(entry, store: store) { selections.append($0) } }
+            reveal()
+            #expect(selections == [files] && alerts.isEmpty)
+
+            try FileManager.default.removeItem(at: files[1])
+            reveal()
+            #expect(selections == [files] && alerts.count == 1)
+            try Data([2]).write(to: files[1])
+            reveal()
+            #expect(selections == [files, files] && alerts.count == 1)
+
+            // A shortened but decodable manifest must not reveal a subset.
+            try JSONEncoder().encode([files[0]]).write(to: store.url(entry))
+            reveal()
+            #expect(selections.count == 2 && alerts.count == 2)
+            try store.delete([entry.id])
+            reveal()
+            #expect(selections.count == 2 && alerts.count == 3)
+            #expect(alerts.allSatisfy { !$0.isEmpty && !$0.contains(store.root.path) })
+        }
+    }
+
     @Test func previewKeysUseTheDisplayedItemAndPreserveTextSelectionAndQueue() throws {
         _ = NSApplication.shared
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)

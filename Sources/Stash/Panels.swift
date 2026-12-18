@@ -158,7 +158,11 @@ final class Panels {
                         Text(item.text).font(item.kind == .code ? .body.monospaced() : .body)
                     }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                 }
-                if item.kind == .file { Button(L("Reveal in Finder", "在访达中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.title)]) } }
+                if item.kind == .file {
+                    Button(L("Reveal in Finder", "在访达中显示")) { [weak self] in
+                        self?.revealFiles(item, store: store)
+                    }
+                }
             }
         }.padding().frame(width: size.width, height: size.height).background(Ink.base)
         let panel = FloatingPanel(view, size: size)
@@ -166,6 +170,19 @@ final class Panels {
         panel.isMovableByWindowBackground = true
         review = (panel, item)
         panel.makeKeyAndOrderFront(nil)
+    }
+
+    func revealFiles(_ item: Entry, store: History,
+                     select: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }) {
+        // Recheck at click time. A path can contain newlines, and the displayed
+        // title is truncated. Use the stored paths only to detect a partial manifest.
+        guard item.kind == .file, let files = ClipboardValue.files(at: store.url(item)),
+              files.map(\.path).joined(separator: "\n") == item.text else {
+            notify(L("Some files are unavailable. Nothing was opened in Finder.",
+                     "部分文件不可用，未在访达中打开。"))
+            return
+        }
+        select(files)
     }
 
     var notificationHandler: ((String) -> Void)?
