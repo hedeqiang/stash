@@ -1,74 +1,204 @@
-// Rebuild the application icon with: swift Scripts/icon.swift
+// Rebuild the Dock icon, Shelf badge and menu bar template with swift Scripts/icon.swift.
 import AppKit
+import ImageIO
+import UniformTypeIdentifiers
 
-let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".iconset")
-try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-defer { try? FileManager.default.removeItem(at: dir) }
-
-func paint() {
-    let tile = NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824), xRadius: 186, yRadius: 186)
-    NSGraphicsContext.saveGraphicsState()
-    let shadow = NSShadow()
-    shadow.shadowOffset = NSSize(width: 0, height: -13)
-    shadow.shadowBlurRadius = 25
-    shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
-    shadow.set()
-    NSColor.systemOrange.setFill()
-    tile.fill()
-    NSGraphicsContext.restoreGraphicsState()
-    let top = NSColor(srgbRed: 1, green: 0.52, blue: 0.23, alpha: 1)
-    let bottom = NSColor(srgbRed: 0.82, green: 0.21, blue: 0.05, alpha: 1)
-    NSGradient(starting: bottom, ending: top)?.draw(in: tile, angle: 75)
-    NSColor.white.withAlphaComponent(0.25).setStroke()
-    tile.lineWidth = 5
-    tile.stroke()
-
-    NSGraphicsContext.saveGraphicsState()
-    shadow.shadowColor = NSColor(srgbRed: 0.48, green: 0.08, blue: 0, alpha: 0.38)
-    shadow.shadowBlurRadius = 12
-    shadow.shadowOffset = NSSize(width: 0, height: -7)
-    shadow.set()
-    NSColor.white.setStroke()
-    for quarter in 0..<4 {
-        var transform = AffineTransform()
-        transform.translate(x: 512, y: 512)
-        transform.rotate(byDegrees: CGFloat(quarter) * 90)
-        let corner = NSBezierPath()
-        corner.move(to: NSPoint(x: 118, y: 261))
-        corner.line(to: NSPoint(x: 186, y: 261))
-        corner.curve(to: NSPoint(x: 261, y: 186), controlPoint1: NSPoint(x: 231, y: 261), controlPoint2: NSPoint(x: 261, y: 231))
-        corner.line(to: NSPoint(x: 261, y: 118))
-        corner.transform(using: transform)
-        corner.lineCapStyle = .round
-        corner.lineWidth = 55
-        corner.stroke()
-    }
-    for offset in [0, 1, 2] {
-        let w = 252 + CGFloat(offset * 33)
-        let y = 562 - CGFloat(offset * 94)
-        let card = NSBezierPath(roundedRect: NSRect(x: 512 - w/2, y: y, width: w, height: 82), xRadius: 30, yRadius: 30)
-        NSColor.white.withAlphaComponent(0.65 + CGFloat(offset) * 0.175).setFill()
-        card.fill()
-    }
-    NSGraphicsContext.restoreGraphicsState()
+private let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+private let white = color(0xFFFFFF)
+private func color(_ rgb: Int, _ alpha: CGFloat = 1) -> CGColor {
+    let components = [16, 8, 0].map { CGFloat((rgb >> $0) & 255) / 255 } + [alpha]
+    return CGColor(colorSpace: sRGB, components: components)!
 }
 
-for size in [16, 32, 128, 256, 512] {
-    for scale in [1, 2] {
-        let pixels = size * scale
-        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-        NSGraphicsContext.current?.cgContext.scaleBy(x: CGFloat(pixels)/1024, y: CGFloat(pixels)/1024)
-        paint()
-        NSGraphicsContext.restoreGraphicsState()
-        let file = "icon_\(size)x\(size)" + (scale == 1 ? "" : "@2x") + ".png"
-        try bitmap.representation(using: .png, properties: [:])!.write(to: dir.appendingPathComponent(file))
+private func gradient(
+    _ context: CGContext, _ shape: CGPath, _ stops: [(CGFloat, CGColor)],
+    from: CGPoint, to: CGPoint
+) {
+    context.saveGState()
+    context.addPath(shape)
+    context.clip(using: .evenOdd)
+    let gradient = CGGradient(
+        colorsSpace: sRGB, colors: stops.map { $0.1 } as CFArray, locations: stops.map { $0.0 })!
+    context.drawLinearGradient(
+        gradient, start: from, end: to, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    context.restoreGState()
+}
+
+private func roundRect(_ rect: CGRect, _ radius: CGFloat) -> CGPath {
+    CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+}
+
+private func centeredSquare(_ size: CGFloat, _ r: CGFloat) -> CGPath {
+    roundRect(CGRect(x: -size / 2, y: -size / 2, width: size, height: size), r)
+}
+
+// Four continuous corners. The first Bézier joins the straight run tangentially.
+private func tilePath(_ size: CGFloat) -> CGPath {
+    let path = CGMutablePath()
+    let d = size / 2
+    path.move(to: CGPoint(x: 0, y: -d))
+    for i in 0..<4 {
+        let t = CGAffineTransform(rotationAngle: .pi * CGFloat(i) / 2)
+        func xy(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * d, y: y * d).applying(t) }
+        path.addLine(to: xy(0.32, -1))
+        path.addCurve(to: xy(0.79, -0.945), control1: xy(0.535, -1), control2: xy(0.68, -1))
+        path.addCurve(to: xy(0.945, -0.79), control1: xy(0.857, -0.9115), control2: xy(0.9115, -0.857))
+        path.addCurve(to: xy(1, -0.32), control1: xy(1, -0.68), control2: xy(1, -0.535))
+        path.addLine(to: xy(1, 0))
+    }
+    path.closeSubpath()
+    return path
+}
+
+private func paintBase(_ g: CGContext, side: CGFloat, detail: Bool) {
+    let tile = tilePath(side)
+    let d = side / 2
+    g.saveGState()
+    g.setShadow(
+        offset: CGSize(width: 0, height: -side * 0.018), blur: side * 0.032, color: color(0x291306, 0.28))
+    g.setFillColor(color(0xD65A26))
+    g.addPath(tile)
+    g.fillPath()
+    g.restoreGState()
+    gradient(
+        g, tile, [(0, color(0xFF884B)), (0.48, color(0xF4682C)), (1, color(0xD74915))],
+        from: .init(x: -d * 0.17, y: -d), to: .init(x: d * 0.17, y: d))
+    if detail {
+        let edge = tile.copy(
+            strokingWithWidth: side * 0.009, lineCap: .round, lineJoin: .round, miterLimit: 1)
+        g.saveGState()
+        g.addPath(tile)
+        g.clip()
+        gradient(
+            g, edge,
+            [
+                (0, color(0xFFF6DC, 0.58)), (0.26, color(0xFFF2D7, 0.18)), (0.8, color(0xDE4C15, 0.05)),
+                (1, color(0x981F00, 0.32)),
+            ],
+            from: .init(x: 0, y: -d), to: .init(x: 0, y: d))
+        g.restoreGState()
     }
 }
-let process = Process()
-process.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-process.arguments = ["-c", "icns", "-o", "Resources/Stash.icns", dir.path]
-try process.run()
-process.waitUntilExit()
-exit(process.terminationStatus)
+
+// Centered, in screen coordinates. Keep the aperture open even at 16 pixels.
+private func focus(_ size: CGFloat, _ weight: CGFloat, _ centre: CGFloat) -> CGPath {
+    let line = CGMutablePath()
+    let mid = size * 0.5 - weight * 0.5
+    let rad = size * 0.123
+    let end = centre == 0 ? size * 0.1875 : size * 0.171
+    for i in 0..<4 {
+        let t = CGAffineTransform(rotationAngle: .pi * CGFloat(i) / 2)
+        line.move(to: CGPoint(x: end, y: -mid), transform: t)
+        line.addLine(to: CGPoint(x: mid - rad, y: -mid), transform: t)
+        line.addArc(
+            tangent1End: .init(x: mid, y: -mid), tangent2End: .init(x: mid, y: -end), radius: rad,
+            transform: t)
+        line.addLine(to: CGPoint(x: mid, y: -end), transform: t)
+    }
+    let shape = CGMutablePath()
+    shape.addPath(line.copy(strokingWithWidth: weight, lineCap: .round, lineJoin: .round, miterLimit: 1))
+    if centre > 0 {
+        shape.addPath(centeredSquare(centre, centre * 0.212))
+        shape.addPath(centeredSquare(centre - weight * 2, centre * 0.052))
+    }
+    return shape
+}
+
+private func paintDock(_ g: CGContext, pixels: Int) {
+    let side = CGFloat(pixels)
+    g.translateBy(x: side / 2, y: side / 2)
+    g.scaleBy(x: 1, y: -1)
+    // Snap the frame and aperture to whole pixels at the two smallest sizes.
+    let glyph: CGPath
+    switch pixels {
+    case 16:
+        paintBase(g, side: 14, detail: false)
+        glyph = focus(10, 1, 4)
+    case 32:
+        paintBase(g, side: 26, detail: false)
+        glyph = focus(18, 2, 8)
+    default:
+        paintBase(g, side: side * 824 / 1024, detail: true)
+        glyph = focus(side * 544 / 1024, side * 64 / 1024, side * 240 / 1024)
+    }
+    g.saveGState()
+    if pixels >= 64 {
+        g.setShadow(
+            offset: CGSize(width: 0, height: -side * 0.008), blur: side * 0.012, color: color(0x8E2405, 0.32))
+    }
+    g.setFillColor(white)
+    g.addPath(glyph)
+    g.fillPath(using: .evenOdd)
+    g.restoreGState()
+    if pixels >= 64 {
+        gradient(
+            g, glyph, [(0, white), (0.55, white), (1, color(0xFFF5EA))],
+            from: .init(x: 0, y: -side / 4), to: .init(x: 0, y: side / 4))
+    }
+}
+
+private func writeDock(_ url: URL) throws {
+    let fm = FileManager.default
+    let dir = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".iconset")
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: dir) }
+
+    for points in [16, 32, 128, 256, 512] {
+        for scale in [1, 2] {
+            let pixels = points * scale
+            let name = "icon_\(points)x\(points)" + (scale == 2 ? "@2x" : "") + ".png"
+            let target = dir.appendingPathComponent(name)
+            let g = CGContext(
+                data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0, space: sRGB,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            paintDock(g, pixels: pixels)
+            let destination = CGImageDestinationCreateWithURL(
+                target as CFURL, UTType.png.identifier as CFString, 1, nil)!
+            CGImageDestinationAddImage(destination, g.makeImage()!, nil)
+            guard CGImageDestinationFinalize(destination) else {
+                throw CocoaError(.fileWriteUnknown, userInfo: [NSURLErrorKey: target])
+            }
+        }
+    }
+    let command = Process()
+    command.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
+    command.arguments = ["-c", "icns", "-o", url.path, dir.path]
+    try command.run()
+    command.waitUntilExit()
+    guard command.terminationStatus == 0 else {
+        throw CocoaError(.fileWriteUnknown, userInfo: [NSURLErrorKey: url])
+    }
+}
+
+private func writeVector(_ url: URL, side: CGFloat, draw: (CGContext) -> Void) throws {
+    var bounds = CGRect(x: 0, y: 0, width: side, height: side)
+    guard let pdf = CGContext(url as CFURL, mediaBox: &bounds, nil) else {
+        throw CocoaError(.fileWriteUnknown, userInfo: [NSURLErrorKey: url])
+    }
+    pdf.beginPDFPage(nil)
+    pdf.translateBy(x: side / 2, y: side / 2)
+    pdf.scaleBy(x: 1, y: -1)
+    draw(pdf)
+    pdf.endPDFPage()
+    pdf.closePDF()
+}
+
+let resources = URL(fileURLWithPath: "Resources", isDirectory: true)
+try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+try writeDock(resources.appendingPathComponent("Stash.icns"))
+
+try writeVector(resources.appendingPathComponent("StashBadge.pdf"), side: 30) { g in
+    g.setFillColor(color(0xD65A26))
+    g.addPath(centeredSquare(30, 8))
+    g.fillPath()
+    g.setFillColor(white)
+    g.addPath(focus(13.5, 1.5, 6))
+    g.fillPath(using: .evenOdd)
+}
+
+// The status item uses the open frame, tinted by AppKit via NSImage.isTemplate.
+try writeVector(resources.appendingPathComponent("StashStatusTemplate.pdf"), side: 20) { g in
+    g.setFillColor(color(0x000000))
+    g.addPath(focus(16, 2, 0))
+    g.fillPath()
+}

@@ -43,7 +43,9 @@ app.build_configurations.each do |config|
 end
 assets = project.new_group('Resources', 'Resources')
 assets.new_file('Info.plist')
-app.resources_build_phase.add_file_reference(assets.new_file('Stash.icns'))
+%w[Stash.icns StashBadge.pdf StashStatusTemplate.pdf].each do |name|
+  app.resources_build_phase.add_file_reference(assets.new_file(name))
+end
 app.resources_build_phase.add_file_reference(project.new_file('LICENSE'))
 project.new_file('Package.swift')
 project.new_file('README.md')

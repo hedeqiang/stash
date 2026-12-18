@@ -14,8 +14,10 @@
 		26A6BBDA03E6A070ACDC6BD883D061B3 /* ModelService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01D1208EB2C080148A08D9EAEBAEAE00 /* ModelService.swift */; };
 		28158C83956D7754BDD3725E32CD23F6 /* ImageFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7155EB33739965777404746FBCC95BFA /* ImageFormat.swift */; };
 		3061CDCEF24797D54343EE238AE586E9 /* ShelfSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23D450FC8F89EE31DB3BEBCCB264BD46 /* ShelfSync.swift */; };
+		34873EEC75BFB245F400018D /* StashBadge.pdf in Resources */ = {isa = PBXBuildFile; fileRef = 25AACF7BFC88F93707D13333 /* StashBadge.pdf */; };
 		3B85C67E9BA9D80DEED6A6CA8375E9D0 /* Diagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 103A6E3BFA071EC1E14FF3C2904331B4 /* Diagnostics.swift */; };
 		3D8A2CC174AE161C2DC58A8328BCA4F9 /* MovieEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DF9DA652AFE8DF80D8DDD2AC45C00A7 /* MovieEncoder.swift */; };
+		4072FAF27CB040F39B786293 /* Brand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5876741C16925E52F102BD5B /* Brand.swift */; };
 		4173ED6A7B7180D7CD69D3446D2256DA /* LosslessWebP.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87A769C3DC4819D632B2224081B550E2 /* LosslessWebP.swift */; };
 		463C993611C39F6CEF1FED1249D54B63 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58D53BEF826666E790ED3E09801C48B6 /* App.swift */; };
 		46A21C54909EB429E3814544287CD607 /* Demo.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4D0029D03F7BE37B0C5EC4678CFAAD4 /* Demo.swift */; };
@@ -31,6 +33,7 @@
 		6CF2C3D461857EF5D60227F6D9364D13 /* Shelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC7D87EDCF14D757F714A1077947A87 /* Shelf.swift */; };
 		717DBF61ECB7A03DF7C7ABE510C50DA7 /* Panels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CD8561CA524C44DFC3EDB8489628A4 /* Panels.swift */; };
 		730848B41EE0880EB78C556807AAE4CD /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B21C0197B149E91F3B30667FCA0FE2E /* Library.swift */; };
+		7391B6F0ECE213C105C99EDC /* StashStatusTemplate.pdf in Resources */ = {isa = PBXBuildFile; fileRef = A6C3580E5BB473883D25B376 /* StashStatusTemplate.pdf */; };
 		76D9C5EF9DFC9BB6E6263F133134315F /* LiveRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = F17B53119083FE7B78DFEF262250CEB0 /* LiveRecording.swift */; };
 		77E7309D60CAA26F78C59B4A39970F43 /* AssetPack.swift in Sources */ = {isa = PBXBuildFile; fileRef = 642F86C80D278A59EC74151613DDE668 /* AssetPack.swift */; };
 		7ED4A546D9DD1575C5B265F2F057C476 /* ShareController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90E9B8B03752735336A0BC7769625694 /* ShareController.swift */; };
@@ -121,6 +124,7 @@
 		158831FBDA4F739F71EDE99433C423CB /* TranslationWorkspace.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TranslationWorkspace.swift; sourceTree = "<group>"; };
 		1812632C0485D0A58B1C2EBC9402FFC6 /* Canvas.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Canvas.swift; sourceTree = "<group>"; };
 		23D450FC8F89EE31DB3BEBCCB264BD46 /* ShelfSync.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ShelfSync.swift; sourceTree = "<group>"; };
+		25AACF7BFC88F93707D13333 /* StashBadge.pdf */ = {isa = PBXFileReference; includeInIndex = 1; path = StashBadge.pdf; sourceTree = "<group>"; };
 		2749A577B32EC4CADD478DFA12AB756B /* Flows.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Flows.swift; sourceTree = "<group>"; };
 		29CA8B00321FF49E6F63995A438D93D3 /* RecordingViews.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RecordingViews.swift; sourceTree = "<group>"; };
 		2A02AEC2DDB07E61A5EE0B9018133B6E /* EditorView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = EditorView.swift; sourceTree = "<group>"; };
@@ -138,6 +142,7 @@
 		51C2A5EC5DBF4E65F5A478B52F30E735 /* libStashTranslation.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libStashTranslation.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		54F69AFEAEBC2F4BE70D51320244758B /* LICENSE */ = {isa = PBXFileReference; includeInIndex = 1; path = LICENSE; sourceTree = "<group>"; };
 		5831E646628202672DB8D9ABA3BA3B25 /* ModelEngine.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ModelEngine.swift; sourceTree = "<group>"; };
+		5876741C16925E52F102BD5B /* Brand.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Brand.swift; sourceTree = "<group>"; };
 		58D53BEF826666E790ED3E09801C48B6 /* App.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
 		596CF2CD381656C02745BB2F413DF430 /* TranslationSettings.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TranslationSettings.swift; sourceTree = "<group>"; };
 		5BA88D1984857D1B77FAF0DDA052C58A /* Stash.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Stash.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -158,6 +163,7 @@
 		93943ACCEBF5D8AF70BC2B502596403D /* Browser.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Browser.swift; sourceTree = "<group>"; };
 		991F409B5412F947598585EC637DBBED /* ServiceEditor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ServiceEditor.swift; sourceTree = "<group>"; };
 		A2F1D3DFC7BCEB3595DBAA3501B548D8 /* VideoOverlays.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VideoOverlays.swift; sourceTree = "<group>"; };
+		A6C3580E5BB473883D25B376 /* StashStatusTemplate.pdf */ = {isa = PBXFileReference; includeInIndex = 1; path = StashStatusTemplate.pdf; sourceTree = "<group>"; };
 		B0E74E791B2DF409A483EFB9FE66EB28 /* CaptureController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CaptureController.swift; sourceTree = "<group>"; };
 		B49A4900985EE67102B6465B224AF02A /* libStashShare.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libStashShare.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		C0BEF224326724F5CC0311BB96D34F99 /* TranslationEngine.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TranslationEngine.swift; sourceTree = "<group>"; };
@@ -244,6 +250,8 @@
 			children = (
 				038185D8330C53CB1553F45151C037FC /* Info.plist */,
 				4BFF3358350F624A1DD7221E0F62441F /* Stash.icns */,
+				25AACF7BFC88F93707D13333 /* StashBadge.pdf */,
+				A6C3580E5BB473883D25B376 /* StashStatusTemplate.pdf */,
 			);
 			name = Resources;
 			path = Resources;
@@ -373,6 +381,7 @@
 				DEC7D87EDCF14D757F714A1077947A87 /* Shelf.swift */,
 				4209754108940C2017DAC19D01441E34 /* Shortcuts.swift */,
 				3D4A96E38D334E5BE26743E8FE3D0B88 /* Update.swift */,
+				5876741C16925E52F102BD5B /* Brand.swift */,
 			);
 			name = Stash;
 			path = Stash;
@@ -584,6 +593,8 @@
 			files = (
 				ADF66C30B1D7D5F149964818367F03E9 /* Stash.icns in Resources */,
 				67C81B4EE49B2AB0211B62927A07E1F7 /* LICENSE in Resources */,
+				34873EEC75BFB245F400018D /* StashBadge.pdf in Resources */,
+				7391B6F0ECE213C105C99EDC /* StashStatusTemplate.pdf in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -662,6 +673,7 @@
 				6CF2C3D461857EF5D60227F6D9364D13 /* Shelf.swift in Sources */,
 				8D03E37BEA74088FD5A33F6238E0221A /* Shortcuts.swift in Sources */,
 				A27D8FF4DF11EF24F7FBFDBB22045292 /* Update.swift in Sources */,
+				4072FAF27CB040F39B786293 /* Brand.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

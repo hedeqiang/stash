@@ -142,7 +142,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateStatusIcon() {
         let label = clipboard.paused ? L("Stash · History paused", "Stash · 记录已暂停") : "Stash"
-        status.button?.image = NSImage(systemSymbolName: clipboard.paused ? "pause.circle" : "viewfinder", accessibilityDescription: label)
+        status.button?.image = clipboard.paused
+            ? NSImage(systemSymbolName: "pause.circle", accessibilityDescription: label)
+            : StashBrand.status
         status.button?.toolTip = label + L(" · Right-click for all actions", " · 右键查看全部操作")
     }
 
@@ -161,7 +163,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         main.addItem(windowItem)
         let editItem = NSMenuItem(); editItem.submenu = edit; main.addItem(editItem)
         NSApp.mainMenu = main
-        status.button?.image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "Stash")
+        status.button?.image = StashBrand.status
         status.button?.toolTip = L("Stash · Right-click for all actions", "Stash · 右键查看全部操作")
         status.button?.target = self
         status.button?.action = #selector(statusClicked)

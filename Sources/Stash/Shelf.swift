@@ -477,8 +477,7 @@ struct Shelf: View {
     private var header: some View {
         HStack(spacing: 12) {
             HStack(spacing: 10) {
-                Image(systemName: "viewfinder").font(.system(size: 16, weight: .semibold))
-                    .frame(width: 30, height: 30).background(Ink.action, in: RoundedRectangle(cornerRadius: 8))
+                StashBadge(size: 30)
                 Text("Stash").font(.system(size: 18, weight: .bold))
             }.padding(.trailing, 5)
             SearchBar(model: model)

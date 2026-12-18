@@ -337,7 +337,7 @@ struct Welcome: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Image(systemName: "viewfinder").font(.title).frame(width: 46, height: 46).foregroundStyle(.white).background(Ink.action, in: RoundedRectangle(cornerRadius: 12))
+                StashBadge(size: 46)
                 Text("Stash").font(.largeTitle.bold())
                 Spacer()
                 Text("\(stage+1) / 3").monospacedDigit().foregroundStyle(.secondary)

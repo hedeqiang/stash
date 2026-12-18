@@ -8,6 +8,18 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct InterfaceTests {
+    @Test func brandUsesDifferentVectorsForShelfAndMenuBar() throws {
+        _ = NSApplication.shared
+        let badge = try #require(StashBrand.badge)
+        let menu = try #require(StashBrand.status)
+        #expect(badge.size.width == badge.size.height)
+        #expect(!badge.isTemplate)
+        #expect(menu.size == NSSize(width: 20, height: 20))
+        #expect(menu.isTemplate)
+        #expect(badge.representations.contains { $0 is NSPDFImageRep })
+        #expect(menu.representations.contains { $0 is NSPDFImageRep })
+    }
+
     @Test func offscreenViews() async throws {
         _ = NSApplication.shared
         let domain = "Stash.InterfaceTests." + UUID().uuidString
