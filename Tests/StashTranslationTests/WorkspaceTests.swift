@@ -284,3 +284,9 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
         try png.write(to: directory.appendingPathComponent(comparing ? "TranslationCompare.png" : "Translation.png"), options: .atomic)
     }
 }
+
+@MainActor @Test func APIKeyPreviewNeverRevealsShortOrFullSecrets() {
+    #expect(ServiceEditor.keyPreview("abc") == "••••••••")
+    #expect(ServiceEditor.keyPreview("12345678  ") == "••••••••")
+    #expect(ServiceEditor.keyPreview("synthetic-example-4F9x\n") == "•••••••• 4F9x")
+}

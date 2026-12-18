@@ -20,6 +20,11 @@ struct ServiceEditor: View {
         return key.isEmpty ? nil : key
     }
 
+    static func keyPreview(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.count > 8 ? "•••••••• " + trimmed.suffix(4) : "••••••••"
+    }
+
     @ViewState private var showSecret = false
     @ViewState private var makeDefault = false
     @ViewState private var failed = false
@@ -52,10 +57,13 @@ struct ServiceEditor: View {
                             if eraseKey {
                                 Text(localized("Key will be erased on save", "保存后将清除密钥")).foregroundStyle(Style.warning)
                                 Spacer()
-                            } else if showSecret {
-                                TextField(placeholder, text: $secret)
                             } else {
+                                // Keep secure input active even when checking the key suffix.
                                 SecureField(placeholder, text: $secret)
+                                if showSecret {
+                                    Text(Self.keyPreview(secret)).lineLimit(1).fixedSize()
+                                        .textSelection(.disabled).accessibilityHidden(true)
+                                }
                             }
                             if unchanged {
                                 Button(eraseKey ? localized("Undo", "撤销") : localized("Erase", "清除")) {
@@ -66,7 +74,7 @@ struct ServiceEditor: View {
                             }
                         }
                     } accessory: {
-                        icon(showSecret ? "eye.slash" : "eye", localized("Show or hide the entered key", "显示或隐藏新输入的密钥")) {
+                        icon(showSecret ? "eye.slash" : "eye", localized("Check the last four characters", "核对末四位")) {
                             showSecret.toggle()
                         }.disabled(eraseKey || secret.isEmpty)
                     }
@@ -124,6 +132,7 @@ struct ServiceEditor: View {
             }.padding(.horizontal, 20).frame(height: 50)
         }
         .textFieldStyle(.plain)
+        .onChange(of: secret) { showSecret = false }
         .onChange(of: draft.keyAccount) {
             secret = ""
             showSecret = false
