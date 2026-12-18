@@ -1,0 +1,6 @@
+/* Shown by macOS when Stash first records system audio. */
+"NSAudioCaptureUsageDescription" = "开启后，录屏时会录入系统声音。";
+/* Shown by macOS when Stash first uses the camera. */
+"NSCameraUsageDescription" = "仅在开启画中画录屏时，Stash 才会使用摄像头。";
+/* Shown by macOS when Stash first uses the microphone. */
+"NSMicrophoneUsageDescription" = "仅在录屏时开启麦克风后，Stash 才会使用麦克风。";

@@ -104,3 +104,40 @@ struct ShortcutTests {
         #expect(registry.active[.edit] == edit)
     }
 }
+
+@MainActor @Test func enabledMacOSShortcutsAreReportedWithoutChangingDefaults() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let screenshot = SystemHotKey(code: UInt32(kVK_ANSI_4), modifiers: UInt32(cmdKey | shiftKey))
+    let keys = Shortcuts(defaults: defaults, register: { _, _ in {} }, system: { [screenshot] })
+    keys.start()
+    #expect(keys.usedByMacOS(.region))
+    #expect(!keys.usedByMacOS(.window))
+    #expect(keys.bindings[.region] == Shortcut.initial(.region))
+    #expect(!keys.conflicts.contains(.region))
+    keys.assign(.region, Shortcut(code: UInt32(kVK_ANSI_4), modifiers: UInt32(cmdKey | optionKey), key: "4"))
+    #expect(!keys.usedByMacOS(.region))
+    keys.assign(.region, nil)
+    #expect(!keys.usedByMacOS(.region))
+}
+
+@Test func everyActionHasOneShortcutSection() {
+    let listed = ShortcutSettings.sections.flatMap(\.actions)
+    #expect(Set(listed) == Set(Action.allCases))
+    #expect(listed.count == Action.allCases.count)
+}
+
+@Test func ignoredAppsEditAsAListWithoutLosingRawEntries() {
+    let list = "com.example.One\n\n  com.example.two \ncom.EXAMPLE.one"
+    #expect(IgnoredApps.identifiers(list) == ["com.example.One", "com.example.two"])
+    #expect(IgnoredApps.removing("COM.example.one", from: list) == "com.example.two")
+    #expect(IgnoredApps.adding("com.example.two", to: list) == list)
+    #expect(IgnoredApps.adding("com.example.three", to: "com.example.one") == "com.example.one\ncom.example.three")
+}
+
+@MainActor @Test func aboutShowsTheLicenseInDevelopmentBuilds() {
+    #expect(AboutText.license.contains("MIT"))
+    #expect(AboutText.iconLicense.contains("MIT"))
+    #expect(Page.allCases.last == .about)
+}

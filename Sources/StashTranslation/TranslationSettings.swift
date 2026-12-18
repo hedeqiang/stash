@@ -1,4 +1,5 @@
 import SwiftUI
+import Translation
 
 enum TranslationStyle {
     private static func color(_ dark: Int, _ light: Int) -> Color {
@@ -147,6 +148,9 @@ struct TranslationSettings: View {
     @ViewState private var pendingPlugin: TranslationPlugin?
     @ViewState private var prompt = Prompt.translate
     @ViewState private var promptsOpen = false
+    /// Local services that refused a connection when Settings opened.
+    @ViewState private var notRunning: Set<String> = []
+    @ViewState private var packs: [(tag: String, status: LanguageAvailability.Status)] = []
     private var options: Binding<TranslationOptions> { $preferences.options }
     private typealias Style = TranslationStyle
 
@@ -184,6 +188,13 @@ struct TranslationSettings: View {
         .toggleStyle(TranslationSwitch()).controlSize(.small)
         .tint(Style.accent)
         .onChange(of: selection.hasEdits) { editsChanged(selection.hasEdits) }
+        .onChange(of: preferences.requestedService, initial: true) {
+            // The translate window asked to set up a service it couldn't use.
+            guard let id = preferences.requestedService else { return }
+            preferences.requestedService = nil
+            selection.select(.init(id: id))
+        }
+        .task { await probeLocalServices() }
         .alert(localized("Discard unsaved changes?", "放弃未保存的修改？"), isPresented: Binding(
             get: { selection.pending != nil }, set: { if !$0 { selection.pending = nil } }
         ), presenting: selection.pending) { destination in
@@ -206,14 +217,15 @@ struct TranslationSettings: View {
     private var defaults: some View {
         HStack(alignment: .top, spacing: 28) {
             VStack(alignment: .leading, spacing: 10) {
-                preference(localized("Default service", "默认服务")) {
+                preference(localized("Default service", "默认服务"),
+                           value: preferences.choices.first { $0.id == preferences.defaultID }?.name ?? "") {
                     Menu {
                         ForEach(preferences.choices) { choice in
                             Button(choice.name) { preferences.options.provider = choice.id }
                         }
                     } label: {
                         HStack(spacing: 8) {
-                            Circle().fill(Style.ready).frame(width: 7, height: 7)
+                            Circle().fill(defaultIsLocal ? Style.ready : Style.warning).frame(width: 7, height: 7)
                             Text(preferences.choices.first { $0.id == preferences.defaultID }?.name ?? "")
                             Spacer(minLength: 4)
                             Text(preferences.defaultID == "apple" ? localized("On-device", "本机") :
@@ -227,12 +239,14 @@ struct TranslationSettings: View {
                     if preferences.options.swap {
                         languagePicker(options.reverse).foregroundStyle(Style.muted)
                             .menuStyle(.button).buttonStyle(.plain).fixedSize()
+                            .accessibilityLabel(localized("Swap to", "切换至"))
+                            .accessibilityValue(TranslationPreferences.name(preferences.options.reverse))
                     }
                 }
                 Toggle(localized("Use Apple Translation if the default fails", "默认服务失败时使用系统翻译"), isOn: options.fallback)
             }.frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: 10) {
-                preference(localized("Translate into", "翻译为")) {
+                preference(localized("Translate into", "翻译为"), value: TranslationPreferences.name(preferences.options.preferred)) {
                     languagePicker(options.preferred)
                 }
                 Toggle(localized("Save translations to the Shelf", "保存译文至 Shelf"), isOn: options.save)
@@ -241,11 +255,15 @@ struct TranslationSettings: View {
         }.lineLimit(1)
     }
 
-    private func preference<Content: View>(_ title: String, @ViewBuilder menu: () -> Content) -> some View {
+    private var defaultIsLocal: Bool {
+        preferences.defaultID == "apple" || preferences.options.services.first { $0.id == preferences.defaultID }?.isLocal == true
+    }
+
+    private func preference<Content: View>(_ title: String, value: String, @ViewBuilder menu: () -> Content) -> some View {
         HStack(spacing: 12) {
             Text(title).frame(width: 120, alignment: .leading)
             menu().menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-                .font(.system(size: 12)).accessibilityLabel(title)
+                .font(.system(size: 12)).accessibilityLabel(title).accessibilityValue(value)
                 .padding(.horizontal, 11).frame(maxWidth: .infinity).frame(height: 30)
                 .background(Style.control, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Style.border))
@@ -285,7 +303,7 @@ struct TranslationSettings: View {
                                 serviceRow(id: plugin.id, name: plugin.name, detail: localized("Plugin", "插件"),
                                            active: preferences.options.enabledPlugins.contains(plugin.id))
                             }
-                            if let draft {
+                            if let draft, !preferences.options.services.contains(where: { $0.id == draft.id }) {
                                 serviceRow(id: draft.id, name: draft.name, detail: localized("New", "新建"), active: false)
                             }
                         }
@@ -294,7 +312,9 @@ struct TranslationSettings: View {
             }
             Style.divider.frame(height: 1)
             Button {
-                let service = ModelService(name: localized("Custom service", "自定义服务"), format: .openAI, baseURL: "")
+                // A new service is meant to be used. It starts on, and is added only after a test.
+                let service = ModelService(name: localized("Custom service", "自定义服务"), format: .openAI, baseURL: "",
+                                           enabled: true)
                 selection.select(.init(id: service.id, draft: service))
             } label: {
                 HStack(spacing: 8) {
@@ -314,10 +334,34 @@ struct TranslationSettings: View {
 
     private func row(_ service: ModelService) -> some View {
         let active = service.enabled && !service.model.isEmpty
-        return serviceRow(id: service.id, name: service.name, detail: service.status, active: active)
+        if notRunning.contains(service.id) {
+            return serviceRow(id: service.id, name: service.name, detail: localized("Not running", "未运行"), active: active)
+        }
+        let status = preferences.status(of: service)
+        return serviceRow(id: service.id, name: service.name, detail: status.text, active: active, warning: status.warning)
     }
 
-    private func serviceRow(id: String, name: String, detail: String, active: Bool) -> some View {
+    /// Ask the local Ollama server whether it is up, without blocking or leaving this Mac.
+    private func probeLocalServices() async {
+        for service in preferences.options.services where service.id == "ollama" && service.isLocal {
+            guard let url = try? service.endpoint().appendingPathComponent("models") else { continue }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 2
+            configuration.urlCache = nil
+            let session = URLSession(configuration: configuration)
+            defer { session.invalidateAndCancel() }
+            do {
+                _ = try await session.data(from: url)
+                notRunning.remove(service.id)
+            } catch {
+                guard !Task.isCancelled, let code = (error as? URLError)?.code,
+                      [.cannotConnectToHost, .timedOut, .networkConnectionLost].contains(code) else { continue }
+                notRunning.insert(service.id)
+            }
+        }
+    }
+
+    private func serviceRow(id: String, name: String, detail: String, active: Bool, warning: Bool = false) -> some View {
         Button {
             selection.select(.init(id: id))
         } label: {
@@ -325,7 +369,7 @@ struct TranslationSettings: View {
                 ServiceIcon(id: id, name: name)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(name).font(.system(size: 13)).foregroundStyle(active || selected == id ? Style.label : Style.muted)
-                    Text(detail).font(.system(size: 11)).foregroundStyle(Style.muted)
+                    Text(detail).font(.system(size: 11)).foregroundStyle(warning ? Style.warning : Style.muted)
                 }.lineLimit(1)
                 Spacer(minLength: 0)
                 if preferences.defaultID == id {
@@ -344,7 +388,7 @@ struct TranslationSettings: View {
         if let service = preferences.options.services.first(where: { $0.id == selected }) ?? draft {
             ServiceEditor(preferences: preferences, draft: service, editsChanged: { changed in
                 if service.id == selected { selection.hasEdits = changed }
-            }) { id in
+            }, pristine: draft) { id in
                 selection.finish(.init(id: id))
             }.id(selected)
         } else if let plugin = preferences.plugins.first(where: { $0.id == selected }) {
@@ -359,20 +403,74 @@ struct TranslationSettings: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 12) {
                     ServiceIcon(id: "apple", name: "Apple", size: 36)
-                    Text(localized("Apple Translation", "系统翻译")).font(.system(size: 16, weight: .semibold))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(localized("Apple Translation", "系统翻译")).font(.system(size: 16, weight: .semibold))
+                        Text(localized("Built in · on-device", "系统内置 · 本机运行")).font(.system(size: 12)).foregroundStyle(Style.muted)
+                    }
                     Spacer()
                     if preferences.defaultID != "apple" {
                         Button(localized("Set as default", "设为默认")) { preferences.options.provider = "apple" }
                             .buttonStyle(ServiceButton())
+                    } else {
+                        Text(localized("Default service", "默认服务")).font(.system(size: 12)).foregroundStyle(Style.emphasis)
                     }
                 }
                 Style.divider.frame(height: 1)
-                Text(localized("Translations stay on this Mac. When you use a new language, macOS will ask to download its language pack.",
-                               "翻译在本机完成。首次使用新语言时，macOS 会提示下载所需语言包。"))
-                Text(localized("Model services stay off until you enable them. Choose a service to set its endpoint, key and model.",
-                               "模型服务默认关闭。选择服务后可设置接口地址、密钥和模型。")).foregroundStyle(Style.muted)
+                Text(localized("Uses macOS translation. Runs on this Mac, works offline, and needs no key.",
+                               "使用 macOS 系统翻译。在本机运行，可离线使用，无需密钥。"))
+                VStack(spacing: 0) {
+                    ForEach(packs, id: \.tag) { pack in
+                        HStack {
+                            Text(TranslationPreferences.name(pack.tag))
+                            Spacer()
+                            Text(Self.packLabel(pack.status)).font(.system(size: 12))
+                                .foregroundStyle(pack.status == .installed ? Style.ready : Style.muted)
+                        }.padding(.horizontal, 12).frame(height: 32)
+                            .accessibilityElement(children: .combine)
+                        if pack.tag != packs.last?.tag { Style.divider.frame(height: 1) }
+                    }
+                }.background(Style.control, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Style.border))
+                Text(localized("Missing languages download the first time you need them, from Apple.",
+                               "缺少的语言会在首次使用时从 Apple 下载。"))
+                    .font(.system(size: 11.5)).foregroundStyle(Style.muted)
+                Spacer(minLength: 0)
+                HStack(spacing: 10) {
+                    Circle().fill(Style.ready).frame(width: 7, height: 7).accessibilityHidden(true)
+                    Text(localized("Ready on this Mac. Works offline.", "已可在本机使用，支持离线。"))
+                        .font(.system(size: 12)).foregroundStyle(Style.muted)
+                }
             }.padding(20)
+                .task(id: [preferences.options.preferred, preferences.options.reverse]) { await loadPacks() }
         }
+    }
+
+    static func packLabel(_ status: LanguageAvailability.Status) -> String {
+        switch status {
+        case .installed: localized("Downloaded", "已下载")
+        case .supported: localized("Downloads when needed", "需要时下载")
+        default: localized("Not available", "不可用")
+        }
+    }
+
+    /// The languages people use most here, each paired with the language it translates into.
+    static func packLanguages(preferred: String, reverse: String) -> [String] {
+        var seen = Set<String>()
+        return [preferred, reverse, "en", "zh-Hans", "ja", "ko"].filter { seen.insert($0).inserted }.prefix(5).map { $0 }
+    }
+
+    private func loadPacks() async {
+        let preferred = preferences.options.preferred, reverse = preferences.options.reverse
+        let availability = LanguageAvailability()
+        var rows: [(tag: String, status: LanguageAvailability.Status)] = []
+        for tag in Self.packLanguages(preferred: preferred, reverse: reverse) {
+            let other = TranslationRequest.sameLanguage(tag, preferred) ? reverse : preferred
+            guard !TranslationRequest.sameLanguage(tag, other) else { continue }
+            let status = await availability.status(from: Locale.Language(identifier: tag), to: Locale.Language(identifier: other))
+            guard !Task.isCancelled else { return }
+            rows.append((tag, status))
+        }
+        packs = rows
     }
 
     private var prompts: some View {
@@ -382,7 +480,14 @@ struct TranslationSettings: View {
             }.pickerStyle(.segmented)
             TextEditor(text: Binding(
                 get: { preferences.options.prompts[prompt.rawValue] ?? prompt.instruction },
-                set: { preferences.options.prompts[prompt.rawValue] = $0 }
+                set: { text in
+                    // Only a real change is an override. The default keeps following updates.
+                    if text == prompt.instruction {
+                        preferences.options.prompts.removeValue(forKey: prompt.rawValue)
+                    } else {
+                        preferences.options.prompts[prompt.rawValue] = text
+                    }
+                }
             )).frame(height: 100).font(.body).foregroundStyle(Style.label).tint(Style.emphasis)
             HStack {
                 Text(localized("Use {source} and {target} for language names.", "使用 {source} 和 {target} 代表原文和目标语言。"))

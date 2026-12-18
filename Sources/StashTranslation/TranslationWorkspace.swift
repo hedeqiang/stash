@@ -17,17 +17,32 @@ final class TranslationResult {
     private(set) var complete = false
     private(set) var failure: String?
     private(set) var fallback = false
+    /// The original service's error when Apple Translation stood in for it.
+    private(set) var fallbackReason: String?
+    /// The text is already in the target language. Nothing was translated or sent.
+    private(set) var alreadyIn: String?
     private(set) var requestedDestination: String?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
 
+    /// Apple Translation can stand in only for the default service in the primary
+    /// lane. A comparison lane shows its own failure instead of a second local copy.
     func run(_ request: TranslationRequest, preferences: TranslationPreferences, provider: String,
+             allowFallback: Bool = true,
              sourceAllowed: @escaping @MainActor () -> Bool = { true },
              onSuccess: @escaping (String, String) -> Void) {
         reset()
-        pending = true
         let id = generation
         let approved = preferences.choices.first { $0.id == provider }
+        if provider == "apple", approved != nil, TranslationRequest.sameLanguage(request.source, request.target) {
+            // Apple Translation has no identity pair. Show the text as it is.
+            guard sourceAllowed() else { return }
+            text = request.text
+            alreadyIn = TranslationPreferences.name(request.target)
+            complete = true
+            return
+        }
+        pending = true
         task = Task { [self] in
             defer { if id == generation { pending = false } }
             // Another UI event may close the panel or change the configured service
@@ -53,28 +68,44 @@ final class TranslationResult {
                 } catch {
                     try Task.checkCancellation()
                     guard id == generation, sourceAllowed() else { return }
-                    guard provider != "apple", preferences.options.fallback else { throw error }
+                    guard provider != "apple", allowFallback, provider == preferences.defaultID,
+                          preferences.options.fallback else { throw error }
+                    fallbackReason = Self.message(for: error, provider: provider)
                     fallback = true
                     text = ""
-                    try await local.translate(request, receive: append)
+                    if TranslationRequest.sameLanguage(request.source, request.target) {
+                        text = request.text
+                        alreadyIn = TranslationPreferences.name(request.target)
+                    } else {
+                        try await local.translate(request, receive: append)
+                    }
                 }
                 try Task.checkCancellation()
                 guard id == generation, sourceAllowed() else { return }
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationFailure.empty }
                 complete = true
+                guard alreadyIn == nil else { return }
                 onTranslated()
-                if id == generation, preferences.options.save, sourceAllowed() { onSuccess(request.text, text) }
+                if id == generation, preferences.options.save, sourceAllowed() {
+                    onSuccess(request.text, text)
+                    saved = true
+                }
             } catch {
                 guard id == generation, !Task.isCancelled else { return }
                 text = ""
-                if provider == "apple" || fallback {
-                    failure = SystemEngine.message(for: error)
-                } else {
-                    failure = (error as? TranslationFailure)?.localizedDescription
-                        ?? localized("Service unavailable. Try again or switch services.", "服务不可用，请重试或切换服务。")
-                }
+                failure = Self.message(for: error, provider: fallback ? "apple" : provider)
             }
         }
+    }
+
+    private(set) var saved = false
+
+    func markSaved() { saved = true }
+
+    static func message(for error: Error, provider: String) -> String {
+        if provider == "apple" { return SystemEngine.message(for: error) }
+        return (error as? TranslationFailure)?.localizedDescription
+            ?? localized("Service unavailable. Try again or switch services.", "服务不可用，请重试或切换服务。")
     }
 
     func reset() {
@@ -86,6 +117,9 @@ final class TranslationResult {
         pending = false
         complete = false
         fallback = false
+        fallbackReason = nil
+        alreadyIn = nil
+        saved = false
         requestedDestination = nil
     }
 }
@@ -96,11 +130,17 @@ final class TranslationWorkspace {
     let result: TranslationResult
     let comparison = TranslationResult()
     let isSelection: Bool
+    /// Text recognized in a screenshot. Never typed into, so Return copies.
+    var isScreenshot = false
+    /// Typed text keeps its editor above the result, so it can be revised.
+    var isInput: Bool { !isSelection && !isScreenshot }
     private var automaticLanguage: String
     var sourceText: String {
         didSet {
             guard sourceText != oldValue else { return }
             automaticLanguage = TranslationRequest.detect(sourceText)
+            // Revising typed text makes the shown result stale. Return translates again.
+            if isInput && !editing && !sourceText.isEmpty { editing = true }
             if editing { notice = nil }
         }
     }
@@ -118,6 +158,7 @@ final class TranslationWorkspace {
     private let onSave: (String, String) -> Void
     @ObservationIgnored var sourceAllowed: () -> Bool = { true }
     @ObservationIgnored private var speech: AVSpeechSynthesizer?
+    @ObservationIgnored private var spoken: String?
 
     init(preferences: TranslationPreferences, text: String, isSelection: Bool, local: TranslationEngine? = nil,
          onSave: @escaping (String, String) -> Void) {
@@ -162,6 +203,49 @@ final class TranslationWorkspace {
             localized("On this Mac · Apple Translation", "系统翻译 · 仅在本机处理")
     }
 
+    func name(of id: String) -> String {
+        if id == "apple" { return localized("Apple Translation", "系统翻译") }
+        return preferences.choices.first { $0.id == id }?.name
+            ?? preferences.options.services.first { $0.id == id }?.name ?? id
+    }
+
+    /// Apple Translation and services at a loopback address never leave this Mac.
+    func isLocal(_ id: String) -> Bool {
+        id == "apple" || preferences.options.services.first { $0.id == id }?.isLocal == true
+    }
+
+    var staysLocal: Bool { [provider, compareWith].compactMap { $0 }.allSatisfy(isLocal) }
+
+    /// Say where one lane's text goes before it is sent, and where it went afterwards.
+    func privacyStatus(_ lane: TranslationResult, provider: String) -> String {
+        if let language = lane.alreadyIn {
+            return localized("Already in \(language). Nothing was sent anywhere.", "原文已是\(language)，未向外部发送内容。")
+        }
+        if lane.fallback {
+            let reason = (lane.fallbackReason ?? "").trimmingCharacters(in: CharacterSet(charactersIn: ".。 "))
+            return localized("\(name(of: provider)) failed: \(reason). Translated on this Mac instead.",
+                             "\(name(of: provider)) 失败：\(reason)。已改用本机翻译。")
+        }
+        if provider == "apple" { return localStatus }
+        guard let service = preferences.options.services.first(where: { $0.id == provider }) else {
+            return preferences.choices.first { $0.id == provider }?.destination ?? ""
+        }
+        if service.isLocal { return localized("On this Mac · ", "在此 Mac 上 · ") + service.name }
+        let host = (try? service.endpoint().host) ?? service.baseURL
+        guard lane.requestedDestination != nil else {
+            return localized("Sends to \(host) · \(service.model)", "将发送至 \(host) · \(service.model)")
+        }
+        return preferences.hasSavedKey(for: service) == true
+            ? localized("Sent to \(host) with your key · \(service.model)", "已使用你的密钥发送至 \(host) · \(service.model)")
+            : localized("Sent to \(host) · \(service.model)", "已发送至 \(host) · \(service.model)")
+    }
+
+    var privacyStatus: String {
+        let primary = privacyStatus(result, provider: provider)
+        guard let compareWith else { return primary }
+        return primary + "  |  " + privacyStatus(comparison, provider: compareWith)
+    }
+
     var destination: String {
         if !target.isEmpty { return target }
         let options = preferences.options
@@ -204,9 +288,11 @@ final class TranslationWorkspace {
         let instruction = custom.isEmpty ? mode.instruction : custom
         let request = TranslationRequest(text: sourceText, source: detected, target: destination, prompt: instruction)
         let allowed = { @MainActor [weak self] in self?.checkSource() == true }
-        result.run(request, preferences: preferences, provider: provider, sourceAllowed: allowed, onSuccess: onSave)
+        result.run(request, preferences: preferences, provider: provider, allowFallback: true,
+                   sourceAllowed: allowed, onSuccess: onSave)
         if let compareWith {
-            comparison.run(request, preferences: preferences, provider: compareWith, sourceAllowed: allowed, onSuccess: onSave)
+            comparison.run(request, preferences: preferences, provider: compareWith, allowFallback: false,
+                           sourceAllowed: allowed, onSuccess: onSave)
         }
     }
 
@@ -237,20 +323,23 @@ final class TranslationWorkspace {
         if !editing { request() }
     }
 
-    func save(_ text: String) {
-        guard checkSource() else { return }
-        onSave(sourceText, text)
+    func save(_ lane: TranslationResult) {
+        guard checkSource(), lane.complete, !lane.saved else { return }
+        onSave(sourceText, lane.text)
+        lane.markSaved()
         notice = localized("Saved to Shelf", "已存入 Shelf")
     }
 
+    /// Reading the same text again stops it. Reading the other text switches to it.
     func speak(_ text: String, language: String) {
         guard checkSource() else { return }
         if let speech, speech.isSpeaking {
             speech.stopSpeaking(at: .immediate)
-            return
+            if spoken == text { spoken = nil; return }
         }
         let synthesizer = speech ?? AVSpeechSynthesizer()
         speech = synthesizer
+        spoken = text
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: language)
         synthesizer.speak(utterance)

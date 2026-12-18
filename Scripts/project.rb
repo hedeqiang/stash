@@ -50,6 +50,13 @@ icons = assets.new_file('ServiceIcons')
 icons.last_known_file_type = 'folder'
 app.resources_build_phase.add_file_reference(icons)
 app.resources_build_phase.add_file_reference(project.new_file('LICENSE'))
+# Localized permission prompts for the keys in Info.plist.
+strings = assets.new_variant_group('InfoPlist.strings')
+%w[en zh-Hans].each do |language|
+  strings.new_file("#{language}.lproj/InfoPlist.strings").name = language
+end
+app.resources_build_phase.add_file_reference(strings)
+project.root_object.known_regions |= %w[en zh-Hans]
 project.new_file('Package.swift')
 project.new_file('README.md')
 project.files.select { |file| file.path.end_with?('.framework') }.each do |framework|

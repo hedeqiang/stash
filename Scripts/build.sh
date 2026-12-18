@@ -27,7 +27,11 @@ cp Resources/Info.plist "$app/Contents/"
 cp LICENSE "$app/Contents/Resources/"
 cp Resources/{Stash.icns,StashBadge.pdf,StashStatusTemplate.pdf} "$app/Contents/Resources/"
 cp -R Resources/ServiceIcons "$app/Contents/Resources/"
-plutil -lint "$app/Contents/Info.plist"
+for strings in Resources/*.lproj; do
+    mkdir -p "$app/Contents/Resources/${strings##*/}"
+    cp "$strings"/InfoPlist.strings "$app/Contents/Resources/${strings##*/}/"
+done
+plutil -lint "$app/Contents/Info.plist" "$app/Contents/Resources/"*.lproj/InfoPlist.strings
 identity=${SIGN_IDENTITY:--}
 sign=(--force --options runtime --sign "$identity")
 if [[ "$identity" != - ]]; then sign+=(--timestamp); fi

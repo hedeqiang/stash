@@ -29,11 +29,6 @@ struct ModelService: Codable, Identifiable, Equatable, Sendable {
         guard let host = try? endpoint().host?.lowercased() else { return false }
         return Self.localHosts.contains(host)
     }
-    var status: String {
-        if enabled && !model.isEmpty { return localized("Ready · ", "可用 · ") + model }
-        return model.isEmpty ? localized("Not configured", "未配置") : localized("Off", "已关闭")
-    }
-
     func endpoint() throws -> URL {
         guard let url = URL(string: baseURL, encodingInvalidCharacters: false),
               let host = url.host?.lowercased(), !host.isEmpty,
