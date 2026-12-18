@@ -39,12 +39,18 @@ extension Entry {
         guard url.user == nil, url.password == nil,
               let host = url.host?.lowercased(), ["github.com", "www.github.com"].contains(host)
         else { return nil }
-        let parts = url.path(percentEncoded: true).split(separator: "/")
-        guard parts.count == 4,
+        let path = url.path(percentEncoded: true)
+        guard path.hasPrefix("/") else { return nil }
+        var parts = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+        if parts.last?.isEmpty == true { parts.removeLast() }
+        guard parts.count == 2 || parts.count == 4,
               parts[0].wholeMatch(of: #/[A-Za-z0-9-]{1,39}/#) != nil,
               parts[1].wholeMatch(of: #/[A-Za-z0-9._-]{1,100}/#) != nil,
-              parts[3].wholeMatch(of: #/[1-9][0-9]{0,9}/#) != nil
+              parts[1] != ".", parts[1] != ".."
         else { return nil }
+        let repo = "\(parts[0])/\(parts[1])"
+        if parts.count == 2 { return repo }
+        guard parts[3].wholeMatch(of: #/[1-9][0-9]{0,9}/#) != nil else { return nil }
         let kind: String
         switch parts[2] {
         case "issues": kind = "Issue"
@@ -52,7 +58,7 @@ extension Entry {
         case "discussions": kind = L("Discussion", "讨论")
         default: return nil
         }
-        return "\(parts[0])/\(parts[1]) · \(kind) #\(parts[3])"
+        return "\(repo) · \(kind) #\(parts[3])"
     }
 }
 
@@ -308,7 +314,13 @@ struct LinkCaption {
         let raw = item.webURL?.host?.lowercased() ?? ""
         let domain = raw.hasPrefix("www.") ? String(raw.dropFirst(4)) : raw
         host = domain.isEmpty ? L("Website", "网页") : domain
-        let name = Entry.safeLabel(metadata?.title) ?? Entry.safeLabel(item.displayTitle)
+        var name = Entry.safeLabel(metadata?.title) ?? Entry.safeLabel(item.displayTitle)
+        // A verbatim repository title repeats the domain. Keep any description
+        // the author added after the repository name.
+        if name?.hasPrefix("GitHub - ") == true, let url = item.webURL,
+           let repo = Entry.repositoryReference(url), name == "GitHub - \(repo)" {
+            name = repo
+        }
         title = name?.lowercased() == domain || name?.lowercased() == raw ? nil : name
     }
 }
@@ -344,7 +356,7 @@ struct WebTitle: View {
     var body: some View {
         let caption = LinkCaption(item: item, metadata: previews.metadata(for: item))
         let title = caption.title ?? caption.host
-        Text(verbatim: title).lineLimit(1).help(title)
+        Text(verbatim: title).help(title)
     }
 }
 

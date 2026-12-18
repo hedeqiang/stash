@@ -339,7 +339,7 @@ struct Card: View {
                 Group {
                     if item.kind == .link { WebTitle(item: item, previews: model.store.linkPreviews) }
                     else { Text(item.displayTitle).help(item.displayTitle) }
-                }.font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                }.font(.system(size: 13, weight: .semibold)).lineLimit(item.kind == .link ? 2 : 1)
                     .truncationMode(item.kind == .file ? .middle : .tail).padding(.top, 2)
             }
             HStack(spacing: 0) {
@@ -487,10 +487,17 @@ struct Shelf: View {
         return primary
     }
 
-    private var shortFilters: [Filter] {
-        let leading = Array(primary.prefix(3))
-        guard filters.contains(model.filter), !leading.contains(model.filter) else { return leading }
-        return [.all, .captures, model.filter]
+    // Keep the selected type even when its last item disappears. Fill the
+    // remaining space with populated types in the same order as the full menu.
+    func compactFilters(limit: Int) -> [Filter] {
+        let active = activeType
+        guard limit > 1 else { return [active] }
+        var choices: [Filter] = active == .all ? [.all] : [.all, active]
+        for type in primary.dropFirst() + [.recordings, .translations] {
+            guard choices.count < limit else { break }
+            if type != active && model.counts[type, default: 0] > 0 { choices.append(type) }
+        }
+        return filters.filter { choices.contains($0) }
     }
 
     private var activeType: Filter {
@@ -516,24 +523,30 @@ struct Shelf: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            HStack(spacing: 10) {
-                StashBadge(size: 30)
-                Text("Stash").font(.system(size: 18, weight: .bold))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    StashBadge(size: 30)
+                    Text("Stash").font(.system(size: 18, weight: .bold))
+                }.fixedSize()
+                StashBadge(size: 30).accessibilityLabel("Stash")
             }.padding(.trailing, 5)
             SearchBar(model: model)
             ViewThatFits(in: .horizontal) {
                 filterStrip(visible).fixedSize()
-                filterStrip(shortFilters).fixedSize()
-                filterStrip([.all, activeType == .all ? .captures : activeType]).fixedSize()
-                filterStrip([activeType]).fixedSize()
+                filterStrip(compactFilters(limit: 4)).fixedSize()
+                filterStrip(compactFilters(limit: 3)).fixedSize()
+                filterStrip(compactFilters(limit: 2)).fixedSize()
+                filterStrip(compactFilters(limit: 1)).fixedSize()
                 Color.clear.frame(width: 0)
             }.frame(maxWidth: .infinity, alignment: .leading)
             Menu {
                 ForEach(filters, id: \.self) { filter in
                     Button((model.filter == filter ? "✓ " : "") + filter.label) { model.filter = filter }
                 }
-            } label: { Image(systemName: "line.3.horizontal.decrease") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20)
+            } label: {
+                Image(systemName: activeType == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+                    .foregroundStyle(activeType == .all ? Ink.muted : Ink.orange)
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20)
                 .accessibilityLabel(L("Filter by type", "按类型筛选")).help(L("Filter by type", "按类型筛选"))
             Symbol("list.bullet", L("Paste queue", "粘贴队列"), active: model.queuing) { model.queuing.toggle() }
             Symbol("square.grid.2x2", Action.library.label) { model.launch(.library) }
@@ -689,8 +702,13 @@ struct Shelf: View {
                         .help(L("Open Accessibility settings to paste back into other apps.", "打开辅助功能设置，以便直接粘贴回原应用。"))
                 }
                 if let pasteLabel {
-                    Text(pasteLabel).lineLimit(1).frame(maxWidth: 200, alignment: .trailing)
-                        .fixedSize(horizontal: true, vertical: false).help(pasteLabel)
+                    ViewThatFits(in: .horizontal) {
+                        Text(pasteLabel).lineLimit(1).frame(maxWidth: 200, alignment: .trailing)
+                            .fixedSize(horizontal: true, vertical: false).help(pasteLabel)
+                        if model.queue.isEmpty && model.selected?.kind == .link {
+                            Color.clear.frame(width: 0)
+                        }
+                    }
                 }
                 Button { if let item = model.nextForTransfer() { model.act(.paste, item) } } label: {
                     HStack(spacing: 8) {
