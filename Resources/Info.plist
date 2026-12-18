@@ -1,18 +1,39 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleName</key><string>Stash</string>
-<key>CFBundleDisplayName</key><string>Stash</string>
-<key>CFBundleExecutable</key><string>Stash</string>
-<key>CFBundleIdentifier</key><string>com.hedeqiang.stash</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>LSMinimumSystemVersion</key><string>15.0</string>
-<key>LSUIElement</key><true/>
-<key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string></array>
-<key>NSHumanReadableCopyright</key><string>© 2026 hedeqiang and Stash contributors · MIT</string>
-<key>NSMicrophoneUsageDescription</key><string>Stash uses your microphone only when enabled for screen recording.</string>
-<key>NSCameraUsageDescription</key><string>Stash uses your camera only when picture-in-picture recording is enabled.</string>
-<key>NSAudioCaptureUsageDescription</key><string>Include system audio in a recording when enabled.</string>
-</dict></plist>
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>Stash</string>
+	<key>CFBundleExecutable</key>
+	<string>Stash</string>
+	<key>CFBundleIconFile</key>
+	<string>Stash.icns</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.hedeqiang.stash</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+	</array>
+	<key>CFBundleName</key>
+	<string>Stash</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Include system audio in a recording when enabled.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Stash uses your camera only when picture-in-picture recording is enabled.</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>© 2026 hedeqiang and Stash contributors · MIT</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Stash uses your microphone only when enabled for screen recording.</string>
+</dict>
+</plist>
