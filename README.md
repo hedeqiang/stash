@@ -1,5 +1,67 @@
 # Stash
 
-一款为 macOS 15+ 设计的菜单栏工具。截图、录屏、剪贴板和译文共享一个 Shelf，按 ⇧⌘V 找回内容，按 Return 粘贴到原应用。
+[![Build and test](https://github.com/hedeqiang/stash/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/hedeqiang/stash/actions/workflows/check.yml)
+[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-项目正在开发，采用 MIT 许可证。默认本地存储和本机识别，网络翻译需用户明确启用。详见[实施与验证计划](Docs/ROADMAP.md)和[贡献指南](CONTRIBUTING.md)。
+Stash 是一款开源的 macOS 菜单栏工具。截图、录屏、剪贴板历史和译文都能在同一个 Shelf 里找到。按 **⇧⌘V** 打开面板，输入图片里的文字搜索，选中卡片后按 **Return** 粘贴回原应用。
+
+[24 秒界面演示](Docs/Media/Stash.mp4) · [使用指南与快捷键](Docs/GUIDE.md) · [更新日志](CHANGELOG.md) · [验收记录](Docs/QA.md)
+
+![Shelf 展示截图、文本、译文、链接和录屏卡片](Docs/Media/Shelf.png)
+
+## 开始使用
+
+当前为 **0.1.0 开发版**，面向 macOS 15 及以上版本。可以从源码构建。通过 Developer ID 签名和 Apple 公证的安装包将在 [GitHub Releases](https://github.com/hedeqiang/stash/releases) 提供。当前未发布 1.0 或 Homebrew 安装包。
+
+在装有 Swift 6 和 macOS 15 或更新 SDK 的 Mac 上运行以下命令。
+
+```sh
+git clone https://github.com/hedeqiang/stash.git
+cd stash
+Scripts/build.sh
+open dist/Stash.app
+```
+
+也可以用 Xcode 打开 `Stash.xcodeproj`，选择 Stash 方案。构建脚本默认生成当前架构的本机临时签名应用，使用 `UNIVERSAL=1 Scripts/build.sh` 可生成同时含 arm64 和 x86_64 的版本。
+
+想先看示例，可在普通启动前运行 `dist/Stash.app/Contents/MacOS/Stash --demo`。演示使用临时资料库和示例条目，不监听系统剪贴板。退出后正常打开应用即可进入首次引导。
+
+## 从截屏到粘贴
+
+1. 在右上角菜单栏点击取景框，选择「区域截图」。拖出选区，用方向键微调，按 Return 确认。常用截图组合键可能已由 macOS 占用，可在「设置 → 快捷键」更换。
+2. 在截图快捷面板点铅笔标注。图层可重开修改。要分享包含敏感信息的截图，可用实色遮盖并检查最终导出图。
+3. 返回目标窗口，按 ⇧⌘V 选中图片，再按 Return 粘贴。未授权辅助功能时，Stash 会复制内容，回到目标应用按 ⌘V 即可。
+4. 多次复用的内容可以拖到固定板。要连续填写多个字段，可在 Shelf 打开队列，按顺序点选，再用 ⌥⌘V 逐条粘贴。
+
+| 功能 | 可以做什么 |
+| --- | --- |
+| 截图和取字 | 区域、窗口、全屏、延时和滚动截图，悬浮固定图片。本机 Vision 识别出的文字可直接搜索。 |
+| 标注和导出 | 箭头、形状、文字、编号、裁剪、打码和背景。支持 PNG、JPEG、HEIC、WebP。 |
+| 录屏 | 选择画面范围和帧率，选录系统声音、麦克风、摄像头或按键提示。支持暂停、裁剪和 MP4、GIF 导出。 |
+| 翻译 | 划词、截图、键入或从历史翻译。默认使用 Apple 翻译，可选兼容 OpenAI 或 Anthropic 协议的模型服务，支持对比和朗读。 |
+| 资料库 | 按日期、类型、来源、收藏或固定板查找内容。支持网格、列表、批量删除和保留期限。 |
+
+![Stash 图层标注编辑器](Docs/Media/Editor.png)
+
+[查看资料库](Docs/Media/Library.png) · [查看翻译浮窗](Docs/Media/Translation.png) · 演示图片和视频使用合成数据。
+
+## 隐私与权限
+
+- 初次启动可选择是否记录剪贴板。历史和媒体默认保存在 `~/Library/Application Support/Stash/`。默认保留 30 天，固定板条目免于到期清理。可按需读取、暂停、跳过下一次复制或忽略指定应用。
+- Stash 跳过标为隐藏或临时的内容。来源应用未标记的密码和验证码仍可能进入历史。标注保留原图和图层，请只分发检查过的导出件。
+- 屏幕截图和录制需屏幕录制权限。自动粘贴和划词依赖辅助功能。麦克风、摄像头按需授权。系统翻译首次使用可能要下载语言包。
+- 模型翻译、iCloud 同步、分享和诊断默认关闭。开启模型翻译后，原文会发送到你选定的接口。密钥存入钥匙串。iCloud 需要具有相应权限的签名版本。分享使用自己的 S3 或 R2 存储，链接过期后仍需按存储策略清理对象。
+
+## 开发与反馈
+
+原生 Swift、SwiftUI 和 AppKit 工程，使用 ScreenCaptureKit、AVFoundation、Vision、Translation、CloudKit 和 SQLite。应用没有第三方 Swift 包依赖。短链 Worker 是独立可选组件。
+
+```sh
+Scripts/test.sh
+node --test Sources/StashShare/Worker/worker.test.mjs
+Scripts/preview.sh
+```
+
+[报告问题](https://github.com/hedeqiang/stash/issues/new/choose)时请使用合成示例，移除真实剪贴板、个人截图、有效链接和凭据。
+
+[贡献指南](CONTRIBUTING.md) · [实施阶段](Docs/ROADMAP.md) · [翻译插件](Docs/PLUGINS.md) · [短链部署](Sources/StashShare/Worker/README.md) · [发布手册](Docs/RELEASE.md) · [MIT 许可证](LICENSE)
