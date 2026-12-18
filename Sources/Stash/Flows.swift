@@ -60,7 +60,8 @@ extension App {
 
     func receive(_ image: CGImage) {
         let title = L("Capture ", "截图 ") + Self.timestamp()
-        let entry = Entry(kind: .screenshot, text: title, source: previous?.localizedName ?? "Stash",
+        let stamp = captureStamp ?? clipboard.board.changeCount
+        let entry = Entry(kind: .screenshot, text: title, source: captureTarget?.localizedName ?? "Stash",
                           detail: "\(image.width) × \(image.height) · PNG")
         Task {
             do {
@@ -77,7 +78,11 @@ extension App {
                 case "pin": panels.pin(entry, store: store)
                 case "panel": panels.quickActions(entry, model: model)
                 default:
-                    _ = clipboard.write(entry, url: store.url(entry), plain: false)
+                    if stamp == clipboard.board.changeCount {
+                        _ = clipboard.write(entry, url: store.url(entry), plain: false)
+                    } else {
+                        panels.notify(L("Clipboard changed. Capture saved to Shelf.", "剪贴板已变化，截图已保存到 Shelf。"))
+                    }
                     panels.quickActions(entry, model: model)
                 }
                 indexImage(entry)
@@ -92,7 +97,8 @@ extension App {
             generator.appliesPreferredTrackTransform = true
             generator.maximumSize = CGSize(width: 480, height: 480)
             let image = try? await generator.image(at: .zero).image
-            let duration = (try? await asset.load(.duration).seconds) ?? 0
+            let seconds = (try? await asset.load(.duration).seconds) ?? 0
+            let duration = seconds.isFinite ? max(0, seconds) : 0
             let detail = String(format: "%d:%02d · MP4", Int(duration)/60, Int(duration)%60)
             let movie = Entry(kind: .recording, text: L("Recording ", "录屏 ") + Self.timestamp(), source: previous?.localizedName ?? "Stash", detail: detail)
             do {

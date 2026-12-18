@@ -68,7 +68,20 @@ struct Shortcut: Codable, Equatable {
         }
     }
 
+    // Reserve ⌘E only during the post-capture panel. Do not override a
+    // custom binding, or a user's explicit choice to disable this action.
+    private var quickRef: EventHotKeyRef?
+    func quickEdit(_ active: Bool) {
+        if let quickRef { UnregisterEventHotKey(quickRef); self.quickRef = nil }
+        guard active, handler != nil, bindings[.edit] == nil,
+              UserDefaults.standard.data(forKey: "shortcut.edit") == nil,
+              let index = Action.allCases.firstIndex(of: .edit) else { return }
+        let id = EventHotKeyID(signature: signature, id: UInt32(index))
+        RegisterEventHotKey(UInt32(kVK_ANSI_E), UInt32(cmdKey), id, GetApplicationEventTarget(), 0, &quickRef)
+    }
+
     func assign(_ action: Action, _ shortcut: Shortcut?, save: Bool = true) {
+        if action == .edit { quickEdit(false) }
         if let old = registered.removeValue(forKey: action) { UnregisterEventHotKey(old) }
         bindings[action] = shortcut
         conflicts.remove(action)

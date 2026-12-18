@@ -68,6 +68,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.launch = { [weak self] in self?.performAction($0) }
         model.act = { [weak self] in self?.handle($0, item: $1) }
         model.failed = { [weak self] in self?.panels.notify($0) }
+        panels.quickChanged = { [weak self] active in self?.shortcuts.quickEdit(active) }
         shortcuts.invoke = { [weak self] in self?.performAction($0) }
         installMenus()
         connectFeatures()
@@ -106,7 +107,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func tick() {
-        poll(read: !defaults.bool(forKey: "onDemand"))
+        if clipboard.changed || clipboard.hasPending && !defaults.bool(forKey: "onDemand") {
+            poll(read: !defaults.bool(forKey: "onDemand"))
+        }
         if Date().timeIntervalSince(lastCleanup) > 86400 { lastCleanup = Date(); cleanup(false) }
     }
     @objc private func appChanged(_ notification: Notification) {
@@ -144,6 +147,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                       (L("Select All", "全选"), "selectAll:", "a")] {
             edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
         }
+        let windowMenu = NSMenu()
+        windowMenu.addItem(withTitle: L("Close", "关闭"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let windowItem = NSMenuItem()
+        windowItem.submenu = windowMenu
+        main.addItem(windowItem)
         let menu = NSMenu()
         menu.delegate = self
         let editItem = NSMenuItem(); editItem.submenu = edit; main.addItem(editItem)
@@ -232,7 +240,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .input: translation.open(target: previous)
         case .pasteNext: if let entry = model.next { handle(.paste, item: entry) }
         case .preview, .edit, .pin:
-            if let entry = panels.quickItem ?? model.selected { handle(action == .preview ? .preview : action == .edit ? .edit : .pin, item: entry) }
+            if let entry = panels.quickItem ?? model.selected {
+                panels.hideQuick()
+                handle(action == .preview ? .preview : action == .edit ? .edit : .pin, item: entry)
+            }
         default:
             if let mode = CaptureMode(rawValue: action.rawValue) {
                 panels.hideQuick()
@@ -251,6 +262,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func key(_ event: NSEvent) -> Bool {
         if settingsWindow?.isKeyWindow == true && shortcuts.capture(event) { return true }
+        if event.modifierFlags.contains(.command), event.keyCode == 43, NSApp.modalWindow == nil {
+            performAction(.settings)
+            return true
+        }
         let library = libraryWindow?.isKeyWindow == true
         guard (panels.key || library), model.editingBoard == nil, NSApp.modalWindow == nil else { return false }
         let code = event.keyCode

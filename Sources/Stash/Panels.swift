@@ -41,7 +41,8 @@ final class Panels {
     var showingPreview: Bool { review?.isVisible == true }
     var key: Bool { shelf?.isKeyWindow == true || review?.isKeyWindow == true }
     var searching: Bool { shelf?.firstResponder is NSTextView }
-    var quickItem: Entry?
+    var quickChanged: ((Bool) -> Void)?
+    var quickItem: Entry? { didSet { quickChanged?(quickItem != nil) } }
 
     func show(_ model: Browser) {
         if showing { dismiss(); return }
