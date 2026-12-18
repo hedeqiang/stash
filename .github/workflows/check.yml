@@ -1,0 +1,13 @@
+name: Build and test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check native-only dependency policy
+        run: swift package dump-package | python3 -c 'import json,sys; assert not json.load(sys.stdin)["dependencies"], "review and allowlist licenses before adding dependencies"'
+      - run: Scripts/test.sh
+      - run: Scripts/build.sh
