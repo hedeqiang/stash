@@ -110,6 +110,7 @@ struct Library: View {
                                 Button(L("Edit filter…", "编辑筛选…")) { model.editingFilter = rule }
                             }
                         }
+                        tab(.links)
                         tab(.ocr)
                     }
                 }
@@ -212,7 +213,7 @@ struct Library: View {
                 Group {
                     if entry.kind == .link { WebTitle(item: entry, previews: model.store.linkPreviews) }
                     else { Text(entry.displayTitle).help(entry.displayTitle) }
-                }.lineLimit(1).fontWeight(.medium).truncationMode(entry.kind == .file ? .middle : .tail)
+                }.lineLimit(entry.kind == .link ? 2 : 1).fontWeight(.medium).truncationMode(entry.kind == .file ? .middle : .tail)
                 HStack(spacing: 0) {
                     Text(entry.kind.title).foregroundStyle(entry.kind.tint).fixedSize()
                     Text(" · " + (entry.webURL?.host ?? entry.source)).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
@@ -241,13 +242,14 @@ struct Detail: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Button { model.act(.preview, item) } label: {
                         if item.kind == .link {
-                            WebPreview(item: item, layout: .detail, previews: model.store.linkPreviews)
-                                .frame(height: 168).clipShape(RoundedRectangle(cornerRadius: 9))
+                            WebPreview(item: item, layout: .grid, previews: model.store.linkPreviews)
+                                .frame(height: 144).clipShape(RoundedRectangle(cornerRadius: 9))
                         } else {
                             EntryPreview(item: item, store: model.store, compact: true).frame(height: 168)
                         }
                     }.buttonStyle(.plain).accessibilityLabel(Action.preview.label)
                     if item.kind == .link {
+                        WebDescription(item: item, previews: model.store.linkPreviews)
                         WebActions(item: item, previews: model.store.linkPreviews, inline: true)
                         Text(item.previewAddress).font(.system(size: 12)).lineLimit(4).truncationMode(.middle).textSelection(.enabled)
                     } else {
@@ -256,7 +258,7 @@ struct Detail: View {
                     Grid(alignment: .leading, horizontalSpacing: 25, verticalSpacing: 8) {
                         line(L("Type", "类型"), item.kind.title)
                         line(L("Source", "来源"), item.source)
-                        if !item.subtitle.isEmpty { line(L("Details", "详情"), item.subtitle) }
+                        if item.kind != .link, !item.subtitle.isEmpty { line(L("Details", "详情"), item.subtitle) }
                         line(L("Added", "添加时间"), Library.dayName(item.date) + ", " + item.date.formatted(date: .omitted, time: .shortened))
                         line(L("Pasted", "粘贴次数"), "\(item.pastes)" + L(item.pastes == 1 ? " time" : " times", " 次"))
                     }.font(.system(size: 12))

@@ -1,7 +1,34 @@
 import SwiftUI
 
 enum LinkCardLayout: Equatable {
-    case shelf, grid, detail, thumbnail, full
+    case shelf, grid, thumbnail, full
+}
+
+extension LinkCaption {
+    func summary(from metadata: LinkMetadata?) -> String? {
+        guard let text = Entry.safeLabel(metadata?.summary),
+              text.localizedCaseInsensitiveCompare(title ?? "") != .orderedSame,
+              text.localizedCaseInsensitiveCompare(host) != .orderedSame else { return nil }
+        return text
+    }
+}
+
+struct WebDescription: View {
+    let item: Entry
+    @ObservedObject var previews: LinkPreviews
+
+    var body: some View {
+        let metadata = previews.metadata(for: item)
+        let caption = LinkCaption(item: item, metadata: metadata)
+        VStack(alignment: .leading, spacing: 6) {
+            if let title = caption.title {
+                Text(verbatim: title).font(.system(size: 15, weight: .semibold)).lineLimit(3).help(title)
+            }
+            if let summary = caption.summary(from: metadata) {
+                Text(verbatim: summary).lineSpacing(2).lineLimit(3).foregroundStyle(Ink.muted).help(summary)
+            }
+        }.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    }
 }
 
 /// The enclosing card owns selection, dragging and opening. This view only
@@ -25,13 +52,13 @@ struct LinkCard: View, Equatable {
                 }
             } else {
                 let large = layout == .full && size.height >= 285 && size.width >= 320
-                let inset: CGFloat = large ? 18 : layout == .detail ? 10 : 8
+                let inset: CGFloat = large ? 18 : 8
                 VStack(alignment: .leading, spacing: large ? 11 : 6) {
                     cover(page)
                         .clipShape(RoundedRectangle(cornerRadius: large ? 10 : 6))
                     if let title = page.title {
                         Text(verbatim: title)
-                            .font(.system(size: large ? 22 : layout == .detail ? 14 : 13, weight: .semibold))
+                            .font(.system(size: large ? 22 : 13, weight: .semibold))
                             .lineLimit(size.height < 125 ? 1 : 2).lineSpacing(1)
                             .foregroundStyle(Ink.text)
                     }
@@ -108,9 +135,8 @@ struct LinkCard: View, Equatable {
     }
 
     @ViewBuilder private func thumbnail(_ page: LinkCardContent, size: CGSize) -> some View {
-        if page.icon == nil, let image = page.image {
-            Image(nsImage: image).resizable().interpolation(.high).scaledToFill()
-                .frame(width: size.width, height: size.height).clipped()
+        if page.image != nil {
+            cover(page)
         } else {
             ZStack {
                 page.identity.base
@@ -182,8 +208,7 @@ private struct LinkCardContent {
         title = caption.title
         identity = DomainIdentity(host, itemID: item.id)
         initial = host.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "W"
-        let description = Entry.safeLabel(metadata?.summary)
-        summary = description == title ? nil : description
+        summary = caption.summary(from: metadata)
         image = metadata?.image.flatMap(NSImage.init(data:))
         let favicon = metadata?.icon.flatMap(NSImage.init(data:))
         backing = LinkIconBacking(favicon)

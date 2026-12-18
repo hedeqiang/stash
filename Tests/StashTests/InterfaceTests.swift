@@ -253,6 +253,10 @@ struct InterfaceTests {
         try await render("Link-Library-Light", 1160, 710, Library(model: browser), defaults, appearance: .aqua)
         defaults.set(false, forKey: "grid")
         try await render("Link-List", 940, 630, Library(model: browser), defaults)
+        browser.filter = .links
+        browser.selection = browser.items[3].id
+        try await render("Link-Long", 920, 530, Library(model: browser), defaults)
+        try await render("Link-Long-Light", 920, 530, Library(model: browser), defaults, appearance: .aqua)
         #expect(requests == [item.webURL])
         browser.query = "Stash"
         previews.request(item, manual: true)

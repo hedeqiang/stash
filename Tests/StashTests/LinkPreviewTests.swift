@@ -9,6 +9,15 @@ struct LinkPreviewTests {
         Entry(kind: .link, text: text, source: "Browser")
     }
 
+    @Test func detailAndQuickLookShareOnlySafeDistinctSummaries() {
+        let caption = LinkCaption(item: link(), metadata: nil)
+        #expect(caption.summary(from: LinkMetadata(summary: "  Read\nabout the changes  ")) == "Read about the changes")
+        for summary in ["", "release notes", "Example.org", "https://example.org/private",
+                        "key%3A%2F%2Fsecret", "file?token=abc", "hello@example.org"] {
+            #expect(caption.summary(from: LinkMetadata(summary: summary)) == nil)
+        }
+    }
+
     @Test func titlesRemainSearchableAcrossRepeatedCopies() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
