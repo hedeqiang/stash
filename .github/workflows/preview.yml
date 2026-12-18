@@ -6,6 +6,11 @@ on:
         description: New beta tag matching the application version, e.g. v0.1.0-beta.1
         required: true
         type: string
+      intel:
+        description: Use a hosted Intel Mac when the Apple silicon pool is busy
+        required: false
+        type: boolean
+        default: false
       publish:
         description: Publish after signing and checking the archive
         required: true
@@ -20,7 +25,8 @@ concurrency:
 jobs:
   preview:
     if: github.repository == 'hedeqiang/stash' && github.ref == 'refs/heads/main'
-    runs-on: macos-26
+    # The signing job can only select between two fixed GitHub-hosted images.
+    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 40
     environment: preview
     permissions:
@@ -38,7 +44,7 @@ jobs:
           if git show-ref --verify --quiet "refs/tags/$PREVIEW_TAG"; then exit 1; fi
       - name: Run Swift and Worker tests
         run: |
-          Scripts/test.sh
+          Scripts/test.sh --no-parallel
           node --test Sources/StashShare/Worker/worker.test.mjs
       - name: Build both architectures before making signing credentials available
         run: UNIVERSAL=1 Scripts/build.sh

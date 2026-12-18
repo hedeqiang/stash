@@ -12,6 +12,8 @@
 gh workflow run preview.yml --ref main -f tag=v0.1.0-beta.4 -f publish=false
 ```
 
+如果 GitHub 在分配 Apple 芯片托管机前就取消了任务，可在上述命令后加 `-f intel=true`，改用 GitHub 的 macOS 26 Intel 托管机。两种机器都先运行测试再构建 arm64 和 x86_64，签名与校验流程相同。重试发布前应确认原任务已结束且标签尚未创建。
+
 GitHub 只在签名步骤将凭据传入临时钥匙串。预览包会标记为 prerelease，不占用 Latest。预览包没有 Apple 公证票据，不能用于确认 Developer ID、CloudKit、签名升级或 Gatekeeper 放行。分发说明见[预览版说明](PREVIEW.md)。
 
 ## 正式发布前

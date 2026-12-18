@@ -7,12 +7,12 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Check native-only dependency policy
         run: swift package dump-package | python3 -c 'import json,sys; assert not json.load(sys.stdin)["dependencies"], "review and allowlist licenses before adding dependencies"'
-      - run: Scripts/test.sh
+      - run: Scripts/test.sh --no-parallel
       - run: node --test Sources/StashShare/Worker/worker.test.mjs
       - run: Scripts/build.sh
       - name: Verify native Xcode project
