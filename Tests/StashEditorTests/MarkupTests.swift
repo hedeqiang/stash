@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import SwiftUI
 import Testing
 @testable import StashEditor
 
@@ -554,6 +555,29 @@ private func press(_ window: NSWindow, _ code: Int, _ text: String, _ flags: NSE
     #expect(session.markup.layers.contains(auto))
 }
 
+@MainActor
+@Test func editorTextContrastAcrossAppearances() {
+    for scheme in [ColorScheme.light, .dark] {
+        var environment = EnvironmentValues()
+        environment.colorScheme = scheme
+        func luminance(_ color: Color) -> Float {
+            let c = color.resolve(in: environment)
+            return 0.2126 * c.linearRed + 0.7152 * c.linearGreen + 0.0722 * c.linearBlue
+        }
+        func contrast(_ foreground: Color, _ background: Color) -> Float {
+            let a = luminance(foreground), b = luminance(background)
+            return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        }
+        for background in [Palette.controls, Palette.inspector, Palette.card, Palette.row, Palette.active] {
+            for foreground in [Palette.ink, Palette.secondary, Palette.emphasis] {
+                #expect(contrast(foreground, background) >= 4.5)
+            }
+        }
+        #expect(contrast(.white, Palette.action) >= 4.5)
+        #expect(contrast(Palette.checkboxEdge, Palette.inspector) >= 3)
+    }
+}
+
 /// Render the live editor over a synthetic page. No screen, files, network or pasteboard input.
 @MainActor
 @Test func editorWindowSnapshot() async throws {
@@ -579,10 +603,18 @@ private func press(_ window: NSWindow, _ code: Int, _ text: String, _ flags: NSE
     #expect(window.titlebarAppearsTransparent)
     #expect(window.titleVisibility == .hidden)
     #expect(window.title == session.title)
+    #expect(window.appearance == nil)
     #expect(session.annotations.count == 5)
-    for (name, size) in [("Editor", CGSize(width: 1380, height: 846)),
-                         ("Editor-compact", window.minSize), ("Editor-Keys", window.minSize)] {
-        session.showingShortcuts = name == "Editor-Keys"
+    let full = CGSize(width: 1380, height: 846)
+    let expected = try pixels(session.renderer.render(scale: session.scale))
+    let previews: [(String, CGSize, NSAppearance.Name)] = [
+        ("Editor", full, .darkAqua), ("Editor-Light", full, .aqua),
+        ("Editor-compact", window.minSize, .darkAqua), ("Editor-Keys", window.minSize, .darkAqua),
+        ("Editor-Keys-Light", window.minSize, .aqua)
+    ]
+    for (name, size, appearance) in previews {
+        window.appearance = NSAppearance(named: appearance)
+        session.showingShortcuts = name.hasPrefix("Editor-Keys")
         window.setFrame(CGRect(origin: .zero, size: size), display: false)
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(125))
@@ -591,15 +623,29 @@ private func press(_ window: NSWindow, _ code: Int, _ text: String, _ flags: NSE
         #expect(!window.isVisible)
         #expect(canvas.bounds.width == size.width - 301)
         #expect(canvas.bounds.height == size.height - 108)
+        #expect(host.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == appearance)
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        // Sample the canvas margin, outside both the artwork and shortcut overlay.
+        let margin = try #require(bitmap.colorAt(x: 6, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        #expect(appearance == .aqua ? margin.redComponent > 0.8 : margin.redComponent < 0.2)
+        if size == full {
+            // The selected ink, counter, blurred region and backdrop must export identically.
+            var flattened: Data?
+            window.effectiveAppearance.performAsCurrentDrawingAppearance {
+                flattened = try? pixels(session.renderer.render(scale: session.scale))
+            }
+            #expect(flattened == expected)
+        }
         if let path = ProcessInfo.processInfo.environment["STASH_SNAPSHOTS"], !path.isEmpty {
             let folder = URL(fileURLWithPath: path, isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
             let png = try #require(bitmap.representation(using: .png, properties: [:]))
             try png.write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
         }
     }
+    window.appearance = nil
+    #expect(host.effectiveAppearance.name == NSApp.effectiveAppearance.name)
 }
 
 @MainActor

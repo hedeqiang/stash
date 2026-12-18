@@ -38,8 +38,7 @@ public final class EditorController: NSObject, NSWindowDelegate {
         window.title = session.title
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = Ink(0x0E0F13).color
+        window.backgroundColor = NSColor(Palette.controls)
         window.titlebarSeparatorStyle = .none
         for button: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
             window.standardWindowButton(button)?.isHidden = true

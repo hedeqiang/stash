@@ -2,18 +2,31 @@ import SwiftUI
 
 private typealias PanelState<Value> = State<Value>
 
-private enum Palette {
-    static let accent = Color(nsColor: Ink(0xD45823).color)
-    static let ink = Color(nsColor: Ink(0xF6F6F7).color)
-    static let secondary = Color(nsColor: Ink(0xADB0B9).color)
-    static let canvas = Color(nsColor: Ink(0x0B0C0E).color)
-    static let controls = Color(nsColor: Ink(0x0F1014).color)
-    static let inspector = Color(nsColor: Ink(0x131418).color)
-    static let card = Color(nsColor: Ink(0x1C1D21).color)
-    static let outline = Color(nsColor: Ink(0x2B2D33).color)
-    static let active = Color(nsColor: Ink(0x34363D).color)
-    static let row = Color(nsColor: Ink(0x18191D).color)
-    static let line = Color(nsColor: Ink(0x222328).color)
+/// Window controls follow AppKit. Document ink and backdrop colors stay fixed.
+enum Palette {
+    private static func color(_ dark: Int, _ light: Int) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            Ink(appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light).color
+        })
+    }
+
+    static let accent = color(0xD45823, 0xC74D19)
+    static let action = Color(nsColor: Ink(0xC74D19).color)
+    static let emphasis = color(0xF08B50, 0xA03D10)
+    static let ink = color(0xF6F6F7, 0x1A1B20)
+    static let secondary = color(0xADB0B9, 0x545966)
+    static let icon = color(0xD9D9D9, 0x383B44)
+    static let windowButton = color(0x393B42, 0xB6BAC4)
+    static let canvas = color(0x0B0C0E, 0xE9ECF1)
+    static let controls = color(0x0F1014, 0xFFFFFF)
+    static let inspector = color(0x131418, 0xF7F8FA)
+    static let card = color(0x1C1D21, 0xFFFFFF)
+    static let outline = color(0x2B2D33, 0xD6D9DF)
+    static let active = color(0x34363D, 0xE1E4EB)
+    static let row = color(0x18191D, 0xFFFFFF)
+    static let line = color(0x222328, 0xDFE1E6)
+    static let track = color(0xF6F6F7, 0xCBD0D9)
+    static let checkboxEdge = color(0xFFFFFF, 0x767B85)
 }
 
 private extension View {
@@ -42,8 +55,8 @@ private struct ToolButton: View {
                 }
             }
                 .frame(width: size, height: size)
-                .foregroundStyle(active || hover ? Color.white : Color(white: 0.85))
-                .background(active ? Palette.accent : (hover ? .white.opacity(0.12) : .clear),
+                .foregroundStyle(active ? .white : (hover ? Palette.ink : Palette.icon))
+                .background(active ? Palette.action : (hover ? Palette.ink.opacity(0.12) : .clear),
                             in: RoundedRectangle(cornerRadius: 7))
                 .contentShape(Rectangle())
         }
@@ -74,7 +87,7 @@ private struct WindowButtons: View {
                          action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Circle()
-                .fill(hover ? Color(nsColor: color) : Color(nsColor: Ink(0x393B42).color))
+                .fill(hover ? Color(nsColor: color) : Palette.windowButton)
                 .frame(width: 12, height: 12)
                 .overlay {
                     if hover {
@@ -108,8 +121,7 @@ struct EditorView: View {
         }
         .background(Palette.controls)
         .foregroundStyle(Palette.ink)
-        .tint(Palette.accent)
-        .preferredColorScheme(.dark)
+        .tint(Palette.action)
         .onChange(of: session.editingText) { _, editing in
             if editing { session.presentTextPrompt() }
         }
@@ -159,7 +171,7 @@ struct EditorView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12).frame(minWidth: 134, minHeight: 30)
-                .background(Palette.accent, in: RoundedRectangle(cornerRadius: 8))
+                .background(Palette.action, in: RoundedRectangle(cornerRadius: 8))
             }
             .keyboardShortcut("s").buttonStyle(.plain).padding(.leading, 2)
         }
@@ -222,9 +234,13 @@ struct EditorView: View {
         let title = Ink.paints.firstIndex(of: ink).map { names[$0] + "  \($0 + 1)" }
             ?? String(format: "#%06X", ink.rgb)
         let color = Color(nsColor: ink.color)
+        let neutral = Ink.paints.suffix(2).contains(ink)
+        let ring = neutral ? (active ? Palette.accent : Palette.secondary) : (active ? Palette.ink : color)
         return Button { session.setInk(ink) } label: {
-            Circle().fill(color).padding(4)
-                .overlay { Circle().strokeBorder(active ? .white : color, lineWidth: 1.6) }
+            Circle().fill(color)
+                .overlay { if neutral { Circle().strokeBorder(Palette.outline) } }
+                .padding(4)
+                .overlay { Circle().strokeBorder(ring, lineWidth: 1.6) }
                 .frame(width: 22, height: 22).contentShape(Circle())
         }
         .buttonStyle(.plain).accessibilityLabel(title).help(title)
@@ -361,7 +377,8 @@ struct EditorView: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         .padding(16).frame(width: 510).card(Palette.inspector, radius: 12)
-        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
         .accessibilityElement(children: .contain)
     }
 
@@ -524,7 +541,7 @@ private struct Inspector: View {
                 let track = bounds.size.width - 16
                 let offset = fraction * track
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Palette.ink).frame(height: 7).padding(.horizontal, 2)
+                    Capsule().fill(Palette.track).frame(height: 7).padding(.horizontal, 2)
                     Capsule().fill(Palette.accent).frame(width: offset + 6, height: 7).padding(.leading, 2)
                     Circle().fill(Palette.accent).frame(width: 16, height: 16).offset(x: offset)
                 }
@@ -562,12 +579,14 @@ private struct Inspector: View {
                     Button(action: session.toggleBlur) {
                         HStack(spacing: 10) {
                             RoundedRectangle(cornerRadius: 2)
-                                .fill(session.autoBlurred ? Palette.accent : .white)
+                                .fill(session.autoBlurred ? Palette.action : .white)
                                 .frame(width: 16, height: 16)
                                 .overlay {
                                     if session.autoBlurred {
                                         Image(systemName: "checkmark").font(.system(size: 12, weight: .bold))
                                             .foregroundStyle(.white)
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 2).strokeBorder(Palette.checkboxEdge)
                                     }
                                 }
                             Text(L("Auto-blur emails & tokens", "自动模糊邮箱和密钥"))
@@ -632,6 +651,7 @@ private struct Inspector: View {
                         .fill(Color(nsColor: layer.ink.color))
                         .frame(width: 10, height: 10)
                         .overlay {
+                            RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.ink.opacity(0.2), lineWidth: 0.5)
                             if selected {
                                 Image(systemName: "checkmark").font(.system(size: 8, weight: .bold))
                                     .foregroundStyle(Color(nsColor: layer.ink.contrasting))
@@ -649,7 +669,7 @@ private struct Inspector: View {
             }
             Button { session.toggleVisibility(layer) } label: {
                 Text(layer.visible ? L("Shown", "显示") : L("Hidden", "隐藏"))
-                    .foregroundStyle(layer.visible ? Palette.secondary : Palette.accent)
+                    .foregroundStyle(layer.visible ? Palette.secondary : Palette.emphasis)
                     .fixedSize().frame(maxHeight: .infinity).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
