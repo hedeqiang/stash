@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import Testing
@@ -221,5 +222,27 @@ import Testing
         #expect(result.map { $0.items.count } == [1, 3, 1])
         #expect(result.flatMap { $0.items } == rows)
         #expect(result.map(\.id).contains(midnight))
+    }
+}
+
+@MainActor @Test func doubleClicksRespectSelectionModifiersAndQueueMode() throws {
+    try temporaryHistory { store in
+        let item = try store.insert(Entry(kind: .link, text: "https://example.org/one", source: "Safari"))
+        let browser = Browser(store)
+        var transfers = [UUID]()
+        browser.act = { action, entry in if case .paste = action { transfers.append(entry.id) } }
+        for flags: NSEvent.ModifierFlags in [.command, .shift, .control, .option, [.shift, .command]] {
+            browser.activate(item, inLibrary: true, modifiers: flags)
+        }
+        browser.queuing = true
+        browser.activate(item, inLibrary: false, modifiers: [])
+        #expect(transfers.isEmpty)
+        browser.activate(item, inLibrary: true, modifiers: [])
+        browser.queuing = false
+        browser.activate(item, inLibrary: false, modifiers: .capsLock)
+        #expect(transfers == [item.id, item.id])
+        browser.query = "unmatched"
+        browser.activate(item, inLibrary: true, modifiers: [])
+        #expect(transfers.count == 2)
     }
 }

@@ -361,7 +361,7 @@ struct Card: View {
                     MultiCheck().padding(6).allowsHitTesting(false)
                 }
             }
-            .onTapGesture(count: 2) { model.act(.paste, item) }
+            .onTapGesture(count: 2) { model.activate(item, inLibrary: index == nil) }
             .simultaneousGesture(TapGesture().onEnded { choose() })
             .entryDrag(item, model: model)
             .contextMenu { ItemMenu(model: model, item: item, inLibrary: index == nil) }

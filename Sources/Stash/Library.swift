@@ -245,7 +245,8 @@ struct Library: View {
             Text(entry.date, style: .time).monospacedDigit().foregroundStyle(Ink.muted).fixedSize()
         }.padding(8)
             .modifier(ItemSurface(selected: selected, radius: 9))
-            .onTapGesture { model.chooseInLibrary(entry) }
+            .onTapGesture(count: 2) { model.activate(entry, inLibrary: true) }
+            .simultaneousGesture(TapGesture().onEnded { model.chooseInLibrary(entry) })
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(selected ? [.isSelected, .isButton] : [.isButton])
             .accessibilityAction { model.chooseInLibrary(entry) }

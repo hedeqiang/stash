@@ -290,6 +290,14 @@ final class Browser: ObservableObject {
         else { selection = items[target].id }
     }
 
+    func activate(_ item: Entry, inLibrary: Bool, modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags) {
+        // Double-clicks used to select a range or build a queue must never
+        // send a clipboard item to another application.
+        guard modifiers.intersection([.command, .control, .option, .shift]).isEmpty,
+              inLibrary || !queuing, items.contains(where: { $0.id == item.id }) else { return }
+        act(.paste, item)
+    }
+
     func choose(_ item: Entry) {
         library = false
         resetNavigation()
