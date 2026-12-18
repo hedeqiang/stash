@@ -1,4 +1,4 @@
-# Stash
+# <img src="Docs/Media/Stash.png" width="48" alt=""> Stash
 
 [![Build and test](https://github.com/hedeqiang/stash/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/hedeqiang/stash/actions/workflows/check.yml)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -13,7 +13,7 @@ Stash 是一款开源的 macOS 菜单栏工具。截图、录屏、剪贴板历�
 
 Stash 支持 macOS 15 及以上版本，包括 Apple 芯片和 Intel Mac。预览版使用项目自签证书，未经 Apple 公证，不包含 iCloud 权限。首次打开可能被系统拦截，请先核对签名和校验和，并阅读 [Apple 的安全说明](https://support.apple.com/zh-cn/102445)。无需安装证书。
 
-[下载 0.1.0-beta.2 通用版 ZIP](https://github.com/hedeqiang/stash/releases/download/v0.1.0-beta.2/Stash-0.1.0-beta.2.zip) · [发布页与校验和](https://github.com/hedeqiang/stash/releases/tag/v0.1.0-beta.2) · [预览版说明](Docs/PREVIEW.md)
+[下载 0.1.0-beta.3 通用版 ZIP](https://github.com/hedeqiang/stash/releases/download/v0.1.0-beta.3/Stash-0.1.0-beta.3.zip) · [发布页与校验和](https://github.com/hedeqiang/stash/releases/tag/v0.1.0-beta.3) · [预览版说明](Docs/PREVIEW.md)
 
 ### 使用 Homebrew
 
@@ -60,7 +60,7 @@ open dist/Stash.app
 
 ![划词翻译浮窗](Docs/Media/Translation.png)
 
-[菜单栏](Docs/Media/Menu.png) · [区域截图](Docs/Media/Capture.png) · [截图快捷面板](Docs/Media/QuickActions.png) · [悬浮固定](Docs/Media/Pin.png) · [录屏](Docs/Media/Recording.png) · [资料库](Docs/Media/Library.png) · [翻译设置](Docs/Media/Settings-translate.png) · [双引擎对比](Docs/Media/TranslationCompare.png)
+[首次引导](Docs/Media/Onboarding.png) · [菜单栏](Docs/Media/Menu.png) · [区域截图](Docs/Media/Capture.png) · [截图快捷面板](Docs/Media/QuickActions.png) · [悬浮固定](Docs/Media/Pin.png) · [录屏](Docs/Media/Recording.png) · [资料库](Docs/Media/Library.png) · [翻译设置](Docs/Media/Settings-translate.png) · [双引擎对比](Docs/Media/TranslationCompare.png)
 
 图片和视频来自原生界面的离屏渲染。示例内容、翻译结果和屏幕背景均为合成数据。
 
