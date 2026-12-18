@@ -35,30 +35,46 @@ struct ServiceIcon: View {
     let name: String
     var size: CGFloat = 26
 
-    private var symbol: String {
-        switch id {
-        case "apple": "A"
-        case "anthropic": "An"
-        case "ollama": "Ol"
-        default: String(name.prefix(1)).uppercased()
+    // Only built-in service IDs can select a bundled asset. A custom service
+    // can use any name or API format without inheriting another provider's logo.
+    private static let logos: [String: NSImage] = {
+        var images = [String: NSImage]()
+        for id in ["openai", "anthropic", "deepseek", "ollama"] {
+            let file = id == "deepseek" ? "deepseek-color" : id
+            var url = Bundle.main.url(forResource: file, withExtension: "svg", subdirectory: "ServiceIcons")
+            #if SWIFT_PACKAGE && (DEBUG || STASH_TESTING)
+            if url == nil {
+                let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                    .deletingLastPathComponent().deletingLastPathComponent()
+                url = root.appendingPathComponent("Resources/ServiceIcons/\(file).svg")
+            }
+            #endif
+            guard let url, let image = NSImage(contentsOf: url) else { continue }
+            // AppKit reads the SVG's 1em intrinsic dimensions as one point.
+            image.size = NSSize(width: 96, height: 96)
+            images[id] = image
         }
-    }
+        return images
+    }()
 
-    private var background: Color {
-        switch id {
-        case "apple", "ollama": Color(red: 0.29, green: 0.30, blue: 0.34)
-        case "openai": Color(red: 0.18, green: 0.56, blue: 0.46)
-        case "anthropic": Color(red: 0.72, green: 0.38, blue: 0.20)
-        case "deepseek": Color(red: 0.26, green: 0.37, blue: 0.78)
-        default: Color(red: 0.41, green: 0.35, blue: 0.75)
+    @ViewBuilder private var mark: some View {
+        if id == "apple" {
+            Image(systemName: "apple.logo").font(.system(size: size * 0.66))
+        } else if let image = Self.logos[id] {
+            Image(nsImage: image).renderingMode(id == "deepseek" ? .original : .template)
+                .resizable().interpolation(.high).scaledToFit()
+                .padding(size * (id == "ollama" ? 0.05 : 0.12))
+        } else {
+            Image(systemName: "server.rack").font(.system(size: size * 0.57))
         }
     }
 
     var body: some View {
-        Text(symbol).font(.system(size: size * 0.405, weight: .bold))
-            .foregroundStyle(.white)
+        let shape = RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+        mark.foregroundStyle(TranslationStyle.label)
             .frame(width: size, height: size)
-            .background(background, in: RoundedRectangle(cornerRadius: size * 0.27))
+            .background(id == "deepseek" ? Color.white : TranslationStyle.control, in: shape)
+            .overlay(shape.strokeBorder(TranslationStyle.border, lineWidth: 0.5))
             .accessibilityHidden(true)
     }
 }

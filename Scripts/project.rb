@@ -46,6 +46,9 @@ assets.new_file('Info.plist')
 %w[Stash.icns StashBadge.pdf StashStatusTemplate.pdf].each do |name|
   app.resources_build_phase.add_file_reference(assets.new_file(name))
 end
+icons = assets.new_file('ServiceIcons')
+icons.last_known_file_type = 'folder'
+app.resources_build_phase.add_file_reference(icons)
 app.resources_build_phase.add_file_reference(project.new_file('LICENSE'))
 project.new_file('Package.swift')
 project.new_file('README.md')

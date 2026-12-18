@@ -26,6 +26,7 @@ for arch in "${archs[@]}"; do lipo "$app/Contents/MacOS/Stash" -verify_arch "$ar
 cp Resources/Info.plist "$app/Contents/"
 cp LICENSE "$app/Contents/Resources/"
 cp Resources/{Stash.icns,StashBadge.pdf,StashStatusTemplate.pdf} "$app/Contents/Resources/"
+cp -R Resources/ServiceIcons "$app/Contents/Resources/"
 plutil -lint "$app/Contents/Info.plist"
 identity=${SIGN_IDENTITY:--}
 sign=(--force --options runtime --sign "$identity")
