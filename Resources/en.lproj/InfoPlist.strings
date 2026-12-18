@@ -1,0 +1,6 @@
+/* Shown by macOS when Stash first records system audio. */
+"NSAudioCaptureUsageDescription" = "Include system audio in a recording when enabled.";
+/* Shown by macOS when Stash first uses the camera. */
+"NSCameraUsageDescription" = "Stash uses your camera only when picture-in-picture recording is enabled.";
+/* Shown by macOS when Stash first uses the microphone. */
+"NSMicrophoneUsageDescription" = "Stash uses your microphone only when enabled for screen recording.";
