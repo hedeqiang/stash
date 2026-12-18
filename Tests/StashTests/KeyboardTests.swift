@@ -93,6 +93,32 @@ struct KeyboardTests {
         #expect(try !f.key(kVK_Return))
     }
 
+    @Test func libraryGridMovesByRowAndShiftExtendsFromTheAnchor() throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let model = try #require(f.app.model)
+        model.libraryColumns = 3
+        let ids = model.items.map(\.id)
+        model.selection = ids[2]
+        #expect(try f.key(kVK_DownArrow))
+        #expect(model.selection == ids[3])
+        #expect(try f.key(kVK_UpArrow))
+        #expect(model.selection == ids[2])
+        #expect(try f.key(kVK_LeftArrow, .shift))
+        #expect(model.multi == Set(ids[1...2]))
+        #expect(try f.key(kVK_LeftArrow, .shift))
+        #expect(model.multi == Set(ids[0...2]))
+        #expect(try f.key(kVK_RightArrow, .shift))
+        #expect(model.multi == Set(ids[1...2]))
+        #expect(try f.key(kVK_DownArrow, .shift))
+        #expect(model.multi == Set(ids[2...3]))
+        #expect(try f.key(kVK_UpArrow))
+        #expect(model.multi.isEmpty && model.selection == ids[1])
+        model.libraryColumns = 1
+        #expect(try f.key(kVK_DownArrow))
+        #expect(model.selection == ids[2])
+    }
+
     @Test func directAndPlainPasteFallBackToPrivateClipboard() throws {
         let f = try Fixture()
         defer { f.close() }

@@ -394,8 +394,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if code == 14, let item = model.selected, item.kind.isPicture { handle(.edit, item: item); return true }
             if code == 8, !editing, let entry = model.selected { handle(.copy, item: entry); return true }
             if code == 0, library, !editing {
-                model.multi = Set(model.items.map(\.id))
-                if model.selection == nil { model.selection = model.items.first?.id }
+                model.selectAllLoaded()
                 return true
             }
             if code == 12 { quit(); return true }
@@ -410,14 +409,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if editing && (code == 125 || code == 126) {
             event.window?.makeFirstResponder(nil)
-            model.move(code == 125 ? 1 : -1)
+            model.move(code == 125 ? 1 : -1, vertical: library)
             return true
         }
         if editing { return false }
         if code == 49, let entry = model.selected { handle(.preview, item: entry); return true }
         if code == 51, let entry = model.selected { handle(.delete, item: entry); return true }
         if (123...126).contains(code) {
-            model.move(code == 123 || code == 126 ? -1 : 1)
+            model.move(code == 123 || code == 126 ? -1 : 1, vertical: library && code >= 125,
+                       extending: library && flags.contains(.shift))
             return true
         }
         if !library, !flags.contains(.control), let input = event.characters,

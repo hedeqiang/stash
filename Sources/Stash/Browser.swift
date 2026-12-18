@@ -103,6 +103,11 @@ final class Browser: ObservableObject {
     @Published var queue: [UUID] = []
     @Published var queuing = false
     @Published var multi = Set<UUID>()
+    private var rangeAnchor: UUID?
+    private var preferredColumn: Int?
+    var libraryColumns = 1 {
+        didSet { if oldValue != libraryColumns { preferredColumn = nil } }
+    }
     @Published var editingBoard: Board? {
         didSet { if editingBoard == nil { pinOnSave = nil } }
     }
@@ -141,12 +146,17 @@ final class Browser: ObservableObject {
             boards = try store.boards()
             let totals = try store.counts()
             if counts != totals { counts = totals }
-            if reset { count = library ? 500 : 100; multi.removeAll() }
+            if reset {
+                count = library ? 500 : 100
+                multi.removeAll()
+                resetNavigation()
+            }
             let filtered = try store.list(query, limit: count + 1, filter: filter)
             hasMore = filtered.count > count
             items = Array(filtered.prefix(count))
             if !multi.isEmpty { multi.formIntersection(items.map(\.id)) }
             if reset || !items.contains(where: { $0.id == selection }) {
+                resetNavigation()
                 selection = items.first(where: { multi.contains($0.id) })?.id ?? items.first?.id
             }
         } catch { failed(error.localizedDescription) }
@@ -154,26 +164,92 @@ final class Browser: ObservableObject {
 
     func more() { count += 500; reload() }
 
-    func move(_ step: Int) {
+    private func resetNavigation() {
+        rangeAnchor = nil
+        preferredColumn = nil
+    }
+
+    func selectAllLoaded() {
+        resetNavigation()
+        multi = Set(items.map(\.id))
+        if selection == nil { selection = items.first?.id }
+    }
+
+    private func extendSelection(to index: Int) {
+        let origin = items.firstIndex { $0.id == (rangeAnchor ?? selection) }
+            ?? items.firstIndex { $0.id == selection } ?? index
+        rangeAnchor = items[origin].id
+        multi = Set(items[min(index, origin)...max(index, origin)].map(\.id))
+        selection = items[index].id
+    }
+
+    // Each date starts a new grid. Keep the user's column while crossing
+    // short final rows so moving back up returns to the original card.
+    private func adjacentRow(from index: Int, direction: Int) -> Int {
+        let calendar = Calendar.current
+        func startOfSection(_ index: Int) -> Int {
+            var start = index
+            let date = items[index].date
+            while start > 0 && calendar.isDate(items[start - 1].date, inSameDayAs: date) { start -= 1 }
+            return start
+        }
+        let section = startOfSection(index)
+        let column = (index - section) % libraryColumns
+        if preferredColumn == nil { preferredColumn = column }
+        let row = index - column
+        let start: Int
+        if direction < 0 {
+            guard row > 0 else { return index }
+            let previous = row == section ? startOfSection(row - 1) : section
+            start = previous + ((row - 1 - previous) / libraryColumns) * libraryColumns
+        } else {
+            start = (index + 1..<min(row + libraryColumns, items.count)).first {
+                !calendar.isDate(items[index].date, inSameDayAs: items[$0].date)
+            } ?? row + libraryColumns
+            guard start < items.count else { return index }
+        }
+        var target = start
+        while target - start < (preferredColumn ?? column), target + 1 < items.count,
+              calendar.isDate(items[start].date, inSameDayAs: items[target + 1].date) {
+            target += 1
+        }
+        return target
+    }
+
+    func move(_ step: Int, vertical: Bool = false, extending: Bool = false) {
         guard !items.isEmpty else { return }
-        multi.removeAll()
+        let grid = vertical && library && libraryColumns > 1
+        if !extending { multi.removeAll(); rangeAnchor = nil }
+        if !grid { preferredColumn = nil }
+        if step > 0, hasMore, let current = items.firstIndex(where: { $0.id == selection }),
+           current + (grid ? 2 * libraryColumns : step) >= items.count { more() }
         guard let index = items.firstIndex(where: { $0.id == selection }) else {
+            resetNavigation()
             selection = items.first?.id
             return
         }
-        if index + step >= items.count && hasMore { more() }
-        selection = items[max(0, min(index + step, items.count - 1))].id
+        let target = grid ? adjacentRow(from: index, direction: step) : max(0, min(index + step, items.count - 1))
+        if extending && library { extendSelection(to: target) }
+        else { selection = items[target].id }
     }
 
     func choose(_ item: Entry) {
         library = false
+        resetNavigation()
         multi.removeAll()
         selection = item.id
         if queuing { enqueue(item) }
     }
 
-    func chooseInLibrary(_ item: Entry, extending: Bool = NSEvent.modifierFlags.contains(.command)) {
+    func chooseInLibrary(_ item: Entry, extending: Bool = NSEvent.modifierFlags.contains(.command),
+                         range: Bool = NSEvent.modifierFlags.contains(.shift)) {
         library = true
+        preferredColumn = nil
+        if range, let index = items.firstIndex(where: { $0.id == item.id }) {
+            extendSelection(to: index)
+            return
+        }
+        rangeAnchor = nil
         guard extending else {
             selection = item.id
             multi = [item.id]

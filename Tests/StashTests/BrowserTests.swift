@@ -143,3 +143,37 @@ import Testing
         #expect(model.fileWriters(item).isEmpty)
     }
 }
+
+@MainActor @Test func gridRemembersColumnAcrossDaysShortRowsAndRangeChanges() throws {
+    try temporaryHistory { store in
+        let today = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 3600)
+        for (day, count) in [5, 1, 7].enumerated() {
+            let date = Calendar.current.date(byAdding: .day, value: -day, to: today)!
+            for i in 0..<count {
+                try store.insert(Entry(date: date.addingTimeInterval(-Double(i)), kind: .text,
+                                       text: "Day \(day) • \(i)", source: "Notes"))
+            }
+        }
+        let model = Browser(store)
+        model.library = true
+        model.libraryColumns = 3
+        let items = model.items
+        model.selection = items[2].id
+        for target in [4, 5, 8, 11, 12, 12] {
+            model.move(1, vertical: true)
+            #expect(model.selection == items[target].id)
+        }
+        for target in [11, 8, 5, 4, 2, 2] {
+            model.move(-1, vertical: true)
+            #expect(model.selection == items[target].id)
+        }
+        model.chooseInLibrary(items[7], extending: false, range: true)
+        #expect(model.multi == Set(items[2...7].map(\.id)))
+        model.chooseInLibrary(items[1], extending: false, range: true)
+        #expect(model.multi == Set(items[1...2].map(\.id)))
+        model.libraryColumns = 2
+        model.move(1, vertical: true)
+        #expect(model.selection == items[3].id)
+        #expect(model.multi.isEmpty)
+    }
+}

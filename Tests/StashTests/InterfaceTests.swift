@@ -61,8 +61,14 @@ struct InterfaceTests {
         #expect(library.counts[.ocr] == 3)
         #expect(library.boards.allSatisfy { library.counts[.board($0.id)] == 4 })
         try await render("Library", 1380, 846, Library(model: library), defaults)
+        #expect(library.libraryColumns == Library.columns(for: 1380 - 224 - 300 - 2 - 44))
+        library.chooseInLibrary(library.items[3], extending: false, range: true)
+        try await render("Library-Multi", 1380, 846, Library(model: library), defaults)
+        library.chooseInLibrary(library.items[0], extending: false, range: false)
         defaults.set(false, forKey: "grid")
         try await render("Library-List", 960, 630, Library(model: library), defaults)
+
+        #expect(library.libraryColumns == 1)
 
         let appURL = try appFixture(in: root)
         let permissions = PermissionState(preview: appURL)

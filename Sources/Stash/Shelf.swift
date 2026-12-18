@@ -259,6 +259,15 @@ struct EntryPreview: View {
     }
 }
 
+struct MultiCheck: View {
+    var body: some View {
+        Image(systemName: "checkmark.circle.fill")
+            .font(.system(size: 17, weight: .semibold))
+            .symbolRenderingMode(.palette).foregroundStyle(Ink.center, Ink.orange)
+            .background(Ink.center, in: Circle()).accessibilityHidden(true)
+    }
+}
+
 struct Card: View {
     @ObservedObject var model: Browser
     let item: Entry
@@ -310,6 +319,11 @@ struct Card: View {
             }.font(.system(size: 11)).foregroundStyle(Ink.muted).lineLimit(1).frame(height: 14)
         }.padding(index == nil ? 10 : 13)
             .modifier(ItemSurface(selected: selected, radius: index == nil ? 12 : 14))
+            .overlay(alignment: .topTrailing) {
+                if index == nil, selected, model.multi.count > 1 {
+                    MultiCheck().padding(6).allowsHitTesting(false)
+                }
+            }
             .onTapGesture(count: 2) { model.act(.paste, item) }
             .simultaneousGesture(TapGesture().onEnded { choose() })
             .entryDrag(item, model: model)

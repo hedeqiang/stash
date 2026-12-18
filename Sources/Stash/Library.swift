@@ -144,6 +144,13 @@ struct Library: View {
         return date.formatted(date: .abbreviated, time: .omitted)
     }
 
+    private static let cellWidth: CGFloat = 169
+    private static let cellGap: CGFloat = 14
+
+    static func columns(for width: CGFloat) -> Int {
+        max(1, Int((width + cellGap) / (cellWidth + cellGap)))
+    }
+
     var content: some View {
         let days = Dictionary(grouping: model.items) { Calendar.current.startOfDay(for: $0.date) }
         return ScrollViewReader { proxy in
@@ -151,7 +158,7 @@ struct Library: View {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     ForEach(days.keys.sorted(by: >), id: \.self) { day in
                         Text(Self.dayName(day)).foregroundStyle(Ink.muted).font(.system(size: 12, weight: .medium))
-                        LazyVGrid(columns: grid ? [GridItem(.adaptive(minimum: 169), spacing: 14)] : [GridItem(.flexible())], spacing: 14) {
+                        LazyVGrid(columns: grid ? [GridItem(.adaptive(minimum: Self.cellWidth), spacing: Self.cellGap)] : [GridItem(.flexible())], spacing: 14) {
                             ForEach(days[day] ?? []) { entry in
                                 if grid { Card(model: model, item: entry).frame(height: 170).id(entry.id) }
                                 else { row(entry).id(entry.id) }
@@ -159,7 +166,11 @@ struct Library: View {
                         }
                     }
                     if model.hasMore { Button(L("Show more", "显示更多")) { model.more() } }
-                }.padding(22)
+                }
+                .onGeometryChange(for: Int.self) { geometry in
+                    grid ? Self.columns(for: geometry.size.width) : 1
+                } action: { count in model.libraryColumns = count }
+                .padding(22)
             }.overlay { if model.items.isEmpty { ContentUnavailableView(L("No items", "暂无条目"), systemImage: "tray") } }
                 .onChange(of: model.selection) { _, value in if let value { proxy.scrollTo(value) } }
         }
@@ -191,6 +202,7 @@ struct Library: View {
                 }.font(.system(size: 12))
             }
             Spacer(minLength: 2)
+            if selected, model.multi.count > 1 { MultiCheck() }
             if entry.favorite { Image(systemName: "star.fill").foregroundStyle(.yellow) }
             Text(entry.date, style: .time).monospacedDigit().foregroundStyle(Ink.muted).fixedSize()
         }.padding(8)
