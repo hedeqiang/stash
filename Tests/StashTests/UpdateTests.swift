@@ -475,7 +475,7 @@ private func tool(_ path: String, _ arguments: [String], input: Data? = nil) thr
 }
 
 /// Two throwaway self-signed code signing identities in a private keychain file. The keychain
-/// is never added to the user's search list and is deleted with its folder afterwards.
+/// joins the user's search list only while codesign runs and is deleted with its folder afterwards.
 private final class SigningFixture {
     let folder: URL
     let keychain: URL
@@ -549,6 +549,10 @@ private final class SigningFixture {
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
             .write(to: app.appendingPathComponent("Info.plist"))
         if let marker { try Data(marker.utf8).write(to: app.appendingPathComponent("Resources/PreviewVersion.txt")) }
+        // Hosted runners on macOS 26 only find an identity in a keychain on the search list, even with
+        // --keychain. Add this one for the signing call alone and put the user's list back straight after.
+        try tool("/usr/bin/security", ["list-keychains", "-d", "user", "-s", keychain.path] + paths(searchList))
+        defer { try? restoreSearchList() }
         try tool("/usr/bin/codesign", ["--force", "--sign", identity, "--keychain", keychain.path, "--timestamp=none",
                                        root.appendingPathComponent("Stash.app").path])
         if tamper { try Data("changed".utf8).write(to: app.appendingPathComponent("Resources/Extra.txt")) }
