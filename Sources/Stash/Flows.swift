@@ -33,6 +33,9 @@ extension App {
                 self.model.reload()
             } catch { self.panels.notify(error.localizedDescription) }
         }
+        translation.onTranslated = { [weak self] in
+            if self?.demo == false { Diagnostics.record(.translation) }
+        }
         translation.onCopy = { [weak self] in self?.writeText($0) }
         translation.onPaste = { [weak self] text, target in
             guard let self else { return }
@@ -66,6 +69,7 @@ extension App {
                     return (data, Bitmap.thumbnail(data))
                 }.value
                 try store.insert(entry, payload: png, thumbnail: thumb)
+                if !demo { Diagnostics.record(.capture) }
                 model.reload(reset: true)
                 switch defaults.string(forKey: "afterCapture") ?? "copy" {
                 case "save": savePicture(entry, automatic: true)
@@ -93,6 +97,7 @@ extension App {
             let movie = Entry(kind: .recording, text: L("Recording ", "录屏 ") + Self.timestamp(), source: previous?.localizedName ?? "Stash", detail: detail)
             do {
                 try store.insert(movie, movie: url, thumbnail: image.flatMap(Bitmap.png))
+                if !demo { Diagnostics.record(.recording) }
                 try? FileManager.default.removeItem(at: url)
                 model.reload(reset: true)
                 panels.notify(L("Recording saved to Shelf", "录屏已存入 Shelf"))
@@ -196,6 +201,7 @@ extension App {
             up.flags = .maskCommand
             down.postToPid(target.processIdentifier)
             up.postToPid(target.processIdentifier)
+            Diagnostics.record(.paste)
             if let entry { model.modify(entry) { $0.pastes += 1 } }
         }
     }

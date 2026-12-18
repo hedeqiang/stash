@@ -75,6 +75,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.key(event) == true ? nil : event
         }
         if demo { performAction(.shelf); return }
+        Diagnostics.record(.launch)
         Preferences.appearance(defaults.string(forKey: "appearance") ?? "auto")
         if !defaults.bool(forKey: "welcomed") { welcome() }
         else { begin() }

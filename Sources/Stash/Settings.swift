@@ -254,6 +254,7 @@ struct SettingsView: View {
                 diskUsage = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
             }
         case .privacy:
+            DiagnosticsView()
             Section {
                 PermissionRow(state: permissions, screen: true)
                 PermissionRow(state: permissions, screen: false)

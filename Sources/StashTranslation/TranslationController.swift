@@ -5,6 +5,7 @@ import SwiftUI
 public final class TranslationController: NSObject, NSWindowDelegate {
     public var isIgnored: (String) -> Bool = { _ in false }
     public var setCopySuspended: (Bool) -> Void = { _ in }
+    public var onTranslated: () -> Void = {}
     public var onSave: (String, String) -> Void = { _, _ in }
     public var onPaste: (String, NSRunningApplication?) -> Void = { _, _ in }
     public var onCopy: (String) -> Void = { _ in }
@@ -50,6 +51,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     private func present(_ text: String, target: NSRunningApplication?, selection: Bool, error: String? = nil) {
         close()
         let workspace = TranslationWorkspace(preferences: preferences, text: text, isSelection: selection, onSave: onSave)
+        workspace.result.onTranslated = onTranslated
         self.workspace = workspace
         workspace.notice = error
         let panel = TranslationPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless],

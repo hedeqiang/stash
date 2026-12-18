@@ -5,6 +5,7 @@ import SwiftUI
 /// when a third-party source keeps emitting events after cancellation.
 @Observable @MainActor
 final class TranslationResult {
+    var onTranslated: () -> Void = {}
     private let local: TranslationEngine
     var system: SystemEngine? { local as? SystemEngine }
 
@@ -56,6 +57,7 @@ final class TranslationResult {
                 guard id == generation else { return }
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationFailure.empty }
                 complete = true
+                onTranslated()
                 if preferences.options.save { onSuccess(request.text, text) }
             } catch {
                 guard id == generation, !Task.isCancelled else { return }
