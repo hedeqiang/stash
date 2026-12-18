@@ -265,7 +265,7 @@ struct WebActions: View {
                 HStack(spacing: 12) {
                     load
                     Button(L("Open in browser", "浏览器打开")) { NSWorkspace.shared.open(url) }
-                }.buttonStyle(.link).font(.system(size: 12))
+                }.buttonStyle(.link).foregroundStyle(Ink.rgb(0x9FBBFA)).font(.system(size: 12, weight: .medium))
                 if case .failed = previews.state(for: item) {
                     Text(L("No preview available. You can still copy the link.", "未能获取预览，仍可复制链接。"))
                         .font(.caption).foregroundStyle(.secondary)

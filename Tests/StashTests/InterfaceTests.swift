@@ -110,19 +110,35 @@ struct InterfaceTests {
                                    text: link.0, source: "Safari", detail: link.1))
         }
         let badge = try #require(StashBrand.badge)
-        let logo = Image(nsImage: badge).resizable().scaledToFit()
-        let cover = HStack(spacing: 14) {
-            logo.frame(width: 85, height: 85)
-            Text(verbatim: "Stash").font(.system(size: 65, weight: .bold)).foregroundStyle(.white)
-        }.frame(width: 512, height: 268).background(
-            LinearGradient(colors: [Ink.rgb(0x583932), Ink.rgb(0x1E1F25), Ink.rgb(0x111217)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing))
-        let image = try #require(ImageRenderer(content: cover).cgImage)
-        let icon = try #require(ImageRenderer(content: logo.frame(width: 64, height: 64)).cgImage)
+        // Keep fixtures independent of a GPU on virtualized Intel test hosts.
+        func artwork(_ width: Int, _ height: Int, draw: () -> Void) throws -> Data {
+            let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0))
+            let graphics = try #require(NSGraphicsContext(bitmapImageRep: bitmap))
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = graphics
+            draw()
+            return try #require(bitmap.representation(using: .png, properties: [:]))
+        }
+        let image = try artwork(1024, 536) {
+            let colors = [NSColor(srgbRed: 0.35, green: 0.22, blue: 0.20, alpha: 1),
+                          NSColor(srgbRed: 0.12, green: 0.12, blue: 0.15, alpha: 1),
+                          NSColor(srgbRed: 0.07, green: 0.07, blue: 0.09, alpha: 1)]
+            NSGradient(colors: colors)?.draw(in: NSRect(x: 0, y: 0, width: 1024, height: 536), angle: -30)
+            let title = NSAttributedString(string: "Stash", attributes: [
+                .font: NSFont.systemFont(ofSize: 130, weight: .bold), .foregroundColor: NSColor.white
+            ])
+            let left = (1024 - 198 - title.size().width) / 2
+            badge.draw(in: NSRect(x: left, y: 183, width: 170, height: 170))
+            title.draw(at: NSPoint(x: left + 198, y: (536 - title.size().height) / 2))
+        }
+        let icon = try artwork(64, 64) { badge.draw(in: NSRect(x: 0, y: 0, width: 64, height: 64)) }
         let metadata = LinkMetadata(title: L("Stash for Mac · Quick start", "Stash for Mac 使用指南"),
                                     summary: L("Save links, search your clipboard and organize screenshots on your Mac.",
                                                "在 Mac 上收藏链接、搜索剪贴板历史，用固定板整理截图。"),
-                                    image: Bitmap.png(image), icon: Bitmap.png(icon))
+                                    image: image, icon: icon)
         let browser = Browser(store)
         let item = try #require(browser.selected)
         let previews = store.linkPreviews

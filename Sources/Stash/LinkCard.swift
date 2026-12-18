@@ -64,14 +64,13 @@ struct LinkCard: View, Equatable {
                 // A soft matte extends only its colors into the unused margins.
                 ZStack {
                     if abs(ratio - 1) > 0.01, let matte = page.matte {
-                        Image(decorative: matte, scale: 1).resizable().interpolation(.high)
-                            .frame(width: size.width, height: size.height).opacity(0.40)
+                        matte.opacity(0.28)
                     }
                     Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
                         .frame(width: size.width, height: size.height)
                 }.background(Ink.center).clipped()
             } else {
-                DomainCover(identity: page.identity)
+                DomainCover(identity: page.identity, size: bounds.size)
             }
         }
         .layoutPriority(-1)
@@ -142,16 +141,17 @@ private struct LinkCardContent {
         return channels[1] < 250 && Int(channels[0]) * 2 < Int(channels[1])
     }
 
-    // Downsample just the colors. Upscaling this tiny raster avoids a live
-    // blur pass for every visible web card during scrolling or resizing.
-    var matte: CGImage? {
+    // A single downsampled color keeps both margins smooth, even in Quick Look.
+    var matte: Color? {
         guard let artwork = image?.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let context = CGContext(data: nil, width: 4, height: 3, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.interpolationQuality = .high
-        context.draw(artwork, in: CGRect(x: 0, y: 0, width: 4, height: 3))
-        return context.makeImage()
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let pixel = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                    space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let channels = pixel.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        pixel.interpolationQuality = .high
+        pixel.draw(artwork, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return Color(.sRGB, red: Double(channels[0]) / 255, green: Double(channels[1]) / 255,
+                     blue: Double(channels[2]) / 255)
     }
 
     init(item: Entry, metadata: LinkMetadata?) {
@@ -201,48 +201,89 @@ private struct DomainIdentity {
 /// clipboard content or user identity. All geometry is local to the cover.
 private struct DomainCover: View {
     let identity: DomainIdentity
+    let size: CGSize
+
+    // Only locally generated pixels are cached. The key contains no URL or page data.
+    private static let cache: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.countLimit = 48
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
 
     var body: some View {
-        Canvas { context, size in
-            let w = size.width, h = size.height
-            let bounds = CGRect(origin: .zero, size: size)
-            let light = identity.tint, dark = identity.base
-            let x = w * (0.19 + 0.62 * identity.fraction(12))
-            let y = h * (0.26 + 0.1 * identity.fraction(20))
-            let r = min(h, w) * (0.10 + 0.07 * identity.fraction(28))
-            let center = CGPoint(x: x, y: y)
-            context.fill(Path(bounds), with: .color(dark))
-            context.fill(Path(bounds), with: .radialGradient(
-                Gradient(colors: [light.opacity(0.53), light.opacity(0.05)]),
-                center: center, startRadius: 0, endRadius: w * 0.8))
-            context.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)),
-                         with: .color(light))
-            let angular = (identity.seed >> 9).isMultiple(of: 2)
-            for layer in 0..<3 {
-                let index = CGFloat(layer)
-                let crest = identity.fraction(36 + layer * 8)
-                let top = h * (0.31 + 0.16 * index)
-                let peak = w * (0.1 + 0.8 * crest)
-                var path = Path()
-                path.move(to: CGPoint(x: 0, y: h))
-                path.addLine(to: CGPoint(x: 0, y: top + 0.17 * h))
-                if angular {
-                    path.addLine(to: CGPoint(x: peak * 0.55, y: top + 0.1 * h))
-                    path.addLine(to: CGPoint(x: peak, y: top))
-                    path.addLine(to: CGPoint(x: w, y: top + h * 0.22))
-                } else {
-                    path.addCurve(to: CGPoint(x: w, y: top + 0.06 * h),
-                                  control1: CGPoint(x: peak, y: top - 0.36 * h),
-                                  control2: CGPoint(x: peak, y: top + 0.54 * h))
-                }
-                path.addLine(to: CGPoint(x: w, y: h))
-                path.closeSubpath()
-                context.fill(path, with: .color(dark))
-                context.fill(path, with: .linearGradient(
-                    Gradient(colors: [light.opacity(0.38 - 0.13 * index), .clear]),
-                    startPoint: CGPoint(x: index == 1 ? 0 : w, y: top),
-                    endPoint: CGPoint(x: index == 1 ? w : 0, y: h)))
-            }
+        if let image = raster() {
+            Image(decorative: image, scale: 2).resizable().interpolation(.high)
+        } else {
+            identity.base
         }
+    }
+
+    // A CPU bitmap context also works in offscreen windows without a Metal device.
+    private func raster() -> CGImage? {
+        guard size.width > 0, size.height > 0 else { return nil }
+        let width = Int(min(1536, ceil(size.width * 2)))
+        let height = Int(min(896, ceil(size.height * 2)))
+        let key = "\(identity.seed)-\(width)-\(height)" as NSString
+        if let image = Self.cache.object(forKey: key) { return image }
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let light = identity.tint.cgColor, let dark = identity.base.cgColor,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let w = CGFloat(width), h = CGFloat(height)
+        context.translateBy(x: 0, y: h)
+        context.scaleBy(x: 1, y: -1)
+        func gradient(_ from: CGFloat, _ to: CGFloat) -> CGGradient? {
+            guard let start = light.copy(alpha: from), let end = light.copy(alpha: to) else { return nil }
+            return CGGradient(colorsSpace: space, colors: [start, end] as CFArray, locations: nil)
+        }
+        let x = w * (0.19 + 0.62 * identity.fraction(12))
+        let y = h * (0.26 + 0.1 * identity.fraction(20))
+        let r = min(h, w) * (0.10 + 0.07 * identity.fraction(28))
+        let center = CGPoint(x: x, y: y)
+        context.setFillColor(dark)
+        context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        if let sky = gradient(0.53, 0.05) {
+            context.drawRadialGradient(sky, startCenter: center, startRadius: 0,
+                                       endCenter: center, endRadius: w * 0.8, options: .drawsAfterEndLocation)
+        }
+        context.setFillColor(light)
+        context.fillEllipse(in: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r))
+        let angular = (identity.seed >> 9).isMultiple(of: 2)
+        for layer in 0..<3 {
+            let index = CGFloat(layer)
+            let crest = identity.fraction(36 + layer * 8)
+            let top = h * (0.31 + 0.16 * index)
+            let peak = w * (0.1 + 0.8 * crest)
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: 0, y: h))
+            path.addLine(to: CGPoint(x: 0, y: top + 0.17 * h))
+            if angular {
+                path.addLine(to: CGPoint(x: peak * 0.55, y: top + 0.1 * h))
+                path.addLine(to: CGPoint(x: peak, y: top))
+                path.addLine(to: CGPoint(x: w, y: top + h * 0.22))
+            } else {
+                path.addCurve(to: CGPoint(x: w, y: top + 0.06 * h),
+                              control1: CGPoint(x: peak, y: top - 0.36 * h),
+                              control2: CGPoint(x: peak, y: top + 0.54 * h))
+            }
+            path.addLine(to: CGPoint(x: w, y: h))
+            path.closeSubpath()
+            context.saveGState()
+            context.addPath(path)
+            context.clip()
+            context.setFillColor(dark)
+            context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            if let shading = gradient(0.38 - 0.13 * index, 0) {
+                context.drawLinearGradient(shading, start: CGPoint(x: index == 1 ? 0 : w, y: top),
+                                           end: CGPoint(x: index == 1 ? w : 0, y: h),
+                                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            }
+            context.restoreGState()
+        }
+        guard let image = context.makeImage() else { return nil }
+        Self.cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+        return image
     }
 }

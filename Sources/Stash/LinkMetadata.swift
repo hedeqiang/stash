@@ -161,7 +161,7 @@ enum LinkMetadataLoader {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: resource == .icon ? 64 : 512
+            kCGImageSourceThumbnailMaxPixelSize: resource == .icon ? 64 : 1024
         ]
         let png = NSMutableData()
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),

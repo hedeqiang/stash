@@ -117,7 +117,7 @@ private final class PreviewStub: URLProtocol, @unchecked Sendable {
         }
     }
 
-    private static func png(width: Int = 800) -> Data {
+    private static func png(width: Int = 1600) -> Data {
         let context = CGContext(data: nil, width: width, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         let data = NSMutableData()
@@ -152,7 +152,7 @@ private final class PreviewStub: URLProtocol, @unchecked Sendable {
     let result = try await PreviewStub.load("/start?id=1#private")
     #expect(result.title == "中文 & English 😀")
     #expect(result.summary == "Two lines of text > one")
-    for (file, width) in [(result.image, 512), (result.icon, 64)] {
+    for (file, width) in [(result.image, 1024), (result.icon, 64)] {
         let data = try #require(file)
         let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
         #expect(CGImageSourceGetType(source) as String? == "public.png")
