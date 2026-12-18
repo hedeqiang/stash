@@ -50,10 +50,14 @@ func temporaryHistory(_ test: (History) throws -> Void) throws {
             try store.insert(Entry(kind: .text, text: "Line \(i) 搜索样本", source: "Test"))
         }
         let clock = ContinuousClock()
-        let duration = try clock.measure {
-            let results = try store.list("9999")
-            #expect(results.map(\.text) == ["Line 9999 搜索样本"])
+        for (term, filter, expected) in [("9999", Filter.all, 1), ("Line", .text, 100),
+                                         ("索样", .all, 100), ("missing", .source("Test"), 0)] {
+            let start = clock.now
+            let results = try store.list(term, limit: 100, filter: filter)
+            let duration = start.duration(to: clock.now)
+            print("10k history, \(term), \(filter): \(duration)")
+            #expect(results.count == expected)
+            #expect(results.allSatisfy { $0.text.contains(term) })
         }
-        print("10k lookup:", duration)
     }
 }
