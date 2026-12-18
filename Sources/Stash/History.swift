@@ -76,6 +76,7 @@ final class History {
     var didDelete: ((Set<UUID>) -> Void)?
     let root: URL
     private var db: OpaquePointer?
+    private var needsCheckpoint = false
     private let files = FileManager.default
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -101,8 +102,24 @@ final class History {
         try run("CREATE TABLE IF NOT EXISTS boards(id TEXT PRIMARY KEY, data BLOB)")
         try run("CREATE TABLE IF NOT EXISTS smart_filters(id TEXT PRIMARY KEY, data BLOB NOT NULL)")
         try run("CREATE TABLE IF NOT EXISTS committed_imports(id TEXT PRIMARY KEY)")
+        // SQLite's secure_delete pragma alone does not remove old FTS5 tokens.
+        var protected = false
+        try run("SELECT 1 FROM search_config WHERE k='secure-delete' AND v=1") { _ in protected = true }
+        if !protected {
+            try transaction {
+                try run("INSERT INTO search(search) VALUES('rebuild')")
+                try run("INSERT INTO search(search,rank) VALUES('secure-delete',1)")
+            }
+        }
         try recoverImports()
         try recoverMedia()
+        checkpoint()
+    }
+
+    // An open reader may still need the old pages. Retry after the next write
+    // or on reopen instead of reporting a committed deletion as a failure.
+    private func checkpoint() {
+        needsCheckpoint = sqlite3_wal_checkpoint_v2(db, "main", SQLITE_CHECKPOINT_TRUNCATE, nil, nil) != SQLITE_OK
     }
     deinit { sqlite3_close(db) }
 
@@ -142,6 +159,7 @@ final class History {
         do {
             try body()
             try run("COMMIT")
+            if needsCheckpoint { checkpoint() }
         } catch {
             _ = try? run("ROLLBACK")
             throw error
@@ -371,7 +389,8 @@ final class History {
         let id = entry.id.uuidString
         try run("UPDATE entries SET stamp=?,data=?,pinned=? WHERE id=?",
                 [entry.date.timeIntervalSince1970, try encoder.encode(entry), entry.boards.isEmpty ? 0 : 1, id])
-        try run("UPDATE search SET body=? WHERE rowid=(SELECT rowid FROM entries WHERE id=?)", [entry.search, id])
+        if try run("UPDATE search SET body=?1 WHERE rowid=(SELECT rowid FROM entries WHERE id=?2) AND body IS NOT ?1",
+                   [entry.search, id]) > 0 { needsCheckpoint = true }
     }
 
     func update(_ entry: Entry) throws { try transaction { try replace(entry) } }
@@ -611,7 +630,7 @@ final class History {
                         staged.append(target)
                     }
                     try run("DELETE FROM search WHERE rowid=(SELECT rowid FROM entries WHERE id=?)", [id.uuidString])
-                    try run("DELETE FROM entries WHERE id=?", [id.uuidString])
+                    if try run("DELETE FROM entries WHERE id=?", [id.uuidString]) > 0 { needsCheckpoint = true }
                 }
             }
         } catch {
