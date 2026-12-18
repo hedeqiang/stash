@@ -664,6 +664,23 @@ struct CapturePreview {
         #expect(CaptureDecoration.toolbarInset(in: bounds, size: bar, avoiding: bounds) == 52)
     }
 
+    @Test func actionTitlesDelayAndWindowNamesFollowTheDesign() {
+        let picker = CapturePicker(mode: .region, cursor: true, shadow: true, freezeCursor: false)
+        #expect(picker.cursor && !picker.frozenCursor)
+        #expect(picker.title(for: .region) == local("Capture", "截取"))
+        #expect(picker.title(for: .text) == local("Copy text", "复制文字"))
+        #expect(picker.title(for: .translate) == local("Translate", "翻译"))
+        picker.forRecording = true
+        #expect(Set(CaptureMode.allCases.map(picker.title(for:))) == [local("Record", "录制")])
+        #expect(picker.delayLabel == local("Off", "关闭"))
+        picker.cycleDelay()
+        #expect(picker.delay == 3 && picker.delayLabel == "3 s")
+        #expect(CaptureOverlay.name(title: " Dashboard ", app: "Safari") == "Dashboard — Safari")
+        #expect(CaptureOverlay.name(title: "Finder", app: "Finder") == "Finder")
+        #expect(CaptureOverlay.name(title: nil, app: "Notes") == "Notes")
+        #expect(CaptureOverlay.name(title: "Untitled\n draft", app: nil) == "Untitled draft")
+    }
+
     @Test func controlsFitAndRemainAccessible() throws {
         _ = NSApplication.shared
         let picker = CapturePicker(mode: .region, cursor: false, shadow: true)
@@ -813,6 +830,42 @@ struct CapturePreview {
 
 @MainActor
 struct RecordingSetupPreview {
+    @Test func recordingOptionsPersistBetweenSessions() throws {
+        let name = "StashCaptureTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let first = RecordingSession(defaults: defaults)
+        #expect(first.options == RecordingOptions())
+        first.options.mode = .window
+        first.options.fps = 60
+        first.options.microphone = true
+        first.options.clicks = false
+        #expect(RecordingSession(defaults: defaults).options == first.options)
+        // A session without a store, as in previews and tests, never reads or writes one.
+        let detached = RecordingSession()
+        detached.options.camera = true
+        #expect(RecordingSession(defaults: defaults).options == first.options)
+        defaults.set(["mode": "scroll", "fps": 24, "camera": "yes"], forKey: RecordingOptions.defaultsKey)
+        #expect(RecordingOptions(defaults: defaults) == RecordingOptions())
+    }
+
+    @Test func recordingBarStaysOutsideTheRecordedArea() {
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 875)
+        let size = CGSize(width: 340, height: 48)
+        let middle = CGRect(x: 400, y: 300, width: 600, height: 300)
+        let below = CapturePanel.barFrame(size: size, around: middle, in: visible)
+        #expect(below.maxY <= middle.minY && abs(below.midX - middle.midX) < 1)
+        // A selection that reaches the bottom of the screen gets the bar above it.
+        let bottom = CGRect(x: 400, y: 0, width: 600, height: 500)
+        let above = CapturePanel.barFrame(size: size, around: bottom, in: visible)
+        #expect(above.minY >= bottom.maxY && !above.intersects(bottom) && visible.contains(above))
+        // Only a full screen leaves no room, and the bar still stays on screen.
+        let full = CapturePanel.barFrame(size: size, around: visible, in: visible)
+        #expect(visible.insetBy(dx: 8, dy: 8).contains(full))
+        let edge = CapturePanel.barFrame(size: size, around: CGRect(x: 1400, y: 400, width: 40, height: 100), in: visible)
+        #expect(edge.maxX <= visible.maxX - 8 && edge.maxY <= 400)
+    }
+
     @Test func returningFromPrivacySettingsOnlyClearsAnAuthorizedWarning() {
         _ = NSApplication.shared
         let session = RecordingSession()

@@ -32,11 +32,20 @@ struct RecordingSetup: View {
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
                 GridRow {
                     Text(local("Source", "来源"))
-                    Picker(local("Source", "来源"), selection: $session.options.mode) {
-                        ForEach([CaptureMode.region, .window, .display], id: \.self) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: .infinity, alignment: .trailing)
+                    if let selected = session.preselectionLabel {
+                        HStack(spacing: 8) {
+                            Spacer(minLength: 0)
+                            Text(selected).lineLimit(1).truncationMode(.middle).foregroundStyle(.white)
+                            Button(local("Change…", "重新选择…")) { session.clearPreselection() }
+                                .buttonStyle(CaptureActionButton()).disabled(session.busy)
+                        }.frame(maxWidth: .infinity, minHeight: 28)
+                    } else {
+                        Picker(local("Source", "来源"), selection: $session.options.mode) {
+                            ForEach([CaptureMode.region, .window, .display], id: \.self) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                 }
                 GridRow {
                     Text(local("Frame rate", "帧率"))
@@ -70,7 +79,8 @@ struct RecordingSetup: View {
             }
             if let warning = session.warning {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).accessibilityHidden(true)
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.captureAccentLight)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 9) {
                         Text(warning).font(.callout).fixedSize(horizontal: false, vertical: true)
                         if let permission = session.permission {
@@ -79,14 +89,15 @@ struct RecordingSetup: View {
                         }
                     }
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Color.captureAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
             }
             HStack {
                 Text("MP4 · H.264").foregroundStyle(Color.captureSecondary)
                 Spacer()
                 Button(local("Cancel", "取消")) { session.completion(nil) }
                     .buttonStyle(CaptureActionButton()).keyboardShortcut(.cancelAction)
-                Button(session.options.mode == .display ? local("Record", "录制") : local("Select…", "选择…")) {
+                Button(session.preselected != nil || session.options.mode == .display
+                       ? local("Record", "录制") : local("Select…", "选择…")) {
                     session.selectSource()
                 }.buttonStyle(CaptureActionButton(primary: true)).keyboardShortcut(.defaultAction).disabled(session.busy)
             }
@@ -105,11 +116,11 @@ private extension RecordingControl {
         }
     }
 
-    func symbol(_ enabled: Bool) -> String {
+    var symbol: String {
         switch self {
-        case .microphone: enabled ? "mic" : "mic.slash"
-        case .sound: enabled ? "speaker.wave.2" : "speaker.slash"
-        case .camera: enabled ? "video" : "video.slash"
+        case .microphone: "mic"
+        case .sound: "speaker.wave.2"
+        case .camera: "video"
         case .shortcuts: "keyboard"
         case .clicks: "cursorarrow.click"
         }
@@ -119,6 +130,10 @@ private extension RecordingControl {
 struct RecordingControls: View {
     @ObservedObject var session: RecordingSession
 
+    private static let on = Color(red: 243 / 255, green: 243 / 255, blue: 244 / 255)
+    private static let off = Color(red: 110 / 255, green: 113 / 255, blue: 122 / 255)
+    private static let strike = Color(red: 142 / 255, green: 145 / 255, blue: 153 / 255)
+
     private func control(_ feature: RecordingControl) -> some View {
         let enabled = session.options[keyPath: feature.option]
         let available = session.supports(feature)
@@ -126,32 +141,49 @@ struct RecordingControls: View {
         return Button { session.toggle(feature) } label: {
             Group {
                 if session.changing == feature { ProgressView().controlSize(.mini) }
-                else { Image(systemName: feature.symbol(enabled)) }
+                else { Image(systemName: feature.symbol) }
             }
             .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(enabled ? .white : Color.captureSecondary)
-            .frame(width: 36, height: 36).contentShape(Rectangle())
+            .foregroundStyle(enabled ? Self.on : Self.off)
+            .frame(width: 36, height: 36)
+            // Every control reads the same way when off: a struck-through icon.
+            .overlay {
+                if !enabled && session.changing != feature {
+                    Capsule().fill(Self.strike).frame(width: 20, height: 2).rotationEffect(.degrees(-45))
+                }
+            }
+            .contentShape(Rectangle())
             .background(.white.opacity(enabled ? 0.095 : 0), in: RoundedRectangle(cornerRadius: 9))
         }
         .disabled(!available || session.paused || session.changing != nil)
-        .help(available ? feature.label : feature.label + " · " + hint)
+        .help(available ? feature.label + (enabled ? local(": on", "：开启") : local(": off", "：关闭"))
+              : feature.label + " · " + hint)
         .accessibilityLabel(feature.label)
         .accessibilityValue(enabled ? local("On", "开启") : local("Off", "关闭"))
     }
 
+    private func titled(_ title: String, _ shortcut: String?) -> String {
+        shortcut.map { "\(title) (\($0))" } ?? title
+    }
+
     var body: some View {
+        let tint = session.paused ? Color.capturePaused : Color.captureRecording
         HStack(spacing: 2) {
             Button { session.stop() } label: {
-                Image(systemName: "stop.fill").font(.system(size: 12))
+                RoundedRectangle(cornerRadius: 2).fill(.white).frame(width: 11, height: 11)
                     .frame(width: 36, height: 36)
                     .background(Color.captureRed, in: RoundedRectangle(cornerRadius: 9))
-            }.help(local("Stop recording", "停止录制")).accessibilityLabel(local("Stop recording", "停止录制"))
-            Circle().fill(session.paused ? .orange : Color(red: 1, green: 0.33, blue: 0.28))
+            }.help(titled(local("Stop recording", "停止录制"), session.stopShortcut))
+                .accessibilityLabel(local("Stop recording", "停止录制"))
+            Circle().fill(tint)
                 .frame(width: 8, height: 8).padding(.leading, 8).padding(.trailing, 5)
+                .accessibilityHidden(true)
             TimelineView(.periodic(from: Date(), by: 0.5)) { _ in
                 Text(session.elapsed).font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(session.paused ? Color.capturePaused : Self.on)
                     .frame(minWidth: 52, alignment: .leading)
             }
+            .accessibilityLabel(session.paused ? local("Paused", "已暂停") : local("Recording", "正在录制"))
             if session.busy {
                 ProgressView().controlSize(.small).frame(width: 36)
             } else {
@@ -160,7 +192,7 @@ struct RecordingControls: View {
                         .font(.system(size: 11)).frame(width: 36, height: 36).contentShape(Rectangle())
                 }.disabled(session.changing != nil)
                 .accessibilityLabel(session.paused ? local("Resume", "继续") : local("Pause", "暂停"))
-                .help(session.paused ? local("Resume", "继续") : local("Pause", "暂停"))
+                .help(session.paused ? local("Resume recording", "继续录制") : local("Pause recording", "暂停录制"))
             }
             Rectangle().fill(.white.opacity(0.14)).frame(width: 1, height: 22).padding(.horizontal, 5)
             ForEach(RecordingControl.allCases, id: \.self) { feature in
@@ -182,14 +214,14 @@ private final class TrimSettings: ObservableObject {
 
 struct RecordingRecovery: View {
     @ObservedObject var session: RecordingSession
-    @ObservedObject private var settings = TrimSettings(duration: 0)
+    @StateObject private var settings = TrimSettings(duration: 0)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(local("Unable to preview recording", "无法预览录屏")).font(.headline)
             Text(local("Save the original MP4 to try opening it in another player.",
                        "可保存原始 MP4，尝试使用其他播放器打开。"))
-            Text(session.warning ?? " ").lineLimit(2, reservesSpace: true).foregroundStyle(.orange)
+            Text(session.warning ?? " ").lineLimit(2, reservesSpace: true).foregroundStyle(Color.captureAccentLight)
                 .help(session.warning ?? "")
             HStack {
                 Button(local("Discard", "丢弃"), role: .destructive) { settings.confirmDiscard = true }

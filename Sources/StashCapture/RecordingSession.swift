@@ -18,13 +18,26 @@ enum RecordingControl: CaseIterable {
 
 @MainActor
 final class RecordingSession: ObservableObject {
+    /// A source chosen in the capture overlay, recorded without selecting it again.
+    struct Preselection {
+        let source: CaptureSource
+        let content: SCShareableContent
+        var delay = 0
+    }
+
     var completion: (URL?) -> Void = { _ in }
     var saveVideo: (@MainActor (URL) async throws -> Void)?
     var error: (String) -> Void = { _ in }
     var permissionDenied: (CapturePermission) -> Void = { _ in }
     var onPrivacySettings: ((Bool) -> Void)?
+    /// The global Record shortcut, which also stops a live take.
+    var stopShortcut: String?
+    private let defaults: UserDefaults?
+    @Published private(set) var preselected: Preselection?
+    private var lastSource: Preselection?
     @Published var options = RecordingOptions() {
         didSet {
+            if let defaults { options.save(to: defaults) }
             guard let permission else { return }
             switch permission {
             case .microphone where !options.microphone, .camera where !options.camera,
@@ -55,16 +68,45 @@ final class RecordingSession: ObservableObject {
     private var original: URL?
     private(set) var player: AVPlayer?
     var hasUnsavedMovie: Bool { session != nil || original != nil }
+    /// Capturing right now, or paused mid-take, rather than in setup, countdown or preview.
+    var isLive: Bool { session != nil && !busy && initialOptions != nil }
+
+    /// Pass `defaults` to remember the recording options between sessions.
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        if let defaults { options = RecordingOptions(defaults: defaults) }
+    }
 
     var elapsed: String {
         let seconds = Int(accrued + (paused || began == 0 ? 0 : ProcessInfo.processInfo.systemUptime - began))
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
     }
 
-    func configure() {
+    func configure(preselected: Preselection? = nil) {
+        if let preselected { self.preselected = preselected }
         panel.level = .screenSaver
+        panel.isMovableByWindowBackground = true
         panel.escape = { [weak self] in self?.completion(nil) }
-        panel.show(at: center, screen: NSScreen.atMouse, key: true) { RecordingSetup(session: self) }
+        panel.show(at: center, screen: self.preselected?.source.screen ?? NSScreen.atMouse, key: true) {
+            RecordingSetup(session: self)
+        }
+    }
+
+    /// Return to choosing a source in the picker.
+    func clearPreselection() {
+        guard !busy, preselected != nil else { return }
+        preselected = nil
+        configure()
+    }
+
+    var preselectionLabel: String? {
+        guard let source = preselected?.source else { return nil }
+        if let window = source.window {
+            let name = CaptureOverlay.name(title: window.title, app: window.owningApplication?.applicationName)
+            return local("Window", "窗口") + (name.isEmpty ? "" : " · " + name)
+        }
+        guard let area = source.selection else { return local("Screen", "全屏") }
+        return local("Area", "区域") + " · \(Int(area.width.rounded())) × \(Int(area.height.rounded())) pt"
     }
 
     private var center: NSPoint {
@@ -121,7 +163,9 @@ final class RecordingSession: ObservableObject {
                 try await CaptureAuthorization.system.authorize(options, allowRequests: true)
                 try Task.checkCancellation()
                 panel.contentView = nil
-                if options.mode == .display {
+                if let preselected {
+                    begin(preselected.source, content: preselected.content, delay: preselected.delay)
+                } else if options.mode == .display {
                     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
                     try Task.checkCancellation()
                     guard let display = content.displays.first(where: { $0.displayID == NSScreen.atMouse?.displayID }) else {
@@ -160,6 +204,7 @@ final class RecordingSession: ObservableObject {
     }
 
     private func begin(_ source: CaptureSource, content: SCShareableContent, delay: Int = 0) {
+        lastSource = Preselection(source: source, content: content)
         job = Task { [self] in
             do {
                 if delay > 0 {
@@ -183,7 +228,8 @@ final class RecordingSession: ObservableObject {
                 if interrupted { stop(); return }
                 indicator = RecordingIndicator(source: source, pixels: live.dimensions, fps: options.fps)
                 let anchor = source.controlPosition
-                panel.show(at: .init(x: anchor.x, y: anchor.y - 30), screen: source.screen, bar: true) {
+                panel.show(at: .init(x: anchor.x, y: anchor.y - 30), screen: source.screen, bar: true,
+                           around: source.screenArea) {
                     RecordingControls(session: self)
                 }
             } catch {

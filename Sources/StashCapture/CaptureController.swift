@@ -176,8 +176,10 @@ public final class CaptureController {
 
     public func start(_ mode: CaptureMode) {
         // An accidental capture hotkey must never discard an active recording or unexported movie.
+        // The Record shortcut itself stops a live take, like the Stop button.
         if let recording {
-            recording.bringForward()
+            if mode == .record && recording.isLive { recording.stop() }
+            else { recording.bringForward() }
             return
         }
         if let scrolling, scrolling.height > 0 {
@@ -190,18 +192,7 @@ public final class CaptureController {
             return
         }
         if mode == .record {
-            let session = RecordingSession()
-            recording = session
-            session.saveVideo = saveVideo
-            session.onPrivacySettings = onPrivacySettings
-            session.error = { [weak self] issue in self?.onError(issue) }
-            session.permissionDenied = { [weak self] in self?.showPermission($0, canRequest: false) }
-            session.completion = { [weak self, weak session] file in
-                guard let self, let session, self.recording === session else { return }
-                self.cancel()
-                if let file { self.onVideo(file) }
-            }
-            session.configure()
+            startRecording(preselected: nil)
             return
         }
         run {
@@ -221,6 +212,22 @@ public final class CaptureController {
                 try await self.select(mode)
             }
         }
+    }
+
+    private func startRecording(preselected: RecordingSession.Preselection?) {
+        let session = RecordingSession(defaults: .standard)
+        recording = session
+        session.saveVideo = saveVideo
+        session.onPrivacySettings = onPrivacySettings
+        session.stopShortcut = shortcutLabel(.record)
+        session.error = { [weak self] issue in self?.onError(issue) }
+        session.permissionDenied = { [weak self] in self?.showPermission($0, canRequest: false) }
+        session.completion = { [weak self, weak session] file in
+            guard let self, let session, self.recording === session else { return }
+            self.cancel()
+            if let file { self.onVideo(file) }
+        }
+        session.configure(preselected: preselected)
     }
 
     private func showPermission(_ permission: CapturePermission, canRequest: Bool = true) {
@@ -287,7 +294,21 @@ public final class CaptureController {
         picker.delay = CapturePicker.delays.contains(delay) ? delay : 0
         self.picker = picker
         picker.cancel = { [weak self] in self?.cancel() }
-        picker.record = { [weak self] in self?.start(.record) }
+        picker.record = { [weak self, weak picker] in
+            // Keep the area, window or display chosen so far instead of asking again.
+            let chosen = picker.flatMap { picker in
+                picker.currentSource().flatMap { source in
+                    picker.content.map { RecordingSession.Preselection(source: source, content: $0, delay: picker.delay) }
+                }
+            }
+            guard let self else { return }
+            self.cancel()
+            guard self.authorization.status(.screen) == .authorized else {
+                self.showPermission(.screen)
+                return
+            }
+            self.startRecording(preselected: chosen)
+        }
         try await picker.present { [weak self, weak picker] choice, content in
             guard let self, let picker, self.picker === picker else { return }
             self.picker?.dismiss()
