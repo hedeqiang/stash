@@ -13,6 +13,8 @@ let package = Package(
         .testTarget(name: "StashCaptureTests", dependencies: ["StashCapture"]),
         .target(name: "StashSync"),
         .testTarget(name: "StashSyncTests", dependencies: ["StashSync"]),
+        .target(name: "StashShare", exclude: ["Worker"]),
+        .testTarget(name: "StashShareTests", dependencies: ["StashShare"]),
         .executableTarget(name: "Stash", dependencies: ["StashCapture", "StashEditor", "StashTranslation"]),
         .testTarget(name: "StashTests", dependencies: ["Stash"]),
     ],
