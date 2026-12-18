@@ -1,0 +1,106 @@
+import Carbon
+import Foundation
+import Testing
+@testable import Stash
+
+@MainActor
+struct ShortcutTests {
+    private let edit = Shortcut(code: UInt32(kVK_ANSI_E), modifiers: UInt32(cmdKey), key: "e")
+
+    @MainActor private final class Registry {
+        private(set) var active: [Action: Shortcut] = [:]
+
+        func launch(_ defaults: UserDefaults) -> Shortcuts {
+            let shortcuts = Shortcuts(defaults: defaults) { action, key in
+                guard self.active[action] == nil, !self.active.values.contains(where: {
+                    $0.code == key.code && $0.modifiers == key.modifiers
+                }) else { return nil }
+                self.active[action] = key
+                return { self.active[action] = nil }
+            }
+            shortcuts.start()
+            return shortcuts
+        }
+    }
+
+    @Test func disablingAndResettingAnnotateHaveDifferentEffectsAcrossLaunches() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let registry = Registry()
+        let keys = registry.launch(defaults)
+        #expect(registry.active[.edit] == nil)
+        keys.quickEdit(true)
+        #expect(registry.active[.edit] == edit)
+        keys.assign(.edit, nil)
+        #expect(registry.active[.edit] == nil)
+        #expect(defaults.data(forKey: "shortcut.edit") == Data())
+
+        let reopened = Registry()
+        let disabled = reopened.launch(defaults)
+        disabled.quickEdit(true)
+        #expect(reopened.active[.edit] == nil)
+        #expect(disabled.label(for: .edit) == L("Disabled", "已停用"))
+        disabled.reset(.edit)
+        #expect(defaults.object(forKey: "shortcut.edit") == nil)
+        #expect(reopened.active[.edit] == edit)
+        #expect(disabled.bindings[.edit] == nil)
+        #expect(disabled.label(for: .edit).contains("⌘E"))
+        disabled.quickEdit(false)
+        #expect(reopened.active[.edit] == nil)
+
+        let restored = Registry()
+        let fresh = restored.launch(defaults)
+        #expect(restored.active[.edit] == nil)
+        fresh.quickEdit(true)
+        #expect(restored.active[.edit] == edit)
+    }
+
+    @Test func resettingCustomAnnotateReleasesItsGlobalKeyBeforeRestoringPanelKey() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let registry = Registry()
+        let keys = registry.launch(defaults)
+        keys.quickEdit(true)
+        keys.assign(.edit, edit)
+        keys.quickEdit(false)
+        #expect(registry.active[.edit] == edit)
+        #expect(!keys.conflicts.contains(.edit))
+
+        let reopened = Registry()
+        let custom = reopened.launch(defaults)
+        #expect(reopened.active[.edit] == edit)
+        custom.quickEdit(true)
+        custom.recording = .edit
+        custom.reset(.edit)
+        #expect(custom.recording == nil)
+        #expect(reopened.active[.edit] == edit)
+        custom.quickEdit(false)
+        #expect(reopened.active[.edit] == nil)
+    }
+
+    @Test func conflictsRespectCustomBindingsAndResetRestoresGlobalDefaults() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let registry = Registry()
+        let keys = registry.launch(defaults)
+        let shelf = try #require(Shortcut.initial(.shelf))
+        keys.assign(.edit, shelf)
+        keys.quickEdit(true)
+        #expect(keys.conflicts.contains(.edit))
+        #expect(registry.active[.edit] == nil)
+        #expect(registry.active[.shelf] == shelf)
+        keys.reset(.edit)
+        #expect(!keys.conflicts.contains(.edit))
+        #expect(registry.active[.edit] == edit)
+        keys.assign(.shelf, edit)
+        #expect(registry.active[.shelf] == edit)
+        #expect(registry.active[.edit] == nil)
+        keys.reset(.shelf)
+        #expect(defaults.object(forKey: "shortcut.shelf") == nil)
+        #expect(registry.active[.shelf] == shelf)
+        #expect(registry.active[.edit] == edit)
+    }
+}

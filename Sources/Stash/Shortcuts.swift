@@ -39,15 +39,38 @@ struct Shortcut: Codable, Equatable {
 }
 
 @MainActor final class Shortcuts: ObservableObject {
-    private var registered: [Action: EventHotKeyRef] = [:]
+    // A successful registration returns a closure that releases just that hot key.
+    typealias Register = (Action, Shortcut) -> (() -> Void)?
+    private let defaults: UserDefaults
+    private let register: Register?
+    private var registered: [Action: () -> Void] = [:]
     private var handler: EventHandlerRef?
+    private var started = false
+    private var quickActive = false
+    private var releaseQuickEdit: (() -> Void)?
     @Published var conflicts = Set<Action>()
     @Published var recording: Action?
     @Published private(set) var bindings: [Action: Shortcut] = [:]
     var invoke: (Action) -> Void = { _ in }
     private let signature: OSType = 0x53544831
 
+    init(defaults: UserDefaults = .standard, register: Register? = nil) {
+        self.defaults = defaults
+        self.register = register
+    }
+
     func start() {
+        guard !started else { return }
+        if register == nil { installHandler() }
+        started = true
+        for action in Action.allCases {
+            let data = defaults.data(forKey: "shortcut." + action.rawValue)
+            let shortcut = data.flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) }
+            bind(action, data == nil ? Shortcut.initial(action) : shortcut)
+        }
+    }
+
+    private func installHandler() {
         var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
             guard let context, let event else { return OSStatus(eventNotHandledErr) }
@@ -61,41 +84,63 @@ struct Shortcut: Codable, Equatable {
                 return noErr
             }
         }, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &handler)
-        for action in Action.allCases {
-            let data = UserDefaults.standard.data(forKey: "shortcut." + action.rawValue)
-            let shortcut = data.flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) }
-            assign(action, data == nil ? Shortcut.initial(action) : shortcut, save: false)
-        }
+    }
+
+    private func reserve(_ action: Action, _ shortcut: Shortcut) -> (() -> Void)? {
+        if let register { return register(action, shortcut) }
+        guard handler != nil, let index = Action.allCases.firstIndex(of: action) else { return nil }
+        var ref: EventHotKeyRef?
+        let id = EventHotKeyID(signature: signature, id: UInt32(index))
+        guard RegisterEventHotKey(shortcut.code, shortcut.modifiers, id, GetApplicationEventTarget(), 0, &ref) == noErr,
+              let ref else { return nil }
+        return { UnregisterEventHotKey(ref) }
     }
 
     // Reserve ⌘E only during the post-capture panel. Do not override a
     // custom binding, or a user's explicit choice to disable this action.
-    private var quickRef: EventHotKeyRef?
+    private var usesQuickEdit: Bool { defaults.data(forKey: "shortcut.edit") == nil }
+
     func quickEdit(_ active: Bool) {
-        if let quickRef { UnregisterEventHotKey(quickRef); self.quickRef = nil }
-        guard active, handler != nil, bindings[.edit] == nil,
-              UserDefaults.standard.data(forKey: "shortcut.edit") == nil,
-              let index = Action.allCases.firstIndex(of: .edit) else { return }
-        let id = EventHotKeyID(signature: signature, id: UInt32(index))
-        RegisterEventHotKey(UInt32(kVK_ANSI_E), UInt32(cmdKey), id, GetApplicationEventTarget(), 0, &quickRef)
+        quickActive = active
+        releaseQuickEdit?()
+        releaseQuickEdit = nil
+        guard started, active, usesQuickEdit else { return }
+        releaseQuickEdit = reserve(.edit, Shortcut(code: UInt32(kVK_ANSI_E), modifiers: UInt32(cmdKey), key: "e"))
     }
 
-    func assign(_ action: Action, _ shortcut: Shortcut?, save: Bool = true) {
-        if action == .edit { quickEdit(false) }
-        if let old = registered.removeValue(forKey: action) { UnregisterEventHotKey(old) }
+    // A missing preference selects the factory behavior. Empty data means disabled,
+    // even for actions like Annotate that have no permanent global shortcut.
+    func reset(_ action: Action) {
+        defaults.removeObject(forKey: "shortcut." + action.rawValue)
+        bind(action, Shortcut.initial(action))
+    }
+
+    func assign(_ action: Action, _ shortcut: Shortcut?) {
+        let data = shortcut.flatMap { try? JSONEncoder().encode($0) } ?? Data()
+        defaults.set(data, forKey: "shortcut." + action.rawValue)
+        bind(action, shortcut)
+    }
+
+    private func bind(_ action: Action, _ shortcut: Shortcut?) {
+        if recording == action { recording = nil }
+        // A permanent binding takes priority if it uses the panel's ⌘E.
+        let restoreQuick = quickActive
+        if restoreQuick { quickEdit(false) }
+        defer { if restoreQuick { quickEdit(true) } }
+        registered.removeValue(forKey: action)?()
         bindings[action] = shortcut
         conflicts.remove(action)
-        if save {
-            let key = "shortcut." + action.rawValue
-            let data = shortcut.flatMap { try? JSONEncoder().encode($0) } ?? Data()
-            UserDefaults.standard.set(data, forKey: key)
-        }
-        guard let shortcut, let index = Action.allCases.firstIndex(of: action) else { return }
-        var ref: EventHotKeyRef?
-        let id = EventHotKeyID(signature: signature, id: UInt32(index))
-        if RegisterEventHotKey(shortcut.code, shortcut.modifiers, id, GetApplicationEventTarget(), 0, &ref) == noErr {
-            registered[action] = ref
-        } else { conflicts.insert(action) }
+        guard started, let shortcut else { return }
+        if let release = reserve(action, shortcut) { registered[action] = release }
+        else { conflicts.insert(action) }
+    }
+
+    func label(for action: Action) -> String {
+        if recording == action { return L("Press keys…", "按下组合键…") }
+        if let shortcut = bindings[action] { return shortcut.label }
+        if action == .edit && usesQuickEdit { return L("⌘E after capture", "截图后 ⌘E") }
+        if defaults.data(forKey: "shortcut." + action.rawValue)?.isEmpty == true { return L("Disabled", "已停用") }
+        return L("Record", "录制")
     }
 
     func capture(_ event: NSEvent) -> Bool {
@@ -118,10 +163,10 @@ struct ShortcutSettings: View {
                         Label(action.label, systemImage: action.icon)
                         Spacer()
                         if shortcuts.conflicts.contains(action) { Text(L("In use", "已被占用")).foregroundStyle(.orange) }
-                        Button(shortcuts.recording == action ? L("Press keys…", "按下组合键…") : shortcuts.bindings[action]?.label ?? L("Record", "录制")) {
+                        Button(shortcuts.label(for: action)) {
                             shortcuts.recording = action
                         }.frame(minWidth: 90)
-                        Symbol("arrow.counterclockwise", L("Reset", "重置")) { shortcuts.assign(action, Shortcut.initial(action)) }
+                        Symbol("arrow.counterclockwise", L("Reset", "重置")) { shortcuts.reset(action) }
                         Symbol("xmark", L("Disable", "停用")) { shortcuts.assign(action, nil) }
                     }
                 }
