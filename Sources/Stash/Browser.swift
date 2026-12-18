@@ -102,6 +102,15 @@ final class Browser: ObservableObject {
     @Published var filter = Filter.all { didSet { if !switchingScope && oldValue != filter { reload(reset: true) } } }
     @Published private(set) var items: [Entry] = []
     @Published var selection: UUID?
+
+    // The first result can survive a search or a Shelf reopen. Observing
+    // selection alone would leave it highlighted outside the viewport.
+    struct ScrollTarget: Equatable {
+        let page: UInt
+        let selection: UUID?
+    }
+    private var pageRevision: UInt = 0
+    var scrollTarget: ScrollTarget { ScrollTarget(page: pageRevision, selection: selection) }
     @Published var boards: [Board] = []
     @Published private(set) var counts = [Filter: Int]()
     @Published var queue: [UUID] = [] {
@@ -209,6 +218,7 @@ final class Browser: ObservableObject {
             previewMatches = store.linkPreviews.matches(query)
             let filtered = try store.list(query, limit: count + 1, filter: filter, previewMatches: previewMatches)
             if hasMore != (filtered.count > count) { hasMore = filtered.count > count }
+            if reset { pageRevision &+= 1 }
             items = Array(filtered.prefix(count))
             if !multi.isEmpty { multi.formIntersection(items.map(\.id)) }
             if reset || !items.contains(where: { $0.id == selection }) {

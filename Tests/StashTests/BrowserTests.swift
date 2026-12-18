@@ -246,3 +246,28 @@ import Testing
         #expect(transfers.count == 2)
     }
 }
+
+@MainActor @Test func scrollingReanchorsOnlyOnAResetEvenWhenTheTopMatchIsUnchanged() throws {
+    try temporaryHistory { store in
+        let old = try store.insert(Entry(kind: .text, text: "Stash example", source: "Test"))
+        let top = try store.insert(Entry(kind: .text, text: "Stash latest", source: "Test"))
+        let browser = Browser(store)
+        var point = browser.scrollTarget
+        #expect(point.selection == top.id)
+        browser.query = "Stash"
+        #expect(browser.scrollTarget.selection == top.id && browser.scrollTarget.page != point.page)
+        point = browser.scrollTarget
+        browser.filter = .text
+        #expect(browser.scrollTarget.selection == top.id && browser.scrollTarget.page != point.page)
+        point = browser.scrollTarget
+        browser.more()
+        browser.reload()
+        #expect(browser.scrollTarget == point)
+        browser.selection = old.id
+        #expect(browser.scrollTarget.selection == old.id && browser.scrollTarget.page == point.page)
+        browser.openShelf()
+        point = browser.scrollTarget
+        browser.openShelf()
+        #expect(browser.scrollTarget.selection == top.id && browser.scrollTarget.page != point.page)
+    }
+}

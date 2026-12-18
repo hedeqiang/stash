@@ -208,9 +208,12 @@ struct Library: View {
                 .onGeometryChange(for: Int.self) { geometry in
                     grid ? Self.columns(for: geometry.size.width) : 1
                 } action: { count in model.libraryColumns = count }
-                .padding(22)
+                .padding(22).id("libraryTop")
             }.overlay { if model.items.isEmpty { ContentUnavailableView(L("No items", "暂无条目"), systemImage: "tray") } }
-                .onChange(of: model.selection) { _, value in if let value { proxy.scrollTo(value) } }
+                .onChange(of: model.scrollTarget) { old, target in
+                    if old.page != target.page { proxy.scrollTo("libraryTop", anchor: .top) }
+                    else if let id = target.selection { proxy.scrollTo(id) }
+                }
         }
     }
     func row(_ entry: Entry) -> some View {

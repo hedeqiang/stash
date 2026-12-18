@@ -632,8 +632,11 @@ struct Shelf: View {
                             Card(model: model, item: item, index: index).frame(width: 204, height: 232).id(item.id)
                         }
                         if model.hasMore { Button(L("More", "更多")) { model.more() } }
-                    }.padding(.bottom, 23)
-                }.scrollIndicators(.visible).onChange(of: model.selection) { _, id in if let id { proxy.scrollTo(id) } }
+                    }.padding(.bottom, 23).id("shelfStart")
+                }.scrollIndicators(.visible).onChange(of: model.scrollTarget) { old, target in
+                    if old.page != target.page { proxy.scrollTo("shelfStart", anchor: .leading) }
+                    else if let id = target.selection { proxy.scrollTo(id) }
+                }
             }
         }
     }
