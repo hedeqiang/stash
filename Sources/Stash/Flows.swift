@@ -173,7 +173,11 @@ extension App {
             }
             if action == .copy { panels.notify(L("Copied", "已复制")); return }
             model.queue.removeAll { $0 == item.id }
-            paste(to: previous, entry: item)
+            if model.transfer == .copy {
+                panels.notify(L("Copied · press ⌘V to paste", "已复制，按 ⌘V 粘贴"))
+            } else {
+                paste(to: previous, entry: item)
+            }
         case .edit: edit(item)
         case .save: savePicture(item, automatic: false)
         case .pin: panels.pin(item, store: store)

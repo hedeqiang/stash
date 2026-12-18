@@ -291,6 +291,7 @@ final class StatusChoices: ObservableObject {
         case action(Action), recent(UUID), restore, quit
     }
     let recent: [Entry]
+    let transfer: TransferMode
     let paused: Bool
     let skip: Bool
     let main: [Command]
@@ -300,7 +301,8 @@ final class StatusChoices: ObservableObject {
     var choose: (Command) -> Void = { _ in }
     @Published var highlight: Command?
 
-    init(recent: [Entry], paused: Bool, skip: Bool, history: Bool, pins: Bool, queued: Bool) {
+    init(recent: [Entry], paused: Bool, skip: Bool, history: Bool, pins: Bool, queued: Bool, transfer: TransferMode = .paste) {
+        self.transfer = transfer
         self.recent = Array(recent.prefix(4))
         self.paused = paused
         self.skip = skip
@@ -313,6 +315,7 @@ final class StatusChoices: ObservableObject {
         switch choice {
         case .action(.text): L("Grab text (OCR)", "屏幕取字 (OCR)")
         case .action(.pause): paused ? L("Resume clipboard history", "继续记录剪贴板") : L("Pause clipboard history", "暂停记录剪贴板")
+        case .action(.pasteNext): transfer.title(queued: true)
         case .action(.library): Action.library.label + "…"
         case .action(let action): action.label
         case .restore: L("Restore pinned controls", "恢复悬浮窗口操作")

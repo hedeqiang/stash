@@ -66,6 +66,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         model = Browser(store)
+        model.enablePaste = { [weak self] in
+            guard let self, !self.demo else { return }
+            self.panels.dismiss()
+            self.permissionState.check()
+            self.permissionState.open(.accessibility)
+            if self.permissionState.failedToOpen { self.showSettings(.privacy) }
+        }
         model.launch = { [weak self] in self?.performAction($0) }
         model.act = { [weak self] in self?.handle($0, item: $1) }
         model.failed = { [weak self] in self?.panels.notify($0) }
@@ -140,6 +147,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch { panels.notify(error.localizedDescription) }
     }
 
+    private func refreshTransferMode() {
+        guard let model, !demo else { return }
+        let mode: TransferMode = AXIsProcessTrusted() ? .paste : .copy
+        if model.transfer != mode { model.transfer = mode }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if panels.showing || libraryWindow?.isVisible == true { refreshTransferMode() }
+    }
+
     private func updateStatusIcon() {
         let label = clipboard.paused ? L("Stash · History paused", "Stash · 记录已暂停") : "Stash"
         status.button?.image = clipboard.paused
@@ -177,6 +194,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func statusClicked(_ button: NSStatusBarButton) {
         let event = NSApp.currentEvent
         let native = event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
+        refreshTransferMode()
         let wasShowing = panels.statusMenu.showing
         panels.statusMenu.dismiss()
         if native || !(monitoring || demo) {
@@ -189,7 +207,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let target = foreground
         let recent = (try? store.list(limit: 4)) ?? []
         let menu = StatusChoices(recent: recent, paused: clipboard.paused, skip: clipboard.skipNext,
-                                 history: !demo, pins: panels.hasPins, queued: !model.queue.isEmpty)
+                                 history: !demo, pins: panels.hasPins, queued: !model.queue.isEmpty, transfer: model.transfer)
         menu.shortcuts = shortcuts.bindings.filter { !shortcuts.conflicts.contains($0.key) }
         menu.choose = { [weak self] command in
             guard let self else { return }
@@ -216,6 +234,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         func line(_ action: Action) {
             var label = action.label
+            if action == .pasteNext { label = model.transfer.title(queued: true) }
             if action == .pause && clipboard.paused { label = L("Resume history", "继续记录") }
             if action == .skip && clipboard.skipNext { label = "✓ " + label }
             if let shortcut = shortcuts.bindings[action] {
@@ -278,11 +297,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 model.filter = .all
                 model.query = ""
                 model.reload(reset: true)
-                model.message = !AXIsProcessTrusted() ? L("Copy only", "当前仅复制") : ""
+                refreshTransferMode()
                 panels.hideQuick()
             }
             panels.show(model)
         case .library:
+            refreshTransferMode()
             model.library = true
             model.reload(reset: true)
             libraryWindow = showWindow(libraryWindow, title: L("Stash Library", "Stash 资料库"), size: CGSize(width: 1380, height: 846), unified: true, content: Library(model: model))

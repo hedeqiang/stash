@@ -41,6 +41,11 @@ struct InterfaceTests {
         browser.choose(browser.items[0])
         #expect(browser.next?.kind == .translation)
         try await render("Shelf-Queue", 1024, 440, Shelf(model: browser), defaults)
+        browser.transfer = .copy
+        try await render("Shelf-CopyQueue", 730, 440, Shelf(model: browser), defaults)
+        browser.queue.removeAll()
+        browser.queuing = false
+        try await render("Shelf-CopyOnly", 1024, 440, Shelf(model: browser), defaults)
         browser.query = "no-matching-item"
         #expect(browser.items.isEmpty)
         try await render("Shelf-Empty", 1024, 440, Shelf(model: browser), defaults)

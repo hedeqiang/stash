@@ -341,7 +341,9 @@ struct ItemMenu: View {
     let item: Entry
     var inLibrary = true
     var body: some View {
-        Button(L("Paste", "粘贴")) { model.act(.paste, item) }
+        if model.transfer == .paste {
+            Button(model.transfer.title()) { model.act(.paste, item) }
+        }
         Button(L("Copy", "复制")) { model.act(.copy, item) }
         Button(Action.preview.label) { model.act(.preview, item) }
         Button(model.queue.contains(item.id) ? L("Remove from queue", "移出队列") : L("Queue for pasting", "加入粘贴队列")) { model.enqueue(item) }
@@ -568,7 +570,7 @@ struct Shelf: View {
     }
 
     private var pasteHint: some View {
-        hint("Return", model.queue.isEmpty ? L("paste", "粘贴") : L("paste next", "粘贴队首"))
+        hint("Return", model.transfer.title(queued: !model.queue.isEmpty).lowercased())
     }
 
     private var footer: some View {
@@ -577,10 +579,10 @@ struct Shelf: View {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 14) {
                         pasteHint
-                        hint("⌥ Return", L("paste as plain text", "纯文本粘贴"))
+                        hint("⌥ Return", model.transfer.plain)
                         if let selected = model.selected {
                             hint("Space", L("Quick Look", "预览"))
-                            hint("⌘ 1–9", L("quick paste", "快速粘贴"))
+                            hint("⌘ 1–9", model.transfer.quick)
                             if selected.kind.isPicture { hint("⌘ E", L("annotate capture", "标注截图")) }
                         }
                     }.fixedSize()
@@ -592,14 +594,18 @@ struct Shelf: View {
                     Color.clear.frame(width: 0)
                 }
                 Spacer(minLength: 4)
-                if !model.message.isEmpty { Text(model.message).fixedSize().foregroundStyle(Ink.muted) }
+                if model.transfer == .copy {
+                    Button(L("Enable paste…", "启用粘贴…"), action: model.enablePaste)
+                        .buttonStyle(.plain).fixedSize().foregroundStyle(Ink.orange)
+                        .help(L("Open Accessibility settings to paste back into other apps.", "打开辅助功能设置，以便直接粘贴回原应用。"))
+                }
                 if let pasteLabel {
                     Text(pasteLabel).lineLimit(1).frame(maxWidth: 200, alignment: .trailing)
                         .fixedSize(horizontal: true, vertical: false).help(pasteLabel)
                 }
                 Button { if let item = model.next { model.act(.paste, item) } } label: {
                     HStack(spacing: 8) {
-                        Text(model.queue.isEmpty ? L("Paste", "粘贴") : L("Paste next", "粘贴队首"))
+                        Text(model.transfer.title(queued: !model.queue.isEmpty))
                         Image(systemName: "return").font(.system(size: 11, weight: .semibold))
                     }.fixedSize()
                 }.buttonStyle(Primary()).fixedSize()

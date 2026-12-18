@@ -114,6 +114,24 @@ struct KeyboardTests {
         #expect(try f.app.store.list().allSatisfy { $0.pastes == 0 })
     }
 
+    @Test func copyModeDescribesWhatReturnDoesAndAdvancesTheQueue() throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let model = try #require(f.app.model)
+        model.transfer = .copy
+        let menu = StatusChoices(recent: [], paused: false, skip: false, history: true, pins: false,
+                                 queued: true, transfer: model.transfer)
+        #expect(menu.title(.action(.pasteNext)) == L("Copy next", "复制队首"))
+        #expect(model.transfer.title() == L("Copy", "复制"))
+        let item = model.items[1]
+        model.enqueue(item)
+        f.app.performAction(.pasteNext)
+        #expect(model.queue.isEmpty)
+        #expect(f.app.clipboard.board.string(forType: .string) == item.text)
+        #expect(f.alerts.last == L("Copied · press ⌘V to paste", "已复制，按 ⌘V 粘贴"))
+        #expect(try f.app.store.list().allSatisfy { $0.pastes == 0 })
+    }
+
     @Test func queueAdvancesOnlyOnSuccessfulWrites() throws {
         let f = try Fixture()
         defer { f.close() }

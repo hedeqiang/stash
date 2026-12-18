@@ -78,6 +78,19 @@ enum Filter: Hashable {
     }
 }
 
+enum TransferMode {
+    case paste, copy
+
+    func title(queued: Bool = false) -> String {
+        switch self {
+        case .paste: queued ? L("Paste next", "粘贴队首") : L("Paste", "粘贴")
+        case .copy: queued ? L("Copy next", "复制队首") : L("Copy", "复制")
+        }
+    }
+    var plain: String { self == .copy ? L("copy as plain text", "复制纯文本") : L("paste as plain text", "纯文本粘贴") }
+    var quick: String { self == .copy ? L("quick copy", "快速复制") : L("quick paste", "快速粘贴") }
+}
+
 @MainActor
 final class Browser: ObservableObject {
     let store: History
@@ -105,7 +118,8 @@ final class Browser: ObservableObject {
     private let fileSource = FileDragSource()
     private var fileDrop: (token: Data, drag: Drag)?
     @Published var hasMore = false
-    @Published var message = ""
+    @Published var transfer = TransferMode.paste
+    var enablePaste: () -> Void = {}
     var library = false
     var launch: (Action) -> Void = { _ in }
     var act: (ItemAction, Entry) -> Void = { _, _ in }

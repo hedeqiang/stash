@@ -276,7 +276,7 @@ struct Detail: View {
             }.padding(5).background(Ink.card, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.line))
             Button { model.act(.paste, item) } label: {
-                Text(L("Paste  ↩", "粘贴  ↩")).frame(maxWidth: .infinity)
+                Text(model.transfer.title() + "  ↩").frame(maxWidth: .infinity)
             }.buttonStyle(Primary(height: 34))
         }.padding(20)
     }
