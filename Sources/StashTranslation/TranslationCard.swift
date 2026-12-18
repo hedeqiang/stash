@@ -27,7 +27,7 @@ struct TranslationCard: View {
     private typealias Style = TranslationStyle
 
     private var choices: [TranslationPreferences.Choice] { workspace.preferences.choices }
-    private var pending: Bool { workspace.result.pending || workspace.comparison.pending }
+    private var pending: Bool { workspace.pending }
     private var local: Bool { workspace.provider == "apple" && workspace.compareWith == nil }
     private var title: String {
         workspace.isSelection ? localized("Selection", "划词翻译") :
@@ -201,8 +201,9 @@ struct TranslationCard: View {
             TextField(localized("Enter or paste text", "输入或粘贴文字"), text: $workspace.sourceText, axis: .vertical)
                 .lineLimit(3...4).textFieldStyle(.plain).font(.system(size: 15))
                 .padding(9).background(Style.control, in: RoundedRectangle(cornerRadius: 8))
-                .focused($focused).onSubmit { workspace.request() }
-            Text(localized("Return to translate · Shift-Return for a new line", "按回车翻译 · 按 Shift-回车换行"))
+                .focused($focused)
+            Text(localized("Return to translate · Return again to paste · Shift-Return for a new line",
+                           "回车翻译 · 再按回车粘贴译文 · Shift-回车换行"))
                 .font(.system(size: 12)).foregroundStyle(Style.muted)
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, 16).padding(.vertical, 11)
@@ -244,10 +245,19 @@ struct TranslationCard: View {
             ScrollView {
                 if let failure = lane.failure {
                     Text(failure).font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading)
+                } else if lane.pending, let system = lane.system, let job = system.job, job.phase == .needsDownload {
+                    HStack(spacing: 10) {
+                        Text(localized("Download language packs to translate on this Mac.",
+                                       "需要先下载语言包，才能在本机翻译。"))
+                            .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button(localized("Download…", "下载语言包…")) { system.requestDownload(job.id) }
+                            .buttonStyle(ServiceButton(prominent: true)).fixedSize()
+                    }
                 } else if lane.pending && lane.text.isEmpty {
                     HStack {
                         ProgressView().controlSize(.small)
-                        Text(lane.system?.job?.needsDownload == true ? localized("Allow the language pack download", "请确认下载语言包") :
+                        Text(lane.system?.job?.phase == .preparing ? localized("Preparing language packs…", "正在准备语言包…") :
                                 localized("Translating…", "正在翻译…")).font(.system(size: 13)).foregroundStyle(Style.muted)
                         Spacer()
                     }
@@ -284,34 +294,34 @@ struct TranslationCard: View {
     private var footer: some View {
         HStack(spacing: 2) {
             let status = workspace.notice ?? privacyStatus
-            Circle().fill(pending || workspace.result.failure != nil ? Style.warning : local ? Style.ready : Style.emphasis)
+            let warning = pending || workspace.result.failure != nil || workspace.comparison.failure != nil ||
+                (workspace.notice != nil && !workspace.result.complete)
+            Circle().fill(warning ? Style.warning : local ? Style.ready : Style.emphasis)
                 .frame(width: 7, height: 7).padding(.trailing, 8)
             Text(status).font(.system(size: 11.6)).foregroundStyle(Style.muted).lineLimit(2)
                 .truncationMode(.middle).help(status)
             Spacer(minLength: 0)
             if pending {
-                Button(localized("Cancel", "取消")) { workspace.reset() }.buttonStyle(ServiceButton())
+                Button(localized("Cancel", "取消")) {
+                    workspace.reset()
+                    workspace.notice = localized("Cancelled. Press Return to retry.", "已取消，按回车可重试。")
+                }.buttonStyle(ServiceButton())
             } else if workspace.result.complete {
                 icon("arrow.left.arrow.right", workspace.isSelection ? localized("Replace ↵", "替换 ↵") : localized("Paste ↵", "粘贴 ↵"),
-                     highlighted: true) { paste(workspace.result.text) }.keyboardShortcut(.defaultAction)
+                     highlighted: true) { workspace.submit(paste: paste) }
                 icon("square.on.square", localized("Copy translation", "复制译文")) { copyResult(workspace.result) }
                 icon("tray", localized("Save to Shelf", "保存至 Shelf")) { workspace.save(workspace.result.text) }
             } else if workspace.consent == nil {
-                Button(localized("Translate ↵", "翻译 ↵")) { workspace.request() }
+                Button(localized("Translate ↵", "翻译 ↵")) { workspace.submit(paste: paste) }
                     .buttonStyle(ServiceButton(prominent: true))
                     .disabled(workspace.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .keyboardShortcut(.defaultAction)
             }
         }
     }
 
     private var privacyStatus: String {
         if demo { return localized("Offline demo · sample text only", "离线演示 · 仅支持示例原文") }
-        if local {
-            return workspace.result.complete ?
-                localized("Translated on this Mac. Nothing was sent anywhere.", "翻译已在本机完成，未向外部发送内容。") :
-                localized("On this Mac · Apple Translation", "系统翻译 · 仅在本机处理")
-        }
+        if local { return workspace.localStatus }
         var destinations = [workspace.result.requestedDestination, workspace.comparison.requestedDestination]
             .compactMap { $0 }
         if workspace.result.fallback || workspace.comparison.fallback {

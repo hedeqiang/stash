@@ -59,6 +59,7 @@ struct ServiceIcon: View {
 
 struct ServiceButton: ButtonStyle {
     var prominent = false
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -68,7 +69,7 @@ struct ServiceButton: ButtonStyle {
             .background(prominent ? TranslationStyle.accent : TranslationStyle.control,
                         in: RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(prominent ? Color.clear : TranslationStyle.border))
-            .opacity(configuration.isPressed ? 0.65 : 1)
+            .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.65 : 1)
     }
 }
 

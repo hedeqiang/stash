@@ -65,7 +65,7 @@ final class TranslationResult {
                 guard id == generation, !Task.isCancelled else { return }
                 text = ""
                 if provider == "apple" || fallback {
-                    failure = error.localizedDescription + " " + localized("Check language packs or switch services.", "请检查语言包或切换服务。")
+                    failure = SystemEngine.message(for: error)
                 } else {
                     failure = (error as? TranslationFailure)?.localizedDescription
                         ?? localized("Service unavailable. Try again or switch services.", "服务不可用，请重试或切换服务。")
@@ -95,7 +95,11 @@ final class TranslationWorkspace {
     let isSelection: Bool
     private var automaticLanguage: String
     var sourceText: String {
-        didSet { automaticLanguage = TranslationRequest.detect(sourceText) }
+        didSet {
+            guard sourceText != oldValue else { return }
+            automaticLanguage = TranslationRequest.detect(sourceText)
+            if editing { notice = nil }
+        }
     }
     var editing: Bool
     var source = ""
@@ -105,6 +109,7 @@ final class TranslationWorkspace {
     var prompt = Prompt.translate
     var notice: String?
     var consent: TranslationPreferences.Choice?
+    private(set) var usedOtherService = false
     private let onSave: (String, String) -> Void
     @ObservationIgnored private var speech: AVSpeechSynthesizer?
 
@@ -122,11 +127,33 @@ final class TranslationWorkspace {
     }
 
     var detected: String { source.isEmpty ? automaticLanguage : source }
+    var pending: Bool { result.pending || comparison.pending }
+
+    var localStatus: String {
+        if usedOtherService {
+            return localized("Apple Translation on this Mac · Another service was used earlier.",
+                             "当前使用系统翻译，本次会话此前使用过其他服务。")
+        }
+        return result.complete ?
+            localized("Translated on this Mac. Nothing was sent anywhere.", "翻译已在本机完成，未向外部发送内容。") :
+            localized("On this Mac · Apple Translation", "系统翻译 · 仅在本机处理")
+    }
 
     var destination: String {
         if !target.isEmpty { return target }
         let options = preferences.options
         return TranslationRequest.destination(from: detected, preferred: options.preferred, reverse: options.reverse, swap: options.swap)
+    }
+
+    /// The first Return submits the draft. Only a later, deliberate Return
+    /// can paste a completed result. Never let Return approve a destination.
+    func submit(paste: (String) -> Void) {
+        guard !pending, consent == nil else { return }
+        if result.complete, !editing {
+            paste(result.text)
+        } else if !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            request()
+        }
     }
 
     func request() {
@@ -203,6 +230,9 @@ final class TranslationWorkspace {
     }
 
     func reset() {
+        if result.requestedDestination != nil || comparison.requestedDestination != nil {
+            usedOtherService = true
+        }
         consent = nil
         notice = nil
         result.reset()

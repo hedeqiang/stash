@@ -23,6 +23,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     private var dismissalMonitor: Any?
     private var workspace: TranslationWorkspace?
     private var reading = false
+    private var presentation = UUID()
 
     public override convenience init() { self.init(demo: false) }
 
@@ -61,14 +62,17 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         }
         guard !reading, let app = NSWorkspace.shared.frontmostApplication else { return }
         reading = true
+        let started = presentation
         let reader = SelectionReader(ignored: isIgnored, suspend: setCopySuspended)
         Task {
             defer { reading = false }
+            guard presentation == started else { return }
             do {
                 let text = try await reader.read(from: app)
-                guard app.isActive, let id = app.bundleIdentifier, !isIgnored(id) else { return }
+                guard presentation == started, app.isActive, let id = app.bundleIdentifier, !isIgnored(id) else { return }
                 present(text, target: app, selection: true)
             } catch {
+                guard presentation == started, app.isActive else { return }
                 present("", target: app, selection: false, error: error.localizedDescription)
             }
         }
@@ -77,6 +81,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     private func present(_ text: String, target: NSRunningApplication?, selection: Bool,
                          screenshot: Bool = false, error: String? = nil) {
         close()
+        presentation = UUID()
         let workspace = TranslationWorkspace(preferences: preferences, text: text, isSelection: selection, local: sample, onSave: onSave)
         workspace.result.onTranslated = onTranslated
         self.workspace = workspace
@@ -95,13 +100,16 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.title = localized("Translation", "翻译")
         panel.handleKey = { [weak self] event in self?.handleKey(event) == true }
+        let paste: (String) -> Void = { [weak self, weak workspace] output in
+            guard let self, let workspace, self.workspace === workspace else { return }
+            self.close()
+            self.onPaste(output, target)
+        }
+        panel.submit = { [weak workspace] in workspace?.submit(paste: paste) }
         let host = NSHostingView(rootView: TranslationCard(
             workspace: workspace,
             copy: onCopy,
-            paste: { [weak self] output in
-                self?.close()
-                self?.onPaste(output, target)
-            },
+            paste: paste,
             manage: onManageServices,
             close: { [weak self] in self?.close() },
             screenshot: screenshot, demo: sample != nil,
@@ -260,6 +268,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     }
 
     public func windowWillClose(_ notification: Notification) {
+        presentation = UUID()
         dismissEngines()
         modeBar?.close()
         modeBar = nil
@@ -273,14 +282,33 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     }
 }
 
-private final class TranslationPanel: NSPanel {
+final class TranslationPanel: NSPanel {
     var handleKey: ((NSEvent) -> Bool)?
+    var submit: (() -> Void)?
     override var canBecomeKey: Bool { true }
 
     override func cancelOperation(_ sender: Any?) { close() }
 
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    /// Handle Return in one place, including the keypad Enter key. During
+    /// composition the input method owns Return and the arrow keys.
+    private func routeKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown,
+              (firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
+        let enter = event.keyCode == 36 || event.keyCode == 76
+        let plain = event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+        if enter && plain && event.isARepeat { return true }
         if handleKey?(event) == true { return true }
+        guard enter, plain, let submit else { return false }
+        submit()
+        return true
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if !routeKey(event) { super.sendEvent(event) }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if routeKey(event) { return true }
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            let editor = firstResponder as? NSTextView {
             switch event.charactersIgnoringModifiers {
@@ -296,9 +324,6 @@ private final class TranslationPanel: NSPanel {
         return super.performKeyEquivalent(with: event)
     }
 
-    override func keyDown(with event: NSEvent) {
-        if handleKey?(event) != true { super.keyDown(with: event) }
-    }
 }
 
 /// No selection reader, language packs, network requests or credentials in --demo.

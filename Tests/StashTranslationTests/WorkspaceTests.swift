@@ -368,16 +368,11 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
         isSelection: true, local: sample, onSave: { _, _ in })
     let directory = URL(fileURLWithPath: path, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    for comparing in [false, true] {
-        workspace.compareWith = comparing ? "sample" : nil
-        workspace.request()
-        if comparing { workspace.allow(try #require(workspace.consent)) }
-        for _ in 0..<40 where workspace.result.pending || workspace.comparison.pending { await Task.yield() }
-        try #require(workspace.result.complete)
-        if comparing { try #require(workspace.comparison.complete) }
+    func render(_ workspace: TranslationWorkspace, name: String) async throws {
         let card = TranslationCard(workspace: workspace, copy: { _ in }, paste: { _ in }, manage: {}, close: {},
                                    showEngines: {})
-        let size = TranslationController.panelSize(on: CGRect(x: 0, y: 0, width: 1440, height: 900), comparing: comparing)
+        let size = TranslationController.panelSize(on: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                                                   comparing: workspace.compareWith != nil)
         let host = NSHostingView(rootView: card.frame(width: size.width, height: size.height))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
                               backing: .buffered, defer: false)
@@ -394,12 +389,171 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
-        try png.write(to: directory.appendingPathComponent(comparing ? "TranslationCompare.png" : "Translation.png"), options: .atomic)
+        try png.write(to: directory.appendingPathComponent(name), options: .atomic)
     }
+    for comparing in [false, true] {
+        workspace.compareWith = comparing ? "sample" : nil
+        workspace.request()
+        if comparing { workspace.allow(try #require(workspace.consent)) }
+        for _ in 0..<40 where workspace.pending { await Task.yield() }
+        try #require(workspace.result.complete)
+        if comparing { try #require(workspace.comparison.complete) }
+        try await render(workspace, name: comparing ? "TranslationCompare.png" : "Translation.png")
+    }
+    let input = TranslationWorkspace(preferences: prefs, text: "", isSelection: false, local: sample, onSave: { _, _ in })
+    input.notice = SelectionFailure.unavailable.localizedDescription
+    try await render(input, name: "TranslationInput.png")
+    #expect(input.notice == SelectionFailure.unavailable.localizedDescription)
+    input.sourceText = "New input"
+    #expect(input.notice == nil)
+    let system = SystemEngine(availability: { _, _ in .supported })
+    let download = TranslationWorkspace(preferences: prefs, text: SampleTranslation.source, isSelection: true,
+                                        local: system, onSave: { _, _ in })
+    defer { download.reset() }
+    download.request()
+    for _ in 0..<80 where system.job == nil { await Task.yield() }
+    try #require(system.job?.phase == .needsDownload)
+    try await render(download, name: "TranslationDownload.png")
 }
 
 @MainActor @Test func APIKeyPreviewNeverRevealsShortOrFullSecrets() {
     #expect(ServiceEditor.keyPreview("abc") == "••••••••")
     #expect(ServiceEditor.keyPreview("12345678  ") == "••••••••")
     #expect(ServiceEditor.keyPreview("synthetic-example-4F9x\n") == "•••••••• 4F9x")
+}
+
+@MainActor @Test func inputPanelReturnRespectsCompositionRepeatAndConsent() async throws {
+    final class SyntheticInput: NSTextView {
+        var composing = true
+        override func hasMarkedText() -> Bool { composing }
+    }
+    _ = NSApplication.shared
+    let panel = TranslationPanel(contentRect: .init(x: 0, y: 0, width: 562, height: 222),
+                                 styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+    panel.isReleasedWhenClosed = false
+    let suite = UUID().uuidString
+    defer { panel.close(); UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let engine = SyntheticEngine()
+    let prefs = configured(engine, suite: suite)
+    let workspace = TranslationWorkspace(preferences: prefs, text: "", isSelection: false,
+                                         local: SyntheticEngine()) { _, _ in }
+    var pasted = [String]()
+    panel.submit = { workspace.submit { pasted.append($0) } }
+    let input = SyntheticInput(frame: panel.frame)
+    panel.contentView = input
+    try #require(panel.makeFirstResponder(input))
+    #expect(!panel.isVisible)
+    func enter(_ flags: NSEvent.ModifierFlags = [], repeating: Bool = false) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 1,
+            windowNumber: panel.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: repeating, keyCode: flags.contains(.numericPad) ? 76 : 36))
+    }
+    workspace.sourceText = "Good morning!\nGood night."
+    _ = panel.performKeyEquivalent(with: try enter())
+    #expect(workspace.editing)
+    input.composing = false
+    _ = panel.performKeyEquivalent(with: try enter(.shift))
+    #expect(workspace.editing)
+    panel.sendEvent(try enter())
+    let approval = try #require(workspace.consent)
+    panel.sendEvent(try enter())
+    #expect(workspace.consent == approval)
+    #expect(engine.requests.isEmpty)
+    workspace.allow(approval)
+    panel.sendEvent(try enter())
+    #expect(pasted.isEmpty)
+    for _ in 0..<80 where workspace.pending { await Task.yield() }
+    #expect(engine.requests.map(\.text) == [workspace.sourceText])
+    panel.sendEvent(try enter(repeating: true))
+    #expect(pasted.isEmpty)
+    panel.sendEvent(try enter(.numericPad))
+    #expect(pasted == ["早上好。"])
+    workspace.choose("apple")
+    for _ in 0..<80 where workspace.pending { await Task.yield() }
+    #expect(workspace.result.complete)
+    #expect(workspace.usedOtherService)
+    #expect(!workspace.localStatus.contains("Nothing was sent"))
+    #expect(!workspace.localStatus.contains("未向外部发送"))
+}
+
+@MainActor @Test func languagePackConsentAndPreparationUseOnlyTheCurrentJob() async throws {
+    let engine = SystemEngine(availability: { _, _ in .supported })
+    let request = TranslationRequest(text: "Good morning!", source: "en", target: "zh-Hans")
+    var prepares = 0
+    var results = [String]()
+    let task = Task { try await engine.translate(request) { results.append($0) } }
+    defer { task.cancel() }
+    for _ in 0..<80 where engine.job == nil { await Task.yield() }
+    let first = try #require(engine.job)
+    #expect(first.phase == .needsDownload)
+    await engine.perform(first, prepare: { prepares += 1 }) { _ in "premature" }
+    engine.requestDownload(UUID())
+    #expect(engine.job?.phase == .needsDownload)
+    #expect(prepares == 0)
+    engine.requestDownload(first.id)
+    let ready = try #require(engine.job)
+    #expect(ready.phase == .preparing)
+    await engine.perform(ready, prepare: { prepares += 1 }) { text in
+        #expect(text == request.text)
+        #expect(engine.job?.phase == .translating)
+        return "早上好。"
+    }
+    try await task.value
+    #expect(engine.job == nil)
+    #expect(results == ["早上好。"])
+    #expect(prepares == 1)
+}
+
+@MainActor @Test func languagePackFailuresAndCancellationCanRetryWithoutPersistingPartialResults() async throws {
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let prefs = TranslationPreferences(defaults: UserDefaults(suiteName: suite)!)
+    let engine = SystemEngine(availability: { _, _ in .supported })
+    let workspace = TranslationWorkspace(preferences: prefs, text: "Good morning!", isSelection: true, local: engine) { _, _ in
+        Issue.record("A failed translation was stored")
+    }
+    defer { workspace.reset() }
+    workspace.source = "en"
+    for cancelled in [true, false] {
+        workspace.request()
+        for _ in 0..<80 where engine.job == nil { await Task.yield() }
+        let job = try #require(engine.job)
+        engine.requestDownload(job.id)
+        await engine.perform(try #require(engine.job), prepare: {
+            if cancelled { throw CancellationError() }
+            throw URLError(.notConnectedToInternet)
+        }) { _ in Issue.record("Translated before preparation"); return "invalid" }
+        for _ in 0..<80 where workspace.pending { await Task.yield() }
+        let error: TranslationFailure = cancelled ? .packCancelled : .packUnavailable
+        #expect(workspace.result.failure == error.localizedDescription)
+        #expect(!workspace.result.complete)
+        #expect(engine.job == nil)
+    }
+    workspace.request()
+    for _ in 0..<80 where engine.job == nil { await Task.yield() }
+    let stale = try #require(engine.job)
+    workspace.reset()
+    for _ in 0..<80 where engine.job != nil { await Task.yield() }
+    engine.requestDownload(stale.id)
+    #expect(engine.job == nil)
+    #expect(!workspace.pending)
+}
+
+@MainActor @Test func installedAndUnsupportedLanguagePairsSkipDownload() async throws {
+    let request = TranslationRequest(text: "Hello", source: "en", target: "fr")
+    let unsupported = SystemEngine(availability: { _, _ in .unsupported })
+    await #expect(throws: TranslationFailure.unsupportedPair) {
+        try await unsupported.translate(request) { _ in Issue.record("Unsupported pair") }
+    }
+    #expect(unsupported.job == nil)
+    let installed = SystemEngine(availability: { _, _ in .installed })
+    var output = ""
+    let task = Task { try await installed.translate(request) { output = $0 } }
+    defer { task.cancel() }
+    for _ in 0..<80 where installed.job == nil { await Task.yield() }
+    let job = try #require(installed.job)
+    #expect(job.phase == .translating)
+    await installed.perform(job, prepare: { Issue.record("Unexpected download") }) { _ in "Bonjour" }
+    try await task.value
+    #expect(output == "Bonjour")
 }

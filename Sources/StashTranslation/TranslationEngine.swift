@@ -49,6 +49,7 @@ public protocol TranslationEngine: AnyObject {
 
 enum TranslationFailure: LocalizedError, Equatable {
     case invalidEndpoint, invalidKey, keychain, missingModel, unsupportedPair, interrupted, empty, invalidResponse
+    case packCancelled, packUnavailable
     case http(Int)
 
     var errorDescription: String? {
@@ -61,6 +62,10 @@ enum TranslationFailure: LocalizedError, Equatable {
         case .missingModel: localized("Choose a model first.", "请先选择模型。")
         case .unsupportedPair: localized("Apple Translation does not support this language pair. Try another language or service.",
                                          "系统翻译不支持此语言对，请切换语言或服务。")
+        case .packCancelled: localized("Language pack download cancelled. Retry or switch services.",
+                                      "已取消下载语言包，可重试或切换翻译服务。")
+        case .packUnavailable: localized("Could not prepare language packs. Check your connection and available storage, then retry.",
+                                        "无法准备语言包。请检查网络连接和可用存储空间后重试。")
         case .interrupted: localized("Response was cut short. Try again.", "译文不完整，请重试。")
         case .empty: localized("The service returned no text.", "服务未返回译文。")
         case .invalidResponse: localized("Check the service format and model.", "请检查服务格式和模型。")

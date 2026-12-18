@@ -85,3 +85,52 @@ import Testing
     }
     #expect(results.count == 1)
 }
+
+@MainActor @Test func selectionDoesNotTranslateOrReplaceAnotherApplicationsCopy() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    board.clearContents()
+    board.setString("original", forType: .string)
+    var suspended = [Bool]()
+    let reader = SelectionReader(ignored: { _ in false }, suspend: { suspended.append($0) })
+    await #expect(throws: SelectionFailure.unavailable) {
+        try await reader.copy(from: board, expectedSource: "example.target", isActive: { true }) {
+            board.clearContents()
+            board.setString("newer copy", forType: .string)
+            board.setString("example.unrelated", forType: .init("org.nspasteboard.source"))
+        }
+    }
+    #expect(board.string(forType: .string) == "newer copy")
+    #expect(suspended == [true, false])
+}
+
+@MainActor @Test func selectionRestoresKnownSourceAfterFocusLossAndTaskCancellation() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    board.clearContents()
+    board.setString("original", forType: .string)
+    var active = true
+    var suspended = [Bool]()
+    let reader = SelectionReader(ignored: { _ in false }, suspend: { suspended.append($0) })
+    func send() {
+        board.clearContents()
+        board.setString("selection", forType: .string)
+        board.setString("example.Target", forType: .init("org.nspasteboard.source"))
+    }
+    await #expect(throws: SelectionFailure.unavailable) {
+        try await reader.copy(from: board, expectedSource: "example.target", isActive: { active }) {
+            send()
+            active = false
+        }
+    }
+    #expect(board.string(forType: .string) == "original")
+    let job = Task {
+        try await reader.copy(from: board, expectedSource: "example.target", isActive: { true }) {
+            send()
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+    }
+    await #expect(throws: CancellationError.self) { try await job.value }
+    #expect(board.string(forType: .string) == "original")
+    #expect(suspended == [true, false, true, false])
+}

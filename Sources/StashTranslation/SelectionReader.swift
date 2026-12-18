@@ -43,7 +43,7 @@ struct SelectionReader {
 
         // Keep the application's selection intact until ⌘C is processed.
         guard app.isActive, !ignored(id) else { throw SelectionFailure.ignored }
-        return try await copy(from: .general, isActive: { app.isActive && !ignored(id) }) {
+        return try await copy(from: .general, expectedSource: id, isActive: { app.isActive && !ignored(id) }) {
             guard let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_C), keyDown: true),
                   let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_C), keyDown: false)
             else { return }
@@ -62,7 +62,8 @@ struct SelectionReader {
 
     /// Snapshot every representation of every item; skip the temporary copy entirely
     /// if an app marks the clipboard private or a promised value can't be materialized.
-    func copy(from board: NSPasteboard, isActive: () -> Bool, send: () -> Void) async throws -> String {
+    func copy(from board: NSPasteboard, expectedSource: String? = nil,
+              isActive: () -> Bool, send: () -> Void) async throws -> String {
         let initial = board.changeCount
         let items = try safeItems(on: board)
         let original = try items.map { item -> NSPasteboardItem in
@@ -79,22 +80,40 @@ struct SelectionReader {
         suspend(true)
         defer { suspend(false) }
         send()
-        for _ in 0..<30 where initial == board.changeCount {
-            try await Task.sleep(for: .milliseconds(20))
+        for _ in 0..<30 {
+            if initial != board.changeCount || Task.isCancelled { break }
+            try? await Task.sleep(for: .milliseconds(20))
         }
         let copied = board.changeCount
-        guard initial != copied, isActive() else { throw SelectionFailure.unavailable }
+        guard initial != copied, let items = board.pasteboardItems else {
+            try Task.checkCancellation()
+            throw SelectionFailure.unavailable
+        }
+        // Another app can copy while we wait for ⌘C. Never translate its text
+        // or replace that newer copy with our snapshot.
+        let attributed = items.filter { $0.types.contains(Self.sourceType) }
+        if let expectedSource {
+            guard attributed.allSatisfy({
+                $0.string(forType: Self.sourceType)?.caseInsensitiveCompare(expectedSource) == .orderedSame
+            }) else { throw SelectionFailure.unavailable }
+        }
+        let active = isActive()
+        guard active || (expectedSource != nil && !attributed.isEmpty) else { throw SelectionFailure.unavailable }
         defer {
             if board.changeCount == copied {
                 board.prepareForNewContents(with: .currentHostOnly)
                 if !original.isEmpty { board.writeObjects(original) }
             }
         }
-        guard let result = try safeItems(on: board).first?.string(forType: .string),
+        try Task.checkCancellation()
+        guard active, board.changeCount == copied,
+              let result = try safeItems(on: board).first?.string(forType: .string),
               !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              board.changeCount == copied else { throw SelectionFailure.unavailable }
+              board.changeCount == copied, isActive() else { throw SelectionFailure.unavailable }
         return result
     }
+
+    private static let sourceType = NSPasteboard.PasteboardType("org.nspasteboard.source")
 
     private func safeItems(on board: NSPasteboard) throws -> [NSPasteboardItem] {
         let sensitive: Set<String> = [
@@ -107,9 +126,8 @@ struct SelectionReader {
         guard !items.contains(where: { $0.types.contains { sensitive.contains($0.rawValue) } }) else {
             throw SelectionFailure.protected
         }
-        let sourceType = NSPasteboard.PasteboardType("org.nspasteboard.source")
-        for item in items where item.types.contains(sourceType) {
-            guard let source = item.string(forType: sourceType), !ignored(source) else {
+        for item in items where item.types.contains(Self.sourceType) {
+            guard let source = item.string(forType: Self.sourceType), !ignored(source) else {
                 throw SelectionFailure.ignored
             }
         }
