@@ -135,7 +135,11 @@ final class TranslationPreferences {
     ]
 
     static func name(_ tag: String) -> String {
-        Locale.current.localizedString(forIdentifier: tag) ?? tag
+        switch tag {
+        case "zh-Hans": localized("Chinese (Simplified)", "简体中文")
+        case "zh-Hant": localized("Chinese (Traditional)", "繁体中文")
+        default: Locale(identifier: Locale.preferredLanguages.first ?? "en").localizedString(forIdentifier: tag) ?? tag
+        }
     }
 }
 

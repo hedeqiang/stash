@@ -17,6 +17,7 @@ final class TranslationResult {
     private(set) var complete = false
     private(set) var failure: String?
     private(set) var fallback = false
+    private(set) var requestedDestination: String?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
 
@@ -42,6 +43,7 @@ final class TranslationResult {
             do {
                 do {
                     let engine = try preferences.engine(id: provider, system: local)
+                    requestedDestination = approved.destination
                     try await engine.translate(request) { [weak self] chunk in
                         if self?.fallback == false { append(chunk) }
                     }
@@ -81,13 +83,14 @@ final class TranslationResult {
         pending = false
         complete = false
         fallback = false
+        requestedDestination = nil
     }
 }
 
 @Observable @MainActor
 final class TranslationWorkspace {
     let preferences: TranslationPreferences
-    let result = TranslationResult()
+    let result: TranslationResult
     let comparison = TranslationResult()
     let isSelection: Bool
     private var automaticLanguage: String
@@ -105,9 +108,10 @@ final class TranslationWorkspace {
     private let onSave: (String, String) -> Void
     @ObservationIgnored private var speech: AVSpeechSynthesizer?
 
-    init(preferences: TranslationPreferences, text: String, isSelection: Bool,
+    init(preferences: TranslationPreferences, text: String, isSelection: Bool, local: TranslationEngine? = nil,
          onSave: @escaping (String, String) -> Void) {
         self.preferences = preferences
+        result = TranslationResult(local: local)
         automaticLanguage = TranslationRequest.detect(text)
         sourceText = text
         editing = text.isEmpty
@@ -156,6 +160,13 @@ final class TranslationWorkspace {
     func allow(_ choice: TranslationPreferences.Choice) {
         guard preferences.choices.contains(where: { $0.id == choice.id && $0.destination == choice.destination }) else { return }
         preferences.approve(choice)
+        request()
+    }
+
+    func choose(_ id: String) {
+        guard preferences.choices.contains(where: { $0.id == id }) else { return }
+        provider = id
+        if id == compareWith { compareWith = nil }
         request()
     }
 

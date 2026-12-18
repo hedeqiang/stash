@@ -6,79 +6,146 @@ struct TranslationCard: View {
     let paste: (String) -> Void
     let manage: (() -> Void)?
     let close: () -> Void
+    var screenshot = false
+    var showEngines: (() -> Void)?
+    var expandComparison: ((Bool) -> Void)?
     @FocusState private var focused: Bool
+    private typealias Style = TranslationStyle
 
     private var choices: [TranslationPreferences.Choice] { workspace.preferences.choices }
+    private var pending: Bool { workspace.result.pending || workspace.comparison.pending }
+    private var local: Bool { workspace.provider == "apple" && workspace.compareWith == nil }
+    private var title: String {
+        workspace.isSelection ? localized("Selection", "划词翻译") :
+            screenshot ? localized("Screen", "截图翻译") : localized("Input", "输入翻译")
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.horizontal, 14).frame(height: 46)
-            Divider()
-            source.padding(.horizontal, 16).padding(.vertical, 10)
+            header.padding(.leading, 16).padding(.trailing, 13).frame(height: 47).background(Style.panel)
+            Style.divider.frame(height: 1)
             if workspace.editing {
-                Text(localized("Return to translate · Shift-Return for a new line", "按回车翻译 · 按 Shift-回车换行"))
-                    .font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(.horizontal, 18)
+                editor
             } else if let choice = workspace.consent {
                 privacyPrompt(choice)
             } else {
-                HStack(alignment: .top, spacing: 12) {
-                    column(workspace.result, provider: workspace.provider)
-                    if let second = workspace.compareWith {
-                        Divider()
-                        column(workspace.comparison, provider: second)
+                VStack(alignment: .leading, spacing: 12) {
+                    source
+                    HStack(alignment: .top, spacing: 12) {
+                        column(workspace.result, provider: workspace.provider)
+                        if let second = workspace.compareWith {
+                            Style.border.frame(width: 1)
+                            column(workspace.comparison, provider: second)
+                        }
                     }
-                }.padding(.horizontal, 16).padding(.bottom, 10)
+                }.padding(.horizontal, 17).padding(.top, 14).padding(.bottom, 9)
             }
-            Divider()
-            footer.padding(.horizontal, 14).frame(height: 48)
+            Style.divider.frame(height: 1)
+            footer.padding(.leading, 17).padding(.trailing, 9).frame(height: 43)
         }
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.14)))
+        .background(Style.base)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.white.opacity(0.09)))
+        .foregroundStyle(Style.label)
         .controlSize(.small)
-        .tint(Color(red: 0.86, green: 0.32, blue: 0.12))
+        .tint(Style.accent)
+        .environment(\.colorScheme, .dark)
         .onAppear { focused = workspace.editing }
         .onChange(of: workspace.editing) { focused = workspace.editing }
+        .onChange(of: workspace.compareWith != nil) { expandComparison?(workspace.compareWith != nil) }
+        .contextMenu { actions }
     }
 
     private var header: some View {
-        HStack(spacing: 9) {
-            Image(systemName: "translate").foregroundStyle(.orange).accessibilityHidden(true)
-            Text(workspace.isSelection ? localized("Selection", "划词翻译") : localized("Translate", "翻译")).bold()
-            languageMenu(input: true)
-            Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityHidden(true)
-            languageMenu(input: false)
-            Spacer(minLength: 0)
+        HStack(spacing: 10) {
             Menu {
-                ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
+                actions
+            } label: {
+                HStack(spacing: 9) {
+                    ZStack {
+                        Text("文").font(.system(size: 8, weight: .semibold)).offset(x: -3, y: -2)
+                        Text("A").font(.system(size: 9, weight: .semibold)).offset(x: 3, y: 3)
+                    }.frame(width: 14, height: 14).foregroundStyle(Style.emphasis).accessibilityHidden(true)
+                    Text(title).font(.system(size: 13, weight: .semibold))
+                }
+            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .help(localized("Edit, read aloud or compare translations", "编辑、朗读或对比译文"))
+            HStack(spacing: 9) {
+                languageMenu(input: true)
+                Image(systemName: "arrow.right").font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Style.muted)
+                languageMenu(input: false)
+            }
+            .padding(.horizontal, 11).frame(height: 28)
+            .background(Style.control, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Style.border))
+            .layoutPriority(1)
+            if workspace.source.isEmpty && !workspace.sourceText.isEmpty {
+                Text(localized("Auto-detected", "自动检测")).font(.system(size: 12)).foregroundStyle(Style.muted)
+            }
+            Spacer(minLength: 0)
+            if let showEngines {
+                Button(action: showEngines) { engineLabel }.buttonStyle(.plain)
+                    .accessibilityLabel(localized("Change translation service", "切换翻译服务"))
+            } else {
+                Menu {
+                    ForEach(choices) { choice in Button(choice.name) { workspace.choose(choice.id) } }
+                    if let manage { Button(localized("Manage services…", "管理服务…")) { close(); manage() } }
+                } label: { engineLabel }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            }
+        }.lineLimit(1)
+    }
+
+    private var engineLabel: some View {
+        HStack(spacing: 7) {
+            Circle().fill(workspace.result.failure != nil ? Style.warning : Style.ready).frame(width: 7, height: 7)
+            Text(workspace.provider == "apple" ? "Apple" : name(workspace.provider))
+                .font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
+            Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(Style.muted)
+        }
+        .padding(.horizontal, 11).frame(minWidth: 85, maxWidth: 138).fixedSize(horizontal: true, vertical: false)
+        .frame(height: 26)
+        .background(Style.control, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Style.border))
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var actions: some View {
+        if !workspace.editing {
+            Button(localized("Edit text", "编辑原文")) { workspace.reset(); workspace.editing = true }
+            Button(localized("Read original or stop", "朗读原文或停止")) {
+                workspace.speak(workspace.sourceText, language: workspace.detected)
+            }
+            if workspace.result.complete {
+                Button(localized("Read translation or stop", "朗读译文或停止")) {
+                    workspace.speak(workspace.result.text, language: workspace.destination)
+                }
+            }
+            Divider()
+        }
+        if !local {
+            Menu(localized("Mode", "模式")) {
+                ForEach(Prompt.allCases, id: \.self) { mode in
                     Button {
-                        workspace.provider = choice.id
-                        if choice.id == workspace.compareWith { workspace.compareWith = nil }
+                        workspace.prompt = mode
                         workspace.request()
                     } label: {
-                        if workspace.provider == choice.id { Label(choice.name, systemImage: "checkmark") }
-                        else { Text(choice.name) }
-                    }
-                    .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1)))) : nil)
-                }
-                if choices.count > 1 {
-                    Menu(localized("Compare with", "对比译文")) {
-                        Button(localized("Off", "关闭")) { workspace.compareWith = nil; workspace.request() }
-                        ForEach(choices.filter { $0.id != workspace.provider }) { choice in
-                            Button(choice.name) { workspace.compareWith = choice.id; workspace.request() }
-                        }
+                        if workspace.prompt == mode { Label(mode.title, systemImage: "checkmark") }
+                        else { Text(mode.title) }
                     }
                 }
-                if let manage {
-                    Divider()
-                    Button(localized("Manage services…", "管理服务…")) { close(); manage() }
+            }
+        }
+        if choices.count > 1 {
+            Menu(localized("Compare with", "对比译文")) {
+                Button(localized("Off", "关闭")) { workspace.compareWith = nil; workspace.request() }
+                ForEach(choices.filter { $0.id != workspace.provider }) { choice in
+                    Button(choice.name) { workspace.compareWith = choice.id; workspace.request() }
                 }
-            } label: {
-                Text(name(workspace.provider)).lineLimit(1)
-            }.fixedSize(horizontal: false, vertical: true).frame(maxWidth: 135)
-            icon("xmark", localized("Close", "关闭"), close).keyboardShortcut(.cancelAction)
-        }.lineLimit(1)
+            }
+        }
+        if let manage { Button(localized("Manage services…", "管理服务…")) { close(); manage() } }
+        Button(localized("Close", "关闭")) { close() }.keyboardShortcut(.cancelAction)
     }
 
     private func languageMenu(input: Bool) -> some View {
@@ -93,9 +160,9 @@ struct TranslationCard: View {
         } label: {
             Text(input && current.isEmpty && workspace.sourceText.isEmpty ?
                  localized("Detect", "自动检测") : TranslationPreferences.name(actual))
+                .font(.system(size: 12))
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel(input ? localized("Source language", "原文语言") : localized("Target language", "目标语言"))
         .help(current.isEmpty ? localized("Automatic", "自动") : TranslationPreferences.name(current))
     }
@@ -105,76 +172,75 @@ struct TranslationCard: View {
         workspace.request()
     }
 
-    @ViewBuilder private var source: some View {
-        if workspace.editing {
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: 8) {
             TextField(localized("Enter or paste text", "输入或粘贴文字"), text: $workspace.sourceText, axis: .vertical)
-                .lineLimit(3...5)
-                .textFieldStyle(.plain)
-                .font(.system(size: 15))
-                .padding(10)
-                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 9))
-                .focused($focused)
-                .onSubmit { workspace.request() }
-        } else {
-            HStack(alignment: .top, spacing: 10) {
-                Capsule().fill(.secondary.opacity(0.45)).frame(width: 3)
-                ScrollView {
-                    Text(workspace.sourceText).frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled).lineSpacing(4)
-                }
-                icon("speaker.wave.2", localized("Read original or stop", "朗读原文或停止")) {
-                    workspace.speak(workspace.sourceText, language: workspace.detected)
-                }
-                icon("pencil", localized("Edit text", "编辑原文")) {
-                    workspace.reset()
-                    workspace.editing = true
-                }
-            }.foregroundStyle(.secondary).frame(height: 65)
-        }
+                .lineLimit(3...4).textFieldStyle(.plain).font(.system(size: 15))
+                .padding(9).background(Style.control, in: RoundedRectangle(cornerRadius: 8))
+                .focused($focused).onSubmit { workspace.request() }
+            Text(localized("Return to translate · Shift-Return for a new line", "按回车翻译 · 按 Shift-回车换行"))
+                .font(.system(size: 12)).foregroundStyle(Style.muted)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 16).padding(.vertical, 11)
+    }
+
+    private var source: some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(Style.muted.opacity(0.3)).frame(width: 2)
+            ScrollView {
+                Text(workspace.sourceText)
+                    .font(.system(size: 12.2)).tracking(-0.17).lineSpacing(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }.foregroundStyle(Style.muted).frame(height: 38)
     }
 
     private func column(_ lane: TranslationResult, provider: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             if workspace.compareWith != nil {
-                Text(name(provider)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                HStack {
+                    Text(name(provider)).font(.caption.weight(.semibold)).foregroundStyle(Style.muted).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if lane.complete {
+                        icon("speaker.wave.2", localized("Read translation or stop", "朗读译文或停止"), size: 20) {
+                            workspace.speak(lane.text, language: workspace.destination)
+                        }
+                        if lane === workspace.comparison {
+                            icon("tray", localized("Save to Shelf", "保存至 Shelf"), size: 20) { workspace.save(lane.text) }
+                            icon("square.on.square", localized("Copy translation", "复制译文"), size: 20) { copyResult(lane) }
+                            icon("arrow.left.arrow.right", localized("Paste second translation", "粘贴第二个译文"), size: 20) {
+                                paste(lane.text)
+                            }
+                        }
+                    }
+                }.frame(height: 20)
             }
             ScrollView {
                 if let failure = lane.failure {
-                    Text(failure).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(failure).font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading)
+                } else if lane.pending && lane.text.isEmpty {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(lane.system?.job?.needsDownload == true ? localized("Allow the language pack download", "请确认下载语言包") :
+                                localized("Translating…", "正在翻译…")).font(.system(size: 13)).foregroundStyle(Style.muted)
+                        Spacer()
+                    }
                 } else {
-                    Text(lane.text).font(.system(size: 17, weight: .medium)).lineSpacing(5)
+                    Text(lane.text).font(.system(size: 16)).lineSpacing(7)
                         .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            HStack {
-                if lane.pending {
-                    ProgressView().controlSize(.small)
-                    Text(lane.system?.job?.needsDownload == true ? localized("Allow the language pack download", "请确认下载语言包") :
-                            localized("Translating…", "正在翻译…")).foregroundStyle(.secondary)
-                }
-                if lane.fallback { Text(localized("Using Apple fallback", "已退回系统翻译")).foregroundStyle(.secondary) }
-                Spacer()
-                if lane.complete {
-                    icon("speaker.wave.2", localized("Read translation or stop", "朗读译文或停止")) {
-                        workspace.speak(lane.text, language: workspace.destination)
-                    }
-                    icon("tray.and.arrow.down", localized("Save to Shelf", "保存至 Shelf")) { workspace.save(lane.text) }
-                    icon("doc.on.doc", localized("Copy translation", "复制译文")) {
-                        copy(lane.text)
-                        workspace.notice = localized("Copied", "已复制")
-                    }
-                    if lane === workspace.comparison {
-                        icon("return", localized("Paste second translation", "粘贴第二个译文")) { paste(lane.text) }
-                    }
-                }
-            }.font(.caption)
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background { lane.system?.sessionView }
     }
 
     private func privacyPrompt(_ choice: TranslationPreferences.Choice) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(localized("Send text to \(choice.name)?", "允许向 \(choice.name) 发送原文？")).font(.headline)
+        VStack(alignment: .leading, spacing: 7) {
+            Text(localized("Send text to \(choice.name)?", "允许向 \(choice.name) 发送原文？"))
+                .font(.headline).lineLimit(1)
             ScrollView {
                 Text(localized("The service receives your text, language pair and instruction. Destination: ",
                                "服务会收到原文、语言对和提示词。发送至 ") + (choice.destination ?? ""))
@@ -182,55 +248,240 @@ struct TranslationCard: View {
             }
             HStack {
                 Button(localized("Use Apple instead", "使用系统翻译")) {
-                    workspace.provider = "apple"
                     workspace.compareWith = nil
-                    workspace.request()
-                }
+                    workspace.choose("apple")
+                }.buttonStyle(ServiceButton())
                 Button(localized("Allow this service", "允许此服务")) { workspace.allow(choice) }
+                    .buttonStyle(ServiceButton(prominent: true))
             }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(16)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12)
     }
 
     private var footer: some View {
-        HStack(spacing: 10) {
-            Image(systemName: workspace.provider == "apple" && workspace.compareWith == nil ? "lock" : "network")
-                .foregroundStyle(.secondary).accessibilityHidden(true)
-            Text(workspace.notice ?? privacyStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        HStack(spacing: 2) {
+            let status = workspace.notice ?? privacyStatus
+            Circle().fill(pending || workspace.result.failure != nil ? Style.warning : local ? Style.ready : Style.emphasis)
+                .frame(width: 7, height: 7).padding(.trailing, 8)
+            Text(status).font(.system(size: 12)).foregroundStyle(Style.muted).lineLimit(2)
+                .truncationMode(.middle).help(status)
             Spacer(minLength: 0)
-            if workspace.provider != "apple" || workspace.compareWith != nil {
-                Menu(workspace.prompt.title) {
-                    ForEach(Prompt.allCases, id: \.self) { mode in
-                        Button(mode.title) { workspace.prompt = mode; workspace.request() }
-                    }
-                }.fixedSize()
-            }
-            if workspace.result.pending || workspace.comparison.pending {
-                Button(localized("Cancel", "取消")) { workspace.reset() }
+            if pending {
+                Button(localized("Cancel", "取消")) { workspace.reset() }.buttonStyle(ServiceButton())
             } else if workspace.result.complete {
-                Button(workspace.isSelection ? localized("Replace ↵", "替换 ↵") : localized("Paste ↵", "粘贴 ↵")) {
-                    paste(workspace.result.text)
-                }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).controlSize(.regular)
+                icon("arrow.left.arrow.right", workspace.isSelection ? localized("Replace ↵", "替换 ↵") : localized("Paste ↵", "粘贴 ↵"),
+                     highlighted: true) { paste(workspace.result.text) }.keyboardShortcut(.defaultAction)
+                icon("square.on.square", localized("Copy translation", "复制译文")) { copyResult(workspace.result) }
+                icon("tray", localized("Save to Shelf", "保存至 Shelf")) { workspace.save(workspace.result.text) }
             } else if workspace.consent == nil {
                 Button(localized("Translate ↵", "翻译 ↵")) { workspace.request() }
+                    .buttonStyle(ServiceButton(prominent: true))
                     .disabled(workspace.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).controlSize(.regular)
+                    .keyboardShortcut(.defaultAction)
             }
         }
     }
 
     private var privacyStatus: String {
-        if workspace.provider == "apple" && workspace.compareWith == nil {
-            return localized("On this Mac · Apple Translation", "系统翻译 · 仅在本机处理")
+        if local {
+            return workspace.result.complete ?
+                localized("Translated on this Mac. Nothing was sent anywhere.", "翻译已在本机完成，未向外部发送内容。") :
+                localized("On this Mac · Apple Translation", "系统翻译 · 仅在本机处理")
         }
-        return [workspace.provider, workspace.compareWith].compactMap { id in
-            choices.first { $0.id == id }?.destination
-        }.joined(separator: " · ")
+        var destinations = [workspace.result.requestedDestination, workspace.comparison.requestedDestination]
+            .compactMap { $0 }
+        if workspace.result.fallback || workspace.comparison.fallback {
+            destinations.insert(localized("Using Apple fallback", "已退回系统翻译"), at: 0)
+        } else if destinations.isEmpty {
+            destinations = [workspace.provider, workspace.compareWith].compactMap { id in
+                choices.first { $0.id == id }?.destination
+            }
+        }
+        return destinations.joined(separator: " · ")
     }
 
     private func name(_ id: String) -> String { choices.first { $0.id == id }?.name ?? id }
 
-    private func icon(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol).frame(width: 19, height: 18).contentShape(Rectangle()) }
-            .buttonStyle(.plain).help(title).accessibilityLabel(title)
+    private func copyResult(_ lane: TranslationResult) {
+        copy(lane.text)
+        workspace.notice = localized("Copied", "已复制")
+    }
+
+    private func icon(_ symbol: String, _ title: String, size: CGFloat = 30,
+                      highlighted: Bool = false, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Group {
+                if symbol == "arrow.left.arrow.right" {
+                    Path { path in
+                        path.move(to: CGPoint(x: 1, y: 3))
+                        path.addLine(to: CGPoint(x: 10, y: 3))
+                        path.addLine(to: CGPoint(x: 8, y: 1))
+                        path.move(to: CGPoint(x: 12, y: 10))
+                        path.addLine(to: CGPoint(x: 3, y: 10))
+                        path.addLine(to: CGPoint(x: 5, y: 12))
+                    }.stroke(style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
+                        .frame(width: 13, height: 13)
+                } else {
+                    Image(systemName: symbol).font(.system(size: size == 30 ? 12 : 11, weight: .medium))
+                }
+            }
+                .foregroundStyle(highlighted ? Style.emphasis : Style.muted)
+                .frame(width: size, height: size)
+                .background(highlighted ? Style.accent.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help(title).accessibilityLabel(title)
+    }
+}
+
+enum TranslationMode: Int, CaseIterable {
+    case selection, screenshot, input
+    var title: String {
+        switch self {
+        case .selection: localized("Selection", "划词翻译")
+        case .screenshot: localized("Screen", "截图翻译")
+        case .input: localized("Input", "输入翻译")
+        }
+    }
+    var symbol: String { ["textformat", "viewfinder", "keyboard"][rawValue] }
+}
+
+struct TranslationModeBar: View {
+    let mode: TranslationMode
+    let shortcuts: [String]
+    let switchMode: (TranslationMode) -> Void
+    let manage: (() -> Void)?
+    private typealias Style = TranslationStyle
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(TranslationMode.allCases, id: \.rawValue) { item in
+                Button { switchMode(item) } label: {
+                    Group {
+                        if item == .selection { Text("T").font(.system(size: 16, weight: .medium)) }
+                        else { Image(systemName: item.symbol).font(.system(size: 13)) }
+                    }
+                    .frame(width: 36, height: 36)
+                    .background(item == mode ? Style.accent : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+                    .contentShape(Rectangle())
+                }.help(item.title + "  " + shortcut(item))
+                    .accessibilityLabel(item.title)
+                    .accessibilityAddTraits(item == mode ? .isSelected : [])
+            }
+            HStack(spacing: 5) {
+                Text(mode.title)
+                Text(shortcut(mode)).foregroundStyle(Style.muted)
+            }.lineLimit(1).font(.system(size: 12)).padding(.horizontal, 9)
+            if let manage {
+                Style.border.frame(width: 1, height: 22)
+                Button(action: manage) {
+                    Image(systemName: "slider.horizontal.3").font(.system(size: 13))
+                        .frame(width: 36, height: 36).contentShape(Rectangle())
+                }.help(localized("Manage services…", "管理服务…"))
+                    .accessibilityLabel(localized("Manage services", "管理服务"))
+            }
+        }
+        .padding(6).buttonStyle(.plain).foregroundStyle(Style.label)
+        .background(Style.base, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Style.border))
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func shortcut(_ item: TranslationMode) -> String {
+        shortcuts.indices.contains(item.rawValue) ? shortcuts[item.rawValue] : ""
+    }
+}
+
+/// Display unavailable services without adding them to the keyboard shortcut order.
+@Observable @MainActor
+final class EngineMenuState {
+    struct Row: Identifiable {
+        let id: String
+        let name: String
+        let detail: String
+        let enabled: Bool
+    }
+
+    let rows: [Row]
+    let current: String
+    var focus: Int
+    let enabledCount: Int
+
+    init(_ workspace: TranslationWorkspace) {
+        let prefs = workspace.preferences
+        let choices = prefs.choices
+        current = workspace.provider
+        focus = choices.firstIndex { $0.id == workspace.provider } ?? 0
+        enabledCount = choices.count
+        rows = choices.map { choice in
+            let service = prefs.options.services.first { $0.id == choice.id }
+            let detail: String
+            if choice.id == "apple" { detail = localized("On this Mac · offline", "在此 Mac 上 · 离线") }
+            else if let service {
+                detail = service.preset == nil ? [service.model, try? service.endpoint().host].compactMap { $0 }.joined(separator: " · ") :
+                    service.model
+            } else { detail = choice.destination ?? "" }
+            return Row(id: choice.id, name: choice.name, detail: detail, enabled: true)
+        } + prefs.options.services.filter { !$0.enabled || $0.model.isEmpty }.map { service in
+            Row(id: service.id, name: service.name,
+                detail: service.status + localized(" · set up in Settings", " · 前往设置"), enabled: false)
+        }
+    }
+}
+
+struct TranslationEngineMenu: View {
+    let menu: EngineMenuState
+    let choose: (String) -> Void
+    let manage: (() -> Void)?
+    private typealias Style = TranslationStyle
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(Array(menu.rows.enumerated()), id: \.element.id) { index, row in
+                            Button { choose(row.id) } label: {
+                                HStack(spacing: 10) {
+                                    ServiceIcon(id: row.id, name: row.name, size: 22)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(row.name).font(.system(size: 13))
+                                        Text(row.detail).font(.system(size: 11))
+                                            .foregroundStyle(row.enabled ? Style.muted : Style.warning)
+                                    }.lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    if row.id == menu.current {
+                                        Image(systemName: "checkmark").font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(Style.emphasis)
+                                    }
+                                    if row.enabled && index < 9 {
+                                        Text("⌘\(index + 1)").font(.system(size: 11)).foregroundStyle(Style.dim)
+                                            .frame(width: 24)
+                                    }
+                                }.padding(.horizontal, 8).frame(height: 41)
+                                    .background(index == menu.focus ? Style.selected : Color.clear,
+                                                in: RoundedRectangle(cornerRadius: 7))
+                                    .contentShape(Rectangle())
+                            }
+                            .id(index).disabled(!row.enabled)
+                            .onHover { if $0 && row.enabled { menu.focus = index } }
+                            .accessibilityAddTraits(menu.current == row.id ? .isSelected : [])
+                        }
+                    }
+                }.onAppear { reader.scrollTo(menu.focus) }
+                    .onChange(of: menu.focus) { reader.scrollTo(menu.focus) }
+            }
+            if let manage {
+                Style.border.frame(height: 1).padding(.vertical, 4)
+                Button(action: manage) {
+                    HStack(spacing: 11) {
+                        Image(systemName: "slider.horizontal.3").foregroundStyle(Style.muted)
+                        Text(localized("Manage services…", "管理服务…"))
+                        Spacer()
+                    }.font(.system(size: 13)).padding(.horizontal, 9).frame(height: 32).contentShape(Rectangle())
+                }
+            }
+        }.padding(6).buttonStyle(.plain).foregroundStyle(Style.label)
+            .background(Style.panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Style.border))
+            .environment(\.colorScheme, .dark)
     }
 }

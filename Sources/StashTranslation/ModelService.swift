@@ -23,12 +23,22 @@ struct ModelService: Codable, Identifiable, Equatable, Sendable {
 
     var preset: ModelService? { Self.presets.first { $0.id == id } }
     var keyAccount: String { "\(id)|\(format.rawValue)|\(baseURL)" }
+    // Foundation versions differ in whether IPv6 hosts retain their brackets.
+    private static let localHosts: Set<String> = ["localhost", "127.0.0.1", "[::1]", "::1"]
+    var isLocal: Bool {
+        guard let host = try? endpoint().host?.lowercased() else { return false }
+        return Self.localHosts.contains(host)
+    }
+    var status: String {
+        if enabled && !model.isEmpty { return localized("Ready · ", "可用 · ") + model }
+        return model.isEmpty ? localized("Not configured", "未配置") : localized("Off", "已关闭")
+    }
 
     func endpoint() throws -> URL {
         guard let url = URL(string: baseURL, encodingInvalidCharacters: false),
               let host = url.host?.lowercased(), !host.isEmpty,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-              url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1", "[::1]"].contains(host))
+              url.scheme == "https" || (url.scheme == "http" && Self.localHosts.contains(host))
         else { throw TranslationFailure.invalidEndpoint }
         return url
     }

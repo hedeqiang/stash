@@ -10,10 +10,16 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     public var onPaste: (String, NSRunningApplication?) -> Void = { _, _ in }
     public var onCopy: (String) -> Void = { _ in }
     public var onManageServices: (() -> Void)?
+    public var onTranslateScreen: (() -> Void)?
+    public var shortcutLabels: () -> [String] = { ["⌥D", "⇧⌘T", "⌥⌘T"] }
     public var settingsView: some View { TranslationSettings(preferences: preferences) }
 
     private let preferences = TranslationPreferences()
     private var panel: TranslationPanel?
+    private var modeBar: NSPanel?
+    private var enginePopup: NSPanel?
+    private var engineMenu: EngineMenuState?
+    private var dismissalMonitor: Any?
     private var workspace: TranslationWorkspace?
     private var reading = false
 
@@ -28,8 +34,8 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         preferences.plugins.append(TranslationPlugin(id: identifier, name: name, privacyNotice: privacyNotice, engine: engine))
     }
 
-    public func open(text: String = "", target: NSRunningApplication? = nil) {
-        present(text, target: target ?? NSWorkspace.shared.frontmostApplication, selection: false)
+    public func open(text: String = "", target: NSRunningApplication? = nil, screenshot: Bool = false) {
+        present(text, target: target ?? NSWorkspace.shared.frontmostApplication, selection: false, screenshot: screenshot)
     }
 
     public func translateSelection() {
@@ -48,7 +54,8 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func present(_ text: String, target: NSRunningApplication?, selection: Bool, error: String? = nil) {
+    private func present(_ text: String, target: NSRunningApplication?, selection: Bool,
+                         screenshot: Bool = false, error: String? = nil) {
         close()
         let workspace = TranslationWorkspace(preferences: preferences, text: text, isSelection: selection, onSave: onSave)
         workspace.result.onTranslated = onTranslated
@@ -65,8 +72,10 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.isMovableByWindowBackground = true
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.title = localized("Translation", "翻译")
-        panel.contentView = NSHostingView(rootView: TranslationCard(
+        panel.handleKey = { [weak self] event in self?.handleKey(event) == true }
+        let host = NSHostingView(rootView: TranslationCard(
             workspace: workspace,
             copy: onCopy,
             paste: { [weak self] output in
@@ -74,16 +83,149 @@ public final class TranslationController: NSObject, NSWindowDelegate {
                 self?.onPaste(output, target)
             },
             manage: onManageServices,
-            close: { [weak self] in self?.close() }
+            close: { [weak self] in self?.close() },
+            screenshot: screenshot,
+            showEngines: { [weak self] in self?.toggleEngines() },
+            expandComparison: { [weak self] in self?.setComparison($0) }
         ))
+        host.sizingOptions = []
+        panel.contentView = host
         let pointer = NSEvent.mouseLocation
         let frame = (NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main)?.visibleFrame ?? .zero
-        let size = NSSize(width: min(620, max(480, frame.width - 24)), height: min(306, max(290, frame.height - 24)))
+        let size = Self.panelSize(on: frame, comparing: false)
         panel.setContentSize(size)
         panel.setFrameOrigin(Self.origin(pointer: pointer, size: size, screen: frame))
         self.panel = panel
         panel.makeKeyAndOrderFront(nil)
+        showModes(selection ? .selection : screenshot ? .screenshot : .input, on: frame, target: target)
         if !text.isEmpty { workspace.request() }
+    }
+
+    private var manage: (() -> Void)? {
+        guard let open = onManageServices else { return nil }
+        return { [weak self] in self?.close(); open() }
+    }
+
+    static func panelSize(on screen: NSRect, comparing: Bool) -> NSSize {
+        NSSize(width: min(comparing ? 760 : 562, max(480, screen.width - 24)),
+               height: min(comparing ? 328 : 222, max(222, screen.height - 24)))
+    }
+
+    private func setComparison(_ enabled: Bool) {
+        guard let panel, let screen = panel.screen?.visibleFrame else { return }
+        let size = Self.panelSize(on: screen, comparing: enabled)
+        let x = min(screen.maxX - size.width, max(screen.minX, panel.frame.midX - size.width / 2))
+        let y = min(screen.maxY - size.height, max(screen.minY, panel.frame.maxY - size.height))
+        panel.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: size), display: true)
+        if let bar = modeBar {
+            bar.setFrameOrigin(Self.modeBarOrigin(frame: panel.frame, size: bar.frame.size, on: screen))
+        }
+    }
+
+    static func modeBarOrigin(frame: NSRect, size: NSSize, on screen: NSRect) -> NSPoint {
+        var origin = NSPoint(x: screen.midX - size.width / 2, y: screen.minY + 22)
+        if frame.intersects(NSRect(origin: origin, size: size)) {
+            origin.y = min(screen.maxY - size.height, frame.maxY + 14)
+        }
+        return origin
+    }
+
+    private func showModes(_ mode: TranslationMode, on screen: NSRect, target: NSRunningApplication?) {
+        let view = TranslationModeBar(mode: mode, shortcuts: shortcutLabels(), switchMode: { [weak self] next in
+            guard let self, next != mode else { return }
+            switch next {
+            case .selection: self.close(); self.translateSelection()
+            case .screenshot:
+                guard let start = self.onTranslateScreen else { return }
+                self.close()
+                start()
+            case .input: self.open(target: target)
+            }
+        }, manage: manage)
+        let bar = auxiliary(view)
+        bar.setFrameOrigin(Self.modeBarOrigin(frame: panel?.frame ?? .zero, size: bar.frame.size, on: screen))
+        modeBar = bar
+        bar.orderFront(nil)
+    }
+
+    private func auxiliary<Content: View>(_ content: Content, size: NSSize? = nil) -> NSPanel {
+        let window = NSPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless],
+                             backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: content)
+        let contentSize = size ?? host.fittingSize
+        host.sizingOptions = []
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        window.setContentSize(contentSize)
+        window.level = .floating
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = true
+        window.hidesOnDeactivate = false
+        window.becomesKeyOnlyIfNeeded = true
+        return window
+    }
+
+    private func toggleEngines() {
+        guard enginePopup == nil else { dismissEngines(); return }
+        guard let panel, let workspace, let screen = panel.screen?.visibleFrame else { return }
+        let menu = EngineMenuState(workspace)
+        let view = TranslationEngineMenu(menu: menu, choose: { [weak self] id in
+            self?.dismissEngines()
+            self?.workspace?.choose(id)
+        }, manage: manage)
+        let height = CGFloat(min(8, menu.rows.count) * 41 + 12 + (manage == nil ? 0 : 41))
+        let size = NSSize(width: 314, height: min(height, screen.height))
+        let popup = auxiliary(view, size: size)
+        let below = panel.frame.maxY - 43 - size.height
+        let y = below >= screen.minY ? below : min(screen.maxY - size.height, panel.frame.maxY + 4)
+        popup.setFrameOrigin(NSPoint(x: panel.frame.maxX - size.width - 11, y: y))
+        engineMenu = menu
+        enginePopup = popup
+        panel.addChildWindow(popup, ordered: .above)
+        popup.orderFront(nil)
+        dismissalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, event.window !== self.enginePopup else { return event }
+            if event.window === self.panel, let parent = self.panel,
+               event.locationInWindow.y > parent.frame.height - 46,
+               event.locationInWindow.x > parent.frame.width - 145 { return event }
+            self.dismissEngines()
+            return event
+        }
+    }
+
+    private func dismissEngines() {
+        if let monitor = dismissalMonitor { NSEvent.removeMonitor(monitor) }
+        dismissalMonitor = nil
+        if let popup = enginePopup {
+            panel?.removeChildWindow(popup)
+            popup.close()
+        }
+        enginePopup = nil
+        engineMenu = nil
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        if let workspace, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           let key = event.charactersIgnoringModifiers, let index = Int(key), (1...9).contains(index),
+           index <= workspace.preferences.choices.count {
+            dismissEngines()
+            workspace.choose(workspace.preferences.choices[index - 1].id)
+            return true
+        }
+        guard let menu = engineMenu else { return false }
+        switch event.keyCode {
+        case 53: dismissEngines()
+        case 125: menu.focus = (menu.focus + 1) % menu.enabledCount
+        case 126: menu.focus = (menu.focus + menu.enabledCount - 1) % menu.enabledCount
+        case 36, 76:
+            dismissEngines()
+            workspace?.choose(menu.rows[menu.focus].id)
+        default: return false
+        }
+        return true
     }
 
     static func origin(pointer: NSPoint, size: NSSize, screen: NSRect) -> NSPoint {
@@ -97,18 +239,27 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     }
 
     public func windowWillClose(_ notification: Notification) {
+        dismissEngines()
+        modeBar?.close()
+        modeBar = nil
         workspace?.reset()
         workspace = nil
         panel = nil
     }
+
+    public func windowDidResignKey(_ notification: Notification) {
+        if enginePopup?.isKeyWindow != true { dismissEngines() }
+    }
 }
 
 private final class TranslationPanel: NSPanel {
+    var handleKey: ((NSEvent) -> Bool)?
     override var canBecomeKey: Bool { true }
 
     override func cancelOperation(_ sender: Any?) { close() }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleKey?(event) == true { return true }
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            let editor = firstResponder as? NSTextView {
             switch event.charactersIgnoringModifiers {
@@ -122,5 +273,9 @@ private final class TranslationPanel: NSPanel {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if handleKey?(event) != true { super.keyDown(with: event) }
     }
 }

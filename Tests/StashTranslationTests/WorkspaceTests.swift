@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import StashTranslation
 
@@ -163,6 +164,123 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     for _ in 0..<40 where lane.pending { await Task.yield() }
     #expect(lane.complete)
     #expect(lane.fallback)
+    #expect(lane.requestedDestination == "Local")
     #expect(lane.text == "local result")
     #expect(saves == ["local result"])
+}
+
+@MainActor @Test func menuShortcutsSkipDisabledServicesAndRespectConsent() async throws {
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let plugin = SyntheticEngine()
+    let preferences = configured(plugin, suite: suite)
+    let local = SyntheticEngine()
+    let workspace = TranslationWorkspace(preferences: preferences, text: "Good morning!", isSelection: true,
+                                         local: local, onSave: { _, _ in })
+    let menu = EngineMenuState(workspace)
+    #expect(menu.rows.prefix(menu.enabledCount).map(\.id) == ["apple", "first", "second"])
+    #expect(menu.rows.dropFirst(menu.enabledCount).allSatisfy { !$0.enabled })
+    #expect(menu.focus == 1)
+    workspace.choose("openai")
+    #expect(workspace.provider == "first")
+    workspace.compareWith = "second"
+    workspace.choose("second")
+    #expect(workspace.compareWith == nil)
+    #expect(workspace.consent?.id == "second")
+    #expect(plugin.requests.isEmpty)
+    workspace.choose("apple")
+    #expect(workspace.consent == nil)
+    for _ in 0..<40 where workspace.result.pending { await Task.yield() }
+    #expect(workspace.result.complete)
+    #expect(local.requests.count == 1)
+    #expect(plugin.requests.isEmpty)
+    #expect(workspace.result.requestedDestination == nil)
+    workspace.choose("first")
+    workspace.allow(try #require(workspace.consent))
+    for _ in 0..<40 where workspace.result.pending { await Task.yield() }
+    #expect(plugin.requests.count == 1)
+    preferences.plugins[0] = TranslationPlugin(id: "first", name: "First", privacyNotice: "Changed", engine: plugin)
+    #expect(workspace.result.requestedDestination == "Local")
+    workspace.choose("first")
+    #expect(workspace.consent?.destination == "Changed")
+    #expect(workspace.result.requestedDestination == nil)
+}
+
+@Test func serviceGroupingUsesTheActualEndpoint() {
+    var service = ModelService.presets[0]
+    #expect(!service.isLocal)
+    for url in ["http://localhost:11434/v1", "http://127.0.0.1:9000", "http://[::1]/v1"] {
+        service.baseURL = url
+        #expect(service.isLocal)
+    }
+    service.baseURL = "https://localhost.example.invalid"
+    #expect(!service.isLocal)
+}
+
+@MainActor @Test func comparisonExpandsWithoutCoveringTheModeBar() {
+    let screen = NSRect(x: -1280, y: -500, width: 1280, height: 700)
+    let compact = TranslationController.panelSize(on: screen, comparing: false)
+    #expect(compact == NSSize(width: 562, height: 222))
+    let expanded = TranslationController.panelSize(on: screen, comparing: true)
+    #expect(expanded.height > compact.height)
+    let panel = NSRect(origin: screen.origin, size: expanded)
+    let size = NSSize(width: 269, height: 48)
+    let origin = TranslationController.modeBarOrigin(frame: panel, size: size, on: screen)
+    let bar = NSRect(origin: origin, size: size)
+    #expect(screen.contains(bar))
+    #expect(!panel.intersects(bar))
+}
+
+/// Reproducible mock UI for release media. No real service, language pack or user settings.
+@MainActor @Test func translationInterfacePreviews() async throws {
+    guard let path = ProcessInfo.processInfo.environment["STASH_SNAPSHOTS"], !path.isEmpty else { return }
+    _ = NSApplication.shared
+    final class PreviewEngine: TranslationEngine {
+        let output: String
+        init(_ output: String) { self.output = output }
+        func translate(_ request: TranslationRequest, receive: @escaping @MainActor (String) -> Void) async throws {
+            receive(output)
+        }
+    }
+
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let prefs = TranslationPreferences(defaults: UserDefaults(suiteName: suite)!)
+    let sample = PreviewEngine("重新联网后，离线编辑会自动合并。如果两个人修改了同一行，以较新的修改为准，较早的修改会保留在版本历史中。")
+    let alternative = PreviewEngine("恢复连接时，系统会自动合并离线编辑。若两人都改动了同一行，最新改动生效，旧版本保留在版本历史中。")
+    prefs.plugins = [TranslationPlugin(id: "sample", name: "Demo", privacyNotice: "Local sample", engine: alternative)]
+    prefs.options.enabledPlugins = ["sample"]
+    let workspace = TranslationWorkspace(preferences: prefs,
+        text: "Offline edits now merge automatically when you reconnect. If two people changed the same line, the newer edit wins and the older one is kept in version history.",
+        isSelection: true, local: sample, onSave: { _, _ in })
+    let directory = URL(fileURLWithPath: path, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    for comparing in [false, true] {
+        workspace.compareWith = comparing ? "sample" : nil
+        workspace.request()
+        if comparing { workspace.allow(try #require(workspace.consent)) }
+        for _ in 0..<40 where workspace.result.pending || workspace.comparison.pending { await Task.yield() }
+        try #require(workspace.result.complete)
+        if comparing { try #require(workspace.comparison.complete) }
+        let card = TranslationCard(workspace: workspace, copy: { _ in }, paste: { _ in }, manage: {}, close: {},
+                                   showEngines: {})
+        let size = TranslationController.panelSize(on: CGRect(x: 0, y: 0, width: 1440, height: 900), comparing: comparing)
+        let host = NSHostingView(rootView: card.frame(width: size.width, height: size.height))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(120))
+        host.layoutSubtreeIfNeeded()
+        try #require(!window.isVisible)
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        try png.write(to: directory.appendingPathComponent(comparing ? "TranslationCompare.png" : "Translation.png"), options: .atomic)
+    }
 }
