@@ -35,7 +35,11 @@ extension Kind {
 
 extension Entry {
     var displayTitle: String {
-        if kind == .file { return URL(fileURLWithPath: title).lastPathComponent }
+        if kind == .file {
+            let name = URL(fileURLWithPath: title).lastPathComponent
+            let count = text.split(whereSeparator: \.isNewline).count
+            return count > 1 ? "\(count)" + L(" files · ", " 个文件 · ") + name : name
+        }
         if kind == .link, let url = URL(string: text), let host = url.host {
             let page = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
             return page.isEmpty || page == "/" ? host : page.replacingOccurrences(of: "-", with: " ").capitalized
@@ -268,7 +272,7 @@ struct Card: View {
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { model.act(.paste, item) }
             .simultaneousGesture(TapGesture().onEnded { choose() })
-            .onDrag { model.provider(item) }
+            .entryDrag(item, model: model)
             .contextMenu { ItemMenu(model: model, item: item, inLibrary: index == nil) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(item.kind.title) · \(item.title) · \(item.source)")

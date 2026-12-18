@@ -164,7 +164,7 @@ struct Library: View {
                 }
             }.frame(width: 60, height: 44).clipShape(RoundedRectangle(cornerRadius: 7))
             VStack(alignment: .leading, spacing: 4) {
-                Text(entry.title).lineLimit(1)
+                Text(entry.displayTitle).lineLimit(1)
                 Text(entry.kind.title + " · " + entry.source).foregroundStyle(entry.kind.tint)
             }
             Spacer()
@@ -176,7 +176,7 @@ struct Library: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(model.selection == entry.id || model.multi.contains(entry.id) ? [.isSelected, .isButton] : [.isButton])
             .accessibilityAction { model.chooseInLibrary(entry) }
-            .onDrag { model.provider(entry) }.contextMenu { ItemMenu(model: model, item: entry) }
+            .entryDrag(entry, model: model).contextMenu { ItemMenu(model: model, item: entry) }
     }
 }
 

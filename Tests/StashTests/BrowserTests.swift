@@ -107,3 +107,39 @@ import Testing
     model.acceptDrop(local, on: nil)
     #expect(try store.item(item.id)?.boards == [b.id])
 }
+
+@MainActor @Test func fileDragsPreserveEveryURLAndOneBoardMembership() throws {
+    try temporaryHistory { store in
+        let files = ["space name.txt", "图片 #2.png", "archive.zip"].map { store.root.appendingPathComponent($0) }
+        for file in files { try Data("Synthetic".utf8).write(to: file) }
+        let item = try store.insert(Entry(kind: .file, text: files.map(\.path).joined(separator: "\n"), source: "Finder"),
+                                    payload: JSONEncoder().encode(files))
+        let first = Board(name: "First", color: 0), second = Board(name: "Second", color: 1)
+        try store.save(first)
+        try store.save(second)
+        let model = Browser(store)
+        let writers = model.fileWriters(item)
+        #expect(writers.count == files.count)
+        #expect(writers.compactMap { $0.string(forType: .fileURL) } == files.map(\.absoluteString))
+        #expect(item.displayTitle.hasPrefix("3"))
+        let markers = writers.compactMap { $0.data(forType: .init(Browser.dragType)) }
+        #expect(markers.count == 1)
+        let token = try #require(markers.first)
+        Browser(store).acceptDrop(token, on: first)
+        #expect(try store.item(item.id)?.boards.isEmpty == true)
+        model.acceptDrop(token, on: first)
+        model.acceptDrop(token, on: second)
+        #expect(try store.item(item.id)?.boards == [first.id])
+        model.filter = .board(first.id)
+        let remove = try #require(model.fileWriters(item).first?.data(forType: .init(Browser.dragType)))
+        model.filter = .all
+        model.acceptDrop(remove, on: nil)
+        #expect(try store.item(item.id)?.boards.isEmpty == true)
+        let single = [files[0]]
+        try JSONEncoder().encode(single).write(to: store.url(item))
+        #expect(model.fileWriters(item).count == 1)
+        let remote = try #require(URL(string: "https://example.org/"))
+        try JSONEncoder().encode(single + [remote]).write(to: store.url(item))
+        #expect(model.fileWriters(item).isEmpty)
+    }
+}

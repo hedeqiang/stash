@@ -102,6 +102,8 @@ final class Browser: ObservableObject {
         let item: UUID
         let origin: UUID?
     }
+    private let fileSource = FileDragSource()
+    private var fileDrop: (token: Data, drag: Drag)?
     @Published var hasMore = false
     @Published var message = ""
     var library = false
@@ -223,22 +225,77 @@ final class Browser: ObservableObject {
     }
 
     func acceptDrop(_ data: Data, on board: Board?) {
+        if let pending = fileDrop, data == pending.token {
+            fileDrop = nil
+            drop(pending.drag.item, on: board, removing: pending.drag.origin)
+            return
+        }
         guard let drag = try? JSONDecoder().decode(Drag.self, from: data), drag.session == dragSession else { return }
         drop(drag.item, on: board, removing: drag.origin)
     }
 
-    func provider(_ item: Entry) -> NSItemProvider {
+    private func drag(for item: Entry) -> Drag {
         let origin: UUID?
         if case .board(let id) = filter { origin = id } else { origin = nil }
-        let drag = Drag(session: dragSession, item: item.id, origin: origin)
+        return Drag(session: dragSession, item: item.id, origin: origin)
+    }
+
+    /// AppKit represents each file in a group as a separate dragging item. Only an
+    /// opaque one-use token crosses the process boundary, never the board or session ID.
+    func fileWriters(_ item: Entry) -> [NSPasteboardItem] {
+        fileDrop = nil
+        guard item.kind == .file, let data = try? Data(contentsOf: store.url(item)),
+              let files = try? JSONDecoder().decode([URL].self, from: data),
+              !files.isEmpty, files.allSatisfy(\.isFileURL) else { return [] }
+        let token = Data(UUID().uuidString.utf8)
+        var writers = [NSPasteboardItem]()
+        for file in files {
+            let writer = NSPasteboardItem()
+            guard writer.setString(file.absoluteString, forType: .fileURL) else { return [] }
+            if writers.isEmpty {
+                guard writer.setData(token, forType: .init(Self.dragType)) else { return [] }
+            }
+            writers.append(writer)
+        }
+        fileDrop = (token, drag(for: item))
+        return writers
+    }
+
+    func dragFiles(_ item: Entry) {
+        guard !fileSource.active else { return }
+        guard let event = NSApp.currentEvent, event.type == .leftMouseDragged,
+              let view = event.window?.contentView else { return }
+        let writers = fileWriters(item)
+        guard !writers.isEmpty, let token = fileDrop?.token else {
+            failed(L("Unable to drag these files. Use Copy or Paste.", "无法拖出这些文件，请使用复制或粘贴。"))
+            return
+        }
+        let point = view.convert(event.locationInWindow, from: nil)
+        let rect = CGRect(x: point.x - 20, y: point.y - 20, width: 40, height: 40)
+        let icon = NSImage(systemSymbolName: "doc.fill", accessibilityDescription: Kind.file.title)
+        let items = writers.map { writer in
+            let dragging = NSDraggingItem(pasteboardWriter: writer)
+            dragging.setDraggingFrame(rect, contents: icon)
+            return dragging
+        }
+        fileSource.active = true
+        fileSource.ended = { [weak self] in
+            // SwiftUI may finish loading the board's representation after mouse-up.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                if self?.fileDrop?.token == token { self?.fileDrop = nil }
+            }
+        }
+        let session = view.beginDraggingSession(with: items, event: event, source: fileSource)
+        session.draggingFormation = .stack
+    }
+
+    func provider(_ item: Entry) -> NSItemProvider {
+        let drag = drag(for: item)
         let url = store.url(item)
         let provider: NSItemProvider
         if item.kind.isPicture || item.kind == .recording {
             provider = NSItemProvider(contentsOf: url) ?? NSItemProvider(object: url as NSURL)
             provider.suggestedName = item.title
-        } else if item.kind == .file, let data = try? Data(contentsOf: url),
-                  let file = (try? JSONDecoder().decode([URL].self, from: data))?.first {
-            provider = NSItemProvider(object: file as NSURL)
         } else if item.kind == .link, let link = URL(string: item.text) {
             provider = NSItemProvider(object: link as NSURL)
         } else {
@@ -255,5 +312,33 @@ final class Browser: ObservableObject {
             return nil
         }
         return provider
+    }
+}
+
+@MainActor
+private final class FileDragSource: NSObject, NSDraggingSource {
+    var active = false
+    var ended: (() -> Void)?
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        .copy
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        active = false
+        ended?()
+        ended = nil
+    }
+}
+
+extension View {
+    @MainActor @ViewBuilder
+    func entryDrag(_ item: Entry, model: Browser) -> some View {
+        if item.kind == .file {
+            simultaneousGesture(DragGesture(minimumDistance: 6).onChanged { _ in model.dragFiles(item) })
+                .help(L("Drag all files or press Return to paste them.", "拖出全部文件，或按回车粘贴全部文件。"))
+        } else {
+            onDrag { model.provider(item) }
+        }
     }
 }
