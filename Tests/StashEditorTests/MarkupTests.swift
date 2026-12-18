@@ -125,6 +125,33 @@ private func mark(_ tool: Tool = .rectangle) -> Layer {
     #expect(session.markup == opened)
 }
 
+@MainActor
+@Test func undoAndRedoKeepTheActiveToolAndOnlyLiveSelections() throws {
+    let session = EditingSession(image: try fixture()) { _, _ in }
+    session.choose(.rectangle)
+    let first = Layer(tool: .rectangle, points: [CGPoint(x: 10, y: 10), CGPoint(x: 60, y: 40)])
+    session.edit { $0.put(first) }
+    session.selection = first.id
+    session.setWidth(9)
+    session.setInk(Ink.paints[3])
+    session.undo()
+    #expect(session.tool == .rectangle)
+    #expect(session.selection == first.id)
+    #expect(session.selected?.ink == Ink.paints[0])
+    // The next shape keeps the ink and width the user picked, not the restored layer's.
+    #expect(session.ink == Ink.paints[3])
+    #expect(session.width == 9)
+    session.undo()
+    session.undo()
+    #expect(session.markup.layers.isEmpty)
+    #expect(session.selection == nil)
+    #expect(session.tool == .rectangle)
+    session.redo()
+    #expect(session.markup.layers == [first])
+    #expect(session.selection == nil)
+    #expect(session.tool == .rectangle)
+}
+
 @Test func detectPrivateTextAndMapVisionCoordinates() {
     #expect(Redaction.containsSensitiveText("person@sample.example"))
     #expect(Redaction.containsSensitiveText("token = 123456abcdef"))

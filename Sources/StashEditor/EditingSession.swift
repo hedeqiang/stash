@@ -149,9 +149,11 @@ final class EditingSession: ObservableObject {
         restore(next)
     }
 
+    /// Undo and redo change the document only. The active tool, ink and width stay as
+    /// the user chose them; the selection survives only while its layer still exists.
     private func restore(_ doc: Markup) {
         markup = doc
-        select(selected)
+        if selected == nil { selection = nil }
         window?.isDocumentEdited = dirty
     }
 
