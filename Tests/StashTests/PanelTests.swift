@@ -58,6 +58,40 @@ struct PanelTests {
         #expect(store.linkPreviews.state(for: entry) == nil)
     }
 
+    @Test func retentionCleanupDismissesDeletedMediaWithoutSendingTheNextCopy() throws {
+        _ = NSApplication.shared
+        try temporaryHistory { store in
+            let app = App()
+            app.demo = true
+            app.store = store
+            let expired = try store.insert(Entry(date: .distantPast, kind: .screenshot, text: "Expired", source: "QA"))
+            let kept = try store.insert(Entry(kind: .text, text: "Kept", source: "QA"))
+            let model = Browser(store)
+            app.model = model
+            app.observeDeletions()
+            let panels = app.panels
+            let popup = FloatingPanel(EmptyView(), size: CGSize(width: 300, height: 140))
+            let pin = FloatingPanel(EmptyView(), size: CGSize(width: 300, height: 150))
+            let other = FloatingPanel(EmptyView(), size: CGSize(width: 300, height: 150))
+            defer { popup.close(); pin.close(); other.close() }
+            panels.setPin(pin, for: expired.id)
+            panels.setPin(other, for: kept.id)
+            panels.quickItem = expired
+            panels.review = (popup, expired)
+            model.queue = [expired.id, kept.id]
+            try store.clean(before: Date(timeIntervalSince1970: 0))
+            model.reload()
+            #expect(panels.review == nil)
+            #expect(panels.quickItem == nil)
+            #expect(panels.pins[expired.id] == nil)
+            #expect(panels.pins[kept.id] === other)
+            #expect(!popup.isVisible && !pin.isVisible && !other.isVisible)
+            #expect(model.queueHeadDeleted)
+            #expect(model.nextForTransfer() == nil)
+            #expect(model.nextForTransfer() == kept)
+        }
+    }
+
     @Test func previewKeysUseTheDisplayedItemAndPreserveTextSelectionAndQueue() throws {
         _ = NSApplication.shared
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -152,6 +186,9 @@ struct PanelTests {
         #expect(model.recent.count == 4)
         #expect(model.history.contains(.restore))
         #expect(model.main.contains(.action(.pasteNext)))
+        let stale = StatusChoices(recent: [], paused: false, skip: false, history: true, pins: false,
+                                  queued: true, transfer: .copy, queueHeadDeleted: true)
+        #expect(stale.title(.action(.pasteNext)) == L("Remove deleted item", "移除失效队首"))
         #expect(model.main == [Action.region, .window, .display, .scroll, .record, .text, .selection,
                                .translate, .input, .shelf, .pasteNext].map(StatusChoices.Command.action))
         #expect(model.title(.action(.pause)) != Action.pause.label)

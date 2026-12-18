@@ -66,15 +66,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
-        if !demo {
-            let previews = store.linkPreviews
-            previews.connect(defaults)
-            store.didDelete = { [weak previews, weak panels] ids in
-                previews?.discard(ids)
-                if let id = panels?.review?.item.id, ids.contains(id) { panels?.closePreview() }
-            }
-        }
+        if !demo { store.linkPreviews.connect(defaults) }
         model = Browser(store)
+        observeDeletions()
         model.resumeHistory = { [weak self] in
             guard let self, self.monitoring, self.clipboard.paused else { return }
             self.pauseHistory(false)
@@ -101,6 +95,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Diagnostics.record(.launch)
         if !defaults.bool(forKey: "welcomed") { welcome() }
         else { begin() }
+    }
+
+    // History calls this after commit, including retention cleanup and cloud deletes.
+    func observeDeletions() {
+        store.didDelete = { [weak self] ids in
+            guard let self else { return }
+            self.model.itemsDeletedFromQueue(ids)
+            self.panels.discard(ids)
+            self.store.linkPreviews.discard(ids)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -232,7 +236,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let target = foreground
         let recent = (try? store.list(limit: 4)) ?? []
         let menu = StatusChoices(recent: recent, paused: clipboard.paused, skip: clipboard.skipNext,
-                                 history: !demo, pins: panels.hasPins, queued: !model.queue.isEmpty, transfer: model.transfer)
+                                 history: !demo, pins: panels.hasPins, queued: !model.queue.isEmpty,
+                                 transfer: model.transfer, queueHeadDeleted: model.queueHeadDeleted)
         menu.shortcuts = shortcuts.bindings.filter { !shortcuts.conflicts.contains($0.key) }
         menu.choose = { [weak self] command in
             guard let self else { return }
@@ -259,7 +264,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         func line(_ action: Action) {
             var label = action.label
-            if action == .pasteNext { label = model.transfer.title(queued: true) }
+            if action == .pasteNext { label = model.transfer.title(queued: true, deleted: model.queueHeadDeleted) }
             if action == .pause && clipboard.paused { label = L("Resume history", "继续记录") }
             if action == .skip && clipboard.skipNext { label = "✓ " + label }
             if let shortcut = shortcuts.bindings[action] {
@@ -337,7 +342,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .skip: clipboard.skipNext.toggle()
         case .selection: translation.translateSelection()
         case .input: translation.open(target: previous)
-        case .pasteNext: if let entry = model.next { handle(.paste, item: entry) }
+        case .pasteNext: if let entry = model.nextForTransfer() { handle(.paste, item: entry) }
         case .preview, .edit, .pin:
             if let entry = panels.quickItem ?? model.selected {
                 panels.hideQuick()
@@ -402,9 +407,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else { return false }
             return true
         }
-        let editing = panels.searching && !library || (library && libraryWindow?.firstResponder is NSTextView)
+        let editor = library ? libraryWindow?.firstResponder as? NSTextView : panels.searchEditor
+        let editing = editor != nil
         if library && !model.library { model.library = true }
-        if editing && (event.window?.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
+        if editor?.hasMarkedText() == true { return false }
         if code == 53 {
             if panels.showingPreview { panels.closePreview() }
             else if !model.query.isEmpty { model.query = "" }
@@ -414,7 +420,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if flags.contains(.command) {
             guard modifiers == .command else { return false }
-            if code == 15 && !editing { return requestWebPreview(model.selected, event: event) }
+            // Search is the only field editor here while the board sheet is closed.
+            // Leave read-only text selections in the inspector with AppKit.
+            if code == 15 && (!editing || editor?.isFieldEditor == true) {
+                return requestWebPreview(model.selected, event: event)
+            }
             if let n = Int(event.charactersIgnoringModifiers ?? ""), (1...9).contains(n), n <= model.items.count {
                 guard !event.isARepeat else { return true }
                 handle(.paste, item: model.items[n - 1]); return true
@@ -433,7 +443,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard modifiers.isEmpty || modifiers == .option else { return false }
             guard !event.isARepeat else { return true }
             // The library's inspector always promises to paste its visible selection.
-            if let entry = library ? model.selected : model.next {
+            if let entry = library ? model.selected : model.nextForTransfer() {
                 handle(flags.contains(.option) ? .plain : .paste, item: entry)
             }
             return true

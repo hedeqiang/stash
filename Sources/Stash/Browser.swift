@@ -82,8 +82,9 @@ enum Filter: Hashable {
 enum TransferMode {
     case paste, copy
 
-    func title(queued: Bool = false) -> String {
-        switch self {
+    func title(queued: Bool = false, deleted: Bool = false) -> String {
+        if deleted { return L("Remove deleted item", "移除失效队首") }
+        return switch self {
         case .paste: queued ? L("Paste next", "粘贴队首") : L("Paste", "粘贴")
         case .copy: queued ? L("Copy next", "复制队首") : L("Copy", "复制")
         }
@@ -101,7 +102,10 @@ final class Browser: ObservableObject {
     @Published var selection: UUID?
     @Published var boards: [Board] = []
     @Published private(set) var counts = [Filter: Int]()
-    @Published var queue: [UUID] = []
+    @Published var queue: [UUID] = [] {
+        didSet { if queueHeadDeleted && oldValue.first != queue.first { queueHeadDeleted = false } }
+    }
+    @Published private(set) var queueHeadDeleted = false
     @Published var queuing = false
     @Published var multi = Set<UUID>()
     private var rangeAnchor: UUID?
@@ -134,12 +138,35 @@ final class Browser: ObservableObject {
     var failed: (String) -> Void = { _ in }
     var onChange: () -> Void = {}
     var selected: Entry? { items.first { $0.id == selection } }
-    var next: Entry? {
-        while let first = queue.first {
-            if let entry = try? store.item(first) { return entry }
-            queue.removeFirst()
+    // Keep a deleted head as a placeholder until the next explicit gesture.
+    // Otherwise a global paste shortcut could silently send a different item.
+    func itemsDeletedFromQueue(_ ids: Set<UUID>) {
+        guard let head = queue.first else { return }
+        if ids.contains(head) { queueHeadDeleted = true }
+        queue.removeAll { $0 != head && ids.contains($0) }
+    }
+
+    // Resolving the footer label must never advance the paste queue.
+    var next: Entry? { try? lookupNext() }
+
+    private func lookupNext() throws -> Entry? {
+        guard let head = queue.first else { return selected }
+        return queueHeadDeleted ? nil : try store.item(head)
+    }
+
+    func nextForTransfer() -> Entry? {
+        do {
+            let entry = try lookupNext()
+            if !queue.isEmpty && entry == nil {
+                queue.removeFirst()
+                failed(L("The first queued item was deleted. Nothing was copied or pasted.",
+                         "队首条目已删除，本次未复制或粘贴。"))
+            }
+            return entry
+        } catch {
+            failed(error.localizedDescription)
+            return nil
         }
-        return selected
     }
     private var count = 100
     private var previewSearch: AnyCancellable?

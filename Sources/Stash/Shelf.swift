@@ -633,12 +633,17 @@ struct Shelf: View {
     }
 
     private var pasteLabel: String? {
+        if model.queueHeadDeleted { return nil }
         if let id = model.queue.first { return queueHead?.id == id ? queueHead?.label : nil }
         return model.selected.map { $0.kind.title + " · " + $0.source }
     }
 
+    private var transferTitle: String {
+        model.transfer.title(queued: !model.queue.isEmpty, deleted: model.queueHeadDeleted)
+    }
+
     private var pasteHint: some View {
-        hint("Return", model.transfer.title(queued: !model.queue.isEmpty).lowercased())
+        hint("Return", transferTitle.lowercased())
     }
 
     @ViewBuilder private var previewButton: some View {
@@ -654,7 +659,7 @@ struct Shelf: View {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 14) {
                         pasteHint
-                        hint("⌥ Return", model.transfer.plain)
+                        if !model.queueHeadDeleted { hint("⌥ Return", model.transfer.plain) }
                         if let selected = model.selected {
                             hint("Space", L("Quick Look", "预览"))
                             hint("⌘ 1–9", model.transfer.quick)
@@ -687,16 +692,15 @@ struct Shelf: View {
                     Text(pasteLabel).lineLimit(1).frame(maxWidth: 200, alignment: .trailing)
                         .fixedSize(horizontal: true, vertical: false).help(pasteLabel)
                 }
-                Button { if let item = model.next { model.act(.paste, item) } } label: {
+                Button { if let item = model.nextForTransfer() { model.act(.paste, item) } } label: {
                     HStack(spacing: 8) {
-                        Text(model.transfer.title(queued: !model.queue.isEmpty))
+                        Text(transferTitle)
                         Image(systemName: "return").font(.system(size: 11, weight: .semibold))
                     }.fixedSize()
                 }.buttonStyle(Primary()).fixedSize()
             }
         }.font(.system(size: 12)).frame(height: 30)
-            // The queue head may be outside the current search. Resolve it when it
-            // changes, never from body, since Browser.next also prunes deleted items.
+            // Resolve the label outside body, even when the head is filtered out.
             .task(id: model.queue.first) {
                 guard !model.queue.isEmpty, let next = model.next else { queueHead = nil; return }
                 queueHead = (next.id, next.kind.title + " · " + next.source)

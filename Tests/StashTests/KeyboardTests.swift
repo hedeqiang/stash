@@ -1,5 +1,7 @@
 import AppKit
 import Carbon
+import SQLite3
+import class SwiftUI.NSHostingView
 import Testing
 @testable import Stash
 
@@ -44,6 +46,7 @@ struct KeyboardTests {
                 try app.store.insert(entry, payload: index == 0 ? rich : nil)
             }
             app.model = Browser(app.store)
+            app.model.failed = { [weak self] message in self?.alerts.append(message) }
             app.model.library = true
             window.routed = true
         }
@@ -298,6 +301,122 @@ struct KeyboardTests {
         #expect(urls == [link.webURL])
         #expect(previews.metadata(for: link)?.title == "Requested title")
         #expect(app.clipboard.board.changeCount == stamp && model.queue == [first.id])
+    }
+
+    @Test func searchAllowsExplicitLinkPreviewButPreservesCompositionAndTextEditing() async throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let model = try #require(f.app.model)
+        let previews = f.app.store.linkPreviews
+        var urls = [URL]()
+        previews.connect(defaults) { url in
+            urls.append(url)
+            return LinkMetadata(title: "Search result")
+        }
+        model.query = "three"
+        let link = try #require(model.selected)
+        try #require(link.kind == .link)
+        let inspector = NSTextView(frame: f.window.contentLayoutRect)
+        inspector.isEditable = false
+        inspector.isSelectable = true
+        f.window.contentView = inspector
+        try #require(f.window.makeFirstResponder(inspector))
+        #expect(try !f.key(kVK_ANSI_R, .command, text: "r"))
+        let search = NSHostingView(rootView: SearchBar(model: model, inLibrary: true))
+        f.window.contentView = search
+        search.layoutSubtreeIfNeeded()
+        func searchField(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable { return field }
+            for child in view.subviews {
+                if let field = searchField(in: child) { return field }
+            }
+            return nil
+        }
+        let field = try #require(searchField(in: search))
+        #expect(field.stringValue == "three")
+        field.selectText(nil)
+        let editor = try #require(f.window.firstResponder as? NSTextView)
+        try #require(editor.isFieldEditor)
+        editor.setMarkedText("thr", selectedRange: NSRange(location: 3, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        try #require(editor.hasMarkedText())
+        #expect(model.selected?.id == link.id)
+        #expect(try !f.key(kVK_ANSI_R, .command, text: "r"))
+        editor.unmarkText()
+        editor.string = "three"
+        model.query = "three"
+        #expect(try !f.key(kVK_ANSI_C, .command, text: "c"))
+        #expect(try !f.key(kVK_ANSI_A, .command, text: "a"))
+        #expect(try !f.key(kVK_ANSI_R, [.command, .shift], text: "R"))
+        #expect(try f.key(kVK_ANSI_R, .command, text: "r", repeated: true))
+        #expect(previews.state(for: link) == nil)
+        #expect(try f.key(kVK_ANSI_R, .command, text: "r"))
+        for _ in 0..<100 where previews.metadata(for: link) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(urls == [link.webURL])
+        #expect(f.window.firstResponder === editor)
+        #expect(model.query == "three" && model.selected?.id == link.id)
+    }
+
+    @Test func deletedQueueHeadNeverTransfersTheSelectionOrFollowingEntry() throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let app = f.app
+        let model = try #require(app.model)
+        model.transfer = .copy
+        let items = model.items
+        model.enqueue(items[2])
+        model.enqueue(items[1])
+        model.enqueue(items[3])
+        model.query = "One"
+        app.observeDeletions()
+        try app.store.delete([items[2].id, items[3].id])
+        model.reload()
+        #expect(model.selected?.id == items[0].id)
+        #expect(model.queueHeadDeleted && model.next == nil)
+        #expect(model.queue == [items[2].id, items[1].id])
+        let board = app.clipboard.board
+        let stamp = board.changeCount
+        app.performAction(.pasteNext)
+        #expect(board.changeCount == stamp && f.alerts.count == 1)
+        #expect(!model.queueHeadDeleted && model.queue == [items[1].id])
+        #expect(model.next?.id == items[1].id)
+        // Also protect the path where the item disappears before a notification.
+        app.store.didDelete = nil
+        try app.store.delete([items[1].id])
+        model.reload()
+        #expect(model.next == nil && model.queue == [items[1].id])
+        app.performAction(.pasteNext)
+        #expect(board.changeCount == stamp && f.alerts.count == 2)
+        #expect(model.queue.isEmpty)
+        // A fresh shortcut with an initially empty queue uses the selection.
+        app.performAction(.pasteNext)
+        #expect(board.string(forType: .string) == items[0].text)
+    }
+
+    @Test func unreadableQueueHeadCanBeRetriedWithoutWritingTheClipboard() throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let app = f.app
+        let model = try #require(app.model)
+        let head = model.items[1]
+        model.enqueue(head)
+        let board = app.clipboard.board
+        let stamp = board.changeCount
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        try #require(sqlite3_open(f.root.appendingPathComponent("history.sqlite").path, &db) == SQLITE_OK)
+        try #require(sqlite3_exec(db, "ALTER TABLE entries RENAME TO unavailable", nil, nil, nil) == SQLITE_OK)
+        #expect(model.next == nil && model.queue == [head.id])
+        app.performAction(.pasteNext)
+        #expect(board.changeCount == stamp && f.alerts.count == 1)
+        #expect(model.queue == [head.id] && !model.queueHeadDeleted)
+        try #require(sqlite3_exec(db, "ALTER TABLE unavailable RENAME TO entries", nil, nil, nil) == SQLITE_OK)
+        app.performAction(.pasteNext)
+        #expect(board.string(forType: .string) == head.text)
+        #expect(model.queue.isEmpty)
     }
 
     @Test func unavailableFilesKeepTheEntireQueueAndClipboardIntact() throws {

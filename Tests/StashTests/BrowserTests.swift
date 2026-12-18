@@ -48,6 +48,9 @@ import Testing
         model.filter = .text
         #expect(model.next?.id == one.id)
         try store.delete([one.id])
+        #expect(model.next == nil)
+        #expect(model.queue == [one.id, two.id])
+        #expect(model.nextForTransfer() == nil)
         #expect(model.next?.id == two.id)
         model.query = "missing"
         #expect(model.items.isEmpty)

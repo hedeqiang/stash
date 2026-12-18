@@ -55,12 +55,12 @@ final class Panels {
     private var quick: FloatingPanel?
     private var previewPlayer: AVPlayer?
     private var monitor: Any?
-    private var pins = [UUID: FloatingPanel]()
+    private(set) var pins = [UUID: FloatingPanel]()
     var hasPins: Bool { !pins.isEmpty }
     var showing: Bool { shelf?.isVisible == true }
     var showingPreview: Bool { review?.window.isVisible == true }
     var key: Bool { shelf?.isKeyWindow == true || review?.window.isKeyWindow == true }
-    var searching: Bool { shelf?.firstResponder is NSTextView }
+    var searchEditor: NSTextView? { shelf?.firstResponder as? NSTextView }
     var quickChanged: ((Bool) -> Void)?
     var quickItem: Entry? { didSet { quickChanged?(quickItem != nil) } }
 
@@ -211,7 +211,6 @@ final class Panels {
 
     func pin(_ item: Entry, store: History) {
         guard let image = NSImage(contentsOf: store.url(item)) else { return }
-        unpin(item.id)
         let frame = FloatingPanel.screen
         let ratio = min(1, frame.width * 0.6 / image.size.width, frame.height * 0.7 / image.size.height)
         let size = CGSize(width: max(300, image.size.width * ratio + 18), height: image.size.height * ratio + 44)
@@ -221,9 +220,21 @@ final class Panels {
         } close: { [weak self] in self?.unpin(item.id) }, size: size, interactive: false, radius: 12)
         panel.isMovableByWindowBackground = true
         panel.setFrameOrigin(CGPoint(x: frame.midX - size.width/2, y: frame.midY - size.height/2))
+        setPin(panel, for: item.id)
         panel.orderFrontRegardless()
-        pins[item.id] = panel
     }
+
+    func setPin(_ panel: FloatingPanel, for id: UUID) {
+        unpin(id)
+        pins[id] = panel
+    }
+
+    func discard(_ ids: Set<UUID>) {
+        if let id = review?.item.id, ids.contains(id) { closePreview() }
+        if let id = quickItem?.id, ids.contains(id) { hideQuick() }
+        for id in pins.keys.filter({ ids.contains($0) }) { unpin(id) }
+    }
+
     func unpin(_ id: UUID) { pins.removeValue(forKey: id)?.orderOut(nil) }
     func restorePins() { for panel in pins.values { panel.ignoresMouseEvents = false } }
 }
@@ -344,6 +355,7 @@ final class StatusChoices: ObservableObject {
     }
     let recent: [Entry]
     let transfer: TransferMode
+    let queueHeadDeleted: Bool
     let paused: Bool
     let skip: Bool
     let main: [Command]
@@ -353,7 +365,9 @@ final class StatusChoices: ObservableObject {
     var choose: (Command) -> Void = { _ in }
     @Published var highlight: Command?
 
-    init(recent: [Entry], paused: Bool, skip: Bool, history: Bool, pins: Bool, queued: Bool, transfer: TransferMode = .paste) {
+    init(recent: [Entry], paused: Bool, skip: Bool, history: Bool, pins: Bool, queued: Bool,
+         transfer: TransferMode = .paste, queueHeadDeleted: Bool = false) {
+        self.queueHeadDeleted = queueHeadDeleted
         self.transfer = transfer
         self.recent = Array(recent.prefix(4))
         self.paused = paused
@@ -367,7 +381,7 @@ final class StatusChoices: ObservableObject {
         switch choice {
         case .action(.text): L("Grab text (OCR)", "屏幕取字 (OCR)")
         case .action(.pause): paused ? L("Resume clipboard history", "继续记录剪贴板") : L("Pause clipboard history", "暂停记录剪贴板")
-        case .action(.pasteNext): transfer.title(queued: true)
+        case .action(.pasteNext): transfer.title(queued: true, deleted: queueHeadDeleted)
         case .action(.library): Action.library.label + "…"
         case .action(let action): action.label
         case .restore: L("Restore pinned controls", "恢复悬浮窗口操作")

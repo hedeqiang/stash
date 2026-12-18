@@ -214,10 +214,7 @@ extension App {
             if confirm(L("Delete \(ids.count) items and their local media?", "要删除 \(ids.count) 个条目及关联的本地媒体吗？"), label: L("Delete", "删除")) {
                 do {
                     try store.delete(ids)
-                    ids.forEach { panels.unpin($0) }
-                    if let quick = panels.quickItem, ids.contains(quick.id) { panels.hideQuick() }
                     model.multi.removeAll()
-                    model.queue.removeAll { ids.contains($0) }
                     model.reload()
                 } catch { panels.notify(error.localizedDescription) }
             }
