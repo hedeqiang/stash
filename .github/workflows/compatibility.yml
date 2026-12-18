@@ -22,10 +22,12 @@ jobs:
           uname -m
           xcodebuild -version
           swift --version
-      - name: Run native suites, including generated OCR samples
+      - name: Run native suites serially on hosted Macs
+        run: Scripts/test.sh --no-parallel
+      - name: Measure OCR on generated Chinese and English pages
         env:
           STASH_OCR_BENCHMARK: "1"
-        run: Scripts/test.sh
+        run: Scripts/test.sh --filter benchmark --no-parallel
       - name: Build and verify the host application
         run: |
           Scripts/build.sh
