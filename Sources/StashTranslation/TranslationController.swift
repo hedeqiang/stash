@@ -45,7 +45,9 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     public var onRequestAccessibility: (() -> Void)?
     public var onTranslateScreen: (() -> Void)?
     public var shortcutLabels: () -> [String] = { ["⌥D", "⇧⌘T", "⌥⌘T"] }
-    public var settingsView: some View { TranslationSettings(preferences: preferences) }
+    public func settingsView(editsChanged: @escaping (Bool) -> Void) -> some View {
+        TranslationSettings(preferences: preferences, editsChanged: editsChanged)
+    }
 
     private let preferences: TranslationPreferences
     private var panel: TranslationPanel?

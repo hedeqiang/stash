@@ -140,6 +140,7 @@ struct ServiceSelection {
 
 struct TranslationSettings: View {
     @Bindable var preferences: TranslationPreferences
+    var editsChanged: (Bool) -> Void = { _ in }
     @ViewState private var selection = ServiceSelection()
     private var selected: String { selection.current.id }
     private var draft: ModelService? { selection.current.draft }
@@ -182,6 +183,7 @@ struct TranslationSettings: View {
         .background(Style.base)
         .toggleStyle(TranslationSwitch()).controlSize(.small)
         .tint(Style.accent)
+        .onChange(of: selection.hasEdits) { editsChanged(selection.hasEdits) }
         .alert(localized("Discard unsaved changes?", "放弃未保存的修改？"), isPresented: Binding(
             get: { selection.pending != nil }, set: { if !$0 { selection.pending = nil } }
         ), presenting: selection.pending) { destination in

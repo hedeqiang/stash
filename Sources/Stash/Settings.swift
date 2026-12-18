@@ -540,8 +540,36 @@ struct Welcome: View {
     }
 }
 
+@MainActor
+final class SettingsSession: NSObject, ObservableObject, NSWindowDelegate {
+    @Published private(set) var page: Page
+    var hasServiceEdits = false
+    private let confirmDiscard: () -> Bool
+
+    init(page: Page, confirmDiscard: @escaping () -> Bool) {
+        self.page = page
+        self.confirmDiscard = confirmDiscard
+    }
+
+    func select(_ destination: Page) {
+        guard destination != page, canLeave() else { return }
+        hasServiceEdits = false
+        page = destination
+    }
+
+    func canLeave() -> Bool { !hasServiceEdits || confirmDiscard() }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { canLeave() }
+    func windowWillClose(_ notification: Notification) {
+        // Release the secure editor and cancel pending requests when the window closes.
+        guard let window = notification.object as? NSWindow else { return }
+        window.delegate = nil
+        window.contentView = nil
+    }
+}
+
 struct SettingsView: View {
-    @Local var page: Page
+    @ObservedObject var session: SettingsSession
+    private var page: Page { session.page }
     var cloud = CloudLink()
     let shortcuts: Shortcuts
     let translation: TranslationController
@@ -571,7 +599,7 @@ struct SettingsView: View {
             Text(page.title).font(.system(size: 13, weight: .semibold)).frame(height: 36)
             HStack(spacing: 6) {
                 ForEach(Page.allCases, id: \.self) { tab in
-                    Button { page = tab } label: {
+                    Button { session.select(tab) } label: {
                         VStack(spacing: 6) {
                             Image(systemName: tab.icon).font(.system(size: 14))
                             Text(tab.title).font(.system(size: 12))
@@ -592,7 +620,7 @@ struct SettingsView: View {
             (dark ? Ink.rgb(0x24252A) : Color(nsColor: .separatorColor)).frame(height: 1)
             Group {
                 switch page {
-                case .translate: translation.settingsView
+                case .translate: translation.settingsView { session.hasServiceEdits = $0 }
                 case .cloud: CloudView(link: cloud)
                 case .shortcuts: ShortcutSettings(shortcuts: shortcuts)
                 default: Form { form }.formStyle(.grouped).scrollContentBackground(.hidden)

@@ -496,10 +496,25 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         welcomeWindow = showWindow(welcomeWindow, title: L("Welcome to Stash", "欢迎使用 Stash"), size: CGSize(width: 570, height: 382), content: content)
     }
 
-    func showSettings(_ page: Page = .general) {
-        let content = SettingsView(page: page, cloud: cloud, shortcuts: shortcuts, translation: translation, store: store,
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        (settingsWindow?.delegate as? SettingsSession)?.canLeave() == false ? .terminateCancel : .terminateNow
+    }
+
+    func showSettings(_ page: Page? = nil) {
+        if let window = settingsWindow, let session = window.delegate as? SettingsSession, window.contentView != nil {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            if let page { session.select(page) }
+            return
+        }
+        let session = SettingsSession(page: page ?? .general) { [weak self] in
+            self?.confirm(L("Discard unsaved changes to the translation service?", "放弃对翻译服务所做的修改？"),
+                          label: L("Discard", "放弃修改")) == true
+        }
+        let content = SettingsView(session: session, cloud: cloud, shortcuts: shortcuts, translation: translation, store: store,
                                    cleanup: { [weak self] in self?.cleanup($0) }, notify: { [weak self] in self?.panels.notify($0) }, permissions: permissionState)
         settingsWindow = showWindow(settingsWindow, title: L("Stash Settings", "Stash 设置"), size: CGSize(width: 1024, height: 782), unified: true, content: content)
+        settingsWindow?.delegate = session
     }
 
     private func showWindow<V: View>(_ old: NSWindow?, title: String, size: CGSize, unified: Bool = false, content: V) -> NSWindow {

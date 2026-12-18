@@ -149,7 +149,8 @@ struct InterfaceTests {
             try await render("Permission-\(stage)", 570, 382, welcome, defaults)
         }
         for page in Page.allCases {
-            let view = SettingsView(page: page, shortcuts: Shortcuts(), translation: .init(), store: store,
+            let session = SettingsSession(page: page) { Issue.record("Unexpected discard"); return false }
+            let view = SettingsView(session: session, shortcuts: Shortcuts(), translation: .init(), store: store,
                                     cleanup: { _ in Issue.record("Unexpected cleanup") },
                                     notify: { _ in Issue.record("Unexpected notification") }, permissions: permissions)
             try await render("Settings-\(page)", 1024, 782, view, defaults)
@@ -303,6 +304,31 @@ struct InterfaceTests {
             .deletingLastPathComponent().appendingPathComponent("Resources/Stash.icns")
         try FileManager.default.copyItem(at: icon, to: contents.appendingPathComponent("Resources/Stash.icns"))
         return app
+    }
+
+    @Test func translationEditsSurviveCancelledTabChangesAndWindowClose() {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .zero, styleMask: .closable, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        var prompts = 0
+        var discard = false
+        let session = SettingsSession(page: .translate) { prompts += 1; return discard }
+        window.delegate = session
+        session.hasServiceEdits = true
+        session.select(.translate)
+        #expect(prompts == 0)
+        session.select(.general)
+        #expect(session.page == .translate && session.hasServiceEdits)
+        #expect(!session.windowShouldClose(window))
+        #expect(prompts == 2)
+        discard = true
+        session.select(.privacy)
+        #expect(session.page == .privacy && !session.hasServiceEdits)
+        #expect(session.windowShouldClose(window))
+        #expect(prompts == 3)
+        window.close()
+        #expect(window.delegate == nil)
+        #expect(window.contentView == nil)
     }
 
     @Test func openingAccessibilitySettingsRequestsAccessBeforeOpeningThePane() {
