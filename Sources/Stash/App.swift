@@ -12,6 +12,17 @@ func L(_ en: String, _ zh: String) -> String {
 @MainActor
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func main() {
+        // Launch via Launch Services to query the signed app's own grants.
+        // Never open history, register shortcuts or request access in this mode.
+        if CommandLine.arguments.dropFirst().contains("--permission-status") {
+            let permissions = PermissionState()
+            permissions.check()
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            do { print(String(decoding: try encoder.encode(permissions.grants), as: UTF8.self)) }
+            catch { exit(EXIT_FAILURE) }
+            return
+        }
         let app = NSApplication.shared
         let delegate = App()
         app.delegate = delegate

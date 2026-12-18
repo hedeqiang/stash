@@ -133,6 +133,9 @@ struct InterfaceTests {
         try await render("Welcome", 570, 382, initial, defaults)
         try await render("Welcome-Light", 570, 382, initial, defaults, appearance: .aqua)
         let granted = PermissionState(preview: appURL, allowed: [.screen, .accessibility])
+        #expect(granted.grants == ["screen": true, "accessibility": true, "microphone": false, "camera": false])
+        #expect(granted.requested.isEmpty)
+        #expect(permissions.grants.values.allSatisfy { !$0 })
         let ready = Welcome(permissions: granted, stage: 2, done: { _ in })
         try await render("Welcome-Ready", 570, 382, ready, defaults)
         for stage in 1...2 {

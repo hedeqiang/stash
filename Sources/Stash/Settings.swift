@@ -124,6 +124,11 @@ final class PermissionState: ObservableObject {
         return url
     }
 
+    var grants: [String: Bool] {
+        ["screen": allowed.contains(.screen), "accessibility": allowed.contains(.accessibility),
+         "microphone": allowed.contains(.microphone), "camera": allowed.contains(.camera)]
+    }
+
     func check() {
         guard live else { return }
         var grants = Set<AppPermission>()
