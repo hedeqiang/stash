@@ -359,3 +359,109 @@ struct RecordingTests {
         return buffer
     }
 }
+
+/// All status queries, requests and URL opens are simulated. These tests must never call TCC.
+@MainActor
+struct CapturePermissionTests {
+    @Test func screenDenialUsesHostGuideWithoutPromptingOrOpeningAPanel() {
+        var routes = [Bool]()
+        let controller = CaptureController(authorization: CaptureAuthorization(status: { permission in
+            #expect(permission == .screen)
+            return .denied
+        }, request: { _ in
+            Issue.record("Unexpected device prompt")
+            return false
+        }))
+        controller.onPrivacySettings = { routes.append($0) }
+        controller.onError = { _ in Issue.record("Unexpected duplicate error") }
+        controller.start(.region)
+        controller.start(.record)
+        #expect(routes == [true, true])
+        #expect(CapturePermission.accessibility.showGuide(controller.onPrivacySettings))
+        #expect(!CapturePermission.camera.showGuide(controller.onPrivacySettings))
+        #expect(!CapturePermission.microphone.showGuide(controller.onPrivacySettings))
+        #expect(!CapturePermission.screen.showGuide(nil))
+        #expect(routes == [true, true, false])
+    }
+
+    @Test func privacyPanesAndDeclinedStreamErrors() {
+        for (permission, pane) in [(CapturePermission.screen, "ScreenCapture"), (.accessibility, "Accessibility"),
+                                   (.microphone, "Microphone"), (.camera, "Camera")] {
+            var paths = [String]()
+            let opened = permission.openSettings { url in paths.append(url.absoluteString); return paths.count == 2 }
+            #expect(opened)
+            #expect(paths == ["x-apple.systempreferences:com.apple.preference.security?Privacy_" + pane,
+                              "x-apple.systempreferences:com.apple.preference.security"])
+            #expect(permission.settingsLabel.contains(permission.title))
+            #expect(CapturePermission.denied(by: permission) == permission)
+        }
+        let denied = NSError(domain: SCStreamError.errorDomain, code: SCStreamError.Code.userDeclined.rawValue)
+        let stopped = NSError(domain: SCStreamError.errorDomain, code: SCStreamError.Code.userStopped.rawValue)
+        #expect(CapturePermission.denied(by: denied) == .screen)
+        #expect(CapturePermission.denied(by: stopped) == nil)
+    }
+
+    @Test func onlySelectedUndeterminedDevicesPromptAfterConfirmation() async throws {
+        var calls = [CapturePermission]()
+        var requests = [AVMediaType]()
+        let access = CaptureAuthorization(status: { permission in
+            calls.append(permission)
+            return permission == .screen ? .authorized : .notDetermined
+        }, request: { type in requests.append(type); return type == .audio })
+        try await access.authorize(RecordingOptions(), allowRequests: true)
+        #expect(calls == [.screen])
+        #expect(requests.isEmpty)
+        let options = RecordingOptions(microphone: true, camera: true)
+        do {
+            try await access.authorize(options, allowRequests: false)
+            Issue.record("Unexpected permission grant")
+        } catch let permission as CapturePermission {
+            #expect(permission == .microphone)
+        }
+        #expect(requests.isEmpty)
+        do {
+            try await access.authorize(options, allowRequests: true)
+            Issue.record("Camera decline did not stop setup")
+        } catch let permission as CapturePermission {
+            #expect(permission == .camera)
+        }
+        #expect(requests == [.audio, .video])
+    }
+
+    @Test func blockedOptionsDoNotPromptAgainAndCanBeTurnedOff() async throws {
+        for blocked in CapturePermission.allCases {
+            let access = CaptureAuthorization(status: { permission in
+                permission == blocked ? .denied : .authorized
+            }, request: { _ in
+                Issue.record("Denied or authorized sources must not be requested again")
+                return false
+            })
+            do {
+                try await access.authorize(RecordingOptions(shortcuts: true, microphone: true, camera: true),
+                                           allowRequests: true)
+                Issue.record("Setup continued despite a denied permission")
+            } catch let permission as CapturePermission {
+                #expect(permission == blocked)
+            }
+            if blocked != .screen { try await access.authorize(RecordingOptions(), allowRequests: true) }
+        }
+    }
+
+    @Test func cancellationWhileRequestingMicrophonePreventsCameraPrompt() async throws {
+        var requests = [AVMediaType]()
+        let access = CaptureAuthorization(status: { $0 == .screen ? .authorized : .notDetermined },
+                                          request: { media in
+            requests.append(media)
+            withUnsafeCurrentTask { $0?.cancel() }
+            return true
+        })
+        let task = Task {
+            try await access.authorize(RecordingOptions(microphone: true, camera: true), allowRequests: true)
+        }
+        do {
+            try await task.value
+            Issue.record("Cancelled authorization unexpectedly finished")
+        } catch is CancellationError {}
+        #expect(requests == [.audio])
+    }
+}

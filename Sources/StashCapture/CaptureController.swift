@@ -42,6 +42,66 @@ struct CaptureFailure: LocalizedError {
     }
 }
 
+enum CapturePermission: String, LocalizedError, CaseIterable {
+    case screen = "ScreenCapture"
+    case accessibility = "Accessibility"
+    case microphone = "Microphone"
+    case camera = "Camera"
+
+    var title: String {
+        switch self {
+        case .screen: local("Screen Recording", "屏幕录制")
+        case .accessibility: local("Accessibility", "辅助功能")
+        case .microphone: local("Microphone", "麦克风")
+        case .camera: local("Camera", "摄像头")
+        }
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .screen:
+            local("Allow Stash to capture your screen in System Settings → Privacy & Security → Screen & System Audio Recording. Quit and reopen Stash after granting access.",
+                  "请在「系统设置 → 隐私与安全性 → 屏幕与系统录音」中允许 Stash 录制屏幕。授权后请退出并重新打开 Stash。")
+        case .accessibility:
+            local("Allow Stash in Accessibility or turn off Show shortcuts to record without shortcut badges.",
+                  "请在「辅助功能」中允许 Stash，或关闭「显示快捷键」后继续录制。")
+        case .microphone:
+            local("Allow Stash to use the microphone or turn off Microphone to record without it.",
+                  "请允许 Stash 使用麦克风，或关闭「麦克风」后继续录制。")
+        case .camera:
+            local("Allow Stash to use the camera or turn off Camera overlay to record without it.",
+                  "请允许 Stash 使用摄像头，或关闭「摄像头画中画」后继续录制。")
+        }
+    }
+
+    var settingsLabel: String { local("Open \(title) Settings…", "打开「\(title)」设置…") }
+
+    @MainActor
+    func showGuide(_ handler: ((Bool) -> Void)?) -> Bool {
+        guard let handler, self == .screen || self == .accessibility else { return false }
+        handler(self == .screen)
+        return true
+    }
+
+    @MainActor
+    func openSettings(using open: (URL) -> Bool = { NSWorkspace.shared.open($0) }) -> Bool {
+        let root = "x-apple.systempreferences:com.apple.preference.security"
+        for path in [root + "?Privacy_" + rawValue, root] {
+            if let url = URL(string: path), open(url) { return true }
+        }
+        return false
+    }
+
+    static func denied(by error: Error) -> Self? {
+        if let permission = error as? Self { return permission }
+        let issue = error as NSError
+        if issue.domain == SCStreamError.errorDomain && issue.code == SCStreamError.Code.userDeclined.rawValue {
+            return .screen
+        }
+        return nil
+    }
+}
+
 @MainActor
 public final class CaptureController {
     public var onImage: (CGImage) -> Void = { _ in }
@@ -49,6 +109,8 @@ public final class CaptureController {
     public var onText: (String) -> Void = { _ in }
     public var onTranslation: (String) -> Void = { _ in }
     public var onError: (String) -> Void = { _ in }
+    /// Show the host's permission guide. True means screen recording, false means accessibility.
+    public var onPrivacySettings: ((Bool) -> Void)?
     public var shortcutLabel: (CaptureMode) -> String? = { _ in nil }
 
     public var delay = 0
@@ -61,9 +123,12 @@ public final class CaptureController {
     private var scrolling: ScrollCapture?
     private var recording: RecordingSession?
     private var countdown: CapturePanel?
+    private var permissionPanel: CapturePanel?
     private var recognitionFeedback: Task<Void, Error>?
+    private let authorization: CaptureAuthorization
 
-    public init() {}
+    public init() { authorization = .system }
+    init(authorization: CaptureAuthorization) { self.authorization = authorization }
 
     public func cancel() {
         job?.cancel()
@@ -72,6 +137,9 @@ public final class CaptureController {
         picker = nil
         countdown?.orderOut(nil)
         countdown = nil
+        permissionPanel?.orderOut(nil)
+        permissionPanel?.contentView = nil
+        permissionPanel = nil
         recognitionFeedback?.cancel()
         recognitionFeedback = nil
         scrolling?.cancel()
@@ -87,15 +155,16 @@ public final class CaptureController {
             return
         }
         cancel()
-        guard CGPreflightScreenCaptureAccess() else {
-            onError(local("Allow screen recording for Stash in System Settings → Privacy & Security, then reopen Stash.",
-                          "请在系统设置 → 隐私与安全性中允许 Stash 录制屏幕，然后重新打开 Stash。"))
+        guard authorization.status(.screen) == .authorized else {
+            showPermission(.screen)
             return
         }
         if mode == .record {
             let session = RecordingSession()
             recording = session
+            session.onPrivacySettings = onPrivacySettings
             session.error = { [weak self] issue in self?.onError(issue) }
+            session.permissionDenied = { [weak self] in self?.showPermission($0, canRequest: false) }
             session.completion = { [weak self] file in
                 guard let self else { return }
                 self.cancel()
@@ -121,6 +190,36 @@ public final class CaptureController {
         }
     }
 
+    private func showPermission(_ permission: CapturePermission, canRequest: Bool = true) {
+        if permission == .screen, permission.showGuide(onPrivacySettings) { return }
+        let panel = CapturePanel()
+        permissionPanel = panel
+        panel.escape = { [weak self] in self?.cancel() }
+        let screen = NSScreen.atMouse
+        let bounds = screen?.visibleFrame ?? .zero
+        panel.show(at: .init(x: bounds.midX, y: bounds.midY + 95), screen: screen, key: true) {
+            VStack(alignment: .leading, spacing: 14) {
+                Label(permission.title, systemImage: "lock.shield").font(.headline)
+                Text(permission.localizedDescription).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button(local("Cancel", "取消")) { [weak self] in self?.cancel() }.keyboardShortcut(.cancelAction)
+                    Spacer()
+                    if permission == .screen && canRequest {
+                        Button(local("Request Access…", "请求授权…")) { [weak self] in
+                            self?.cancel()
+                            if !CGRequestScreenCaptureAccess() { self?.showPermission(.screen, canRequest: false) }
+                        }
+                    }
+                    Button(permission.settingsLabel) { [weak self] in
+                        self?.cancel()
+                        if permission.showGuide(self?.onPrivacySettings) { return }
+                        if !permission.openSettings() { self?.onError(permission.localizedDescription) }
+                    }.buttonStyle(.borderedProminent)
+                }
+            }.padding(14).frame(width: 452)
+        }
+    }
+
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
         job = Task {
             do {
@@ -128,7 +227,8 @@ public final class CaptureController {
             } catch {
                 guard !Task.isCancelled else { return }
                 cancel()
-                onError(error.localizedDescription)
+                if let permission = CapturePermission.denied(by: error) { showPermission(permission, canRequest: false) }
+                else { onError(error.localizedDescription) }
             }
         }
     }

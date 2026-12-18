@@ -2,6 +2,41 @@ import AppKit
 import AVFoundation
 import ScreenCaptureKit
 
+/// The only path that asks for device access starts at the user's Record/Select button.
+/// Preflight and denial recovery must never bring up a prompt of their own.
+struct CaptureAuthorization {
+    let status: (CapturePermission) -> AVAuthorizationStatus
+    let request: (AVMediaType) async -> Bool
+
+    static let system = CaptureAuthorization(status: { permission in
+        switch permission {
+        case .screen: CGPreflightScreenCaptureAccess() ? .authorized : .denied
+        case .accessibility: AXIsProcessTrusted() ? .authorized : .denied
+        case .microphone: AVCaptureDevice.authorizationStatus(for: .audio)
+        case .camera: AVCaptureDevice.authorizationStatus(for: .video)
+        }
+    }, request: { await AVCaptureDevice.requestAccess(for: $0) })
+
+    @MainActor
+    func authorize(_ options: RecordingOptions, allowRequests: Bool) async throws {
+        var required: [CapturePermission] = [.screen]
+        if options.shortcuts { required.append(.accessibility) }
+        if options.microphone { required.append(.microphone) }
+        if options.camera { required.append(.camera) }
+        for permission in required {
+            try Task.checkCancellation()
+            switch status(permission) {
+            case .authorized: continue
+            case .notDetermined where allowRequests && (permission == .microphone || permission == .camera):
+                let allowed = await request(permission == .microphone ? .audio : .video)
+                try Task.checkCancellation()
+                if !allowed { throw permission }
+            default: throw permission
+            }
+        }
+    }
+}
+
 /// AVCaptureSession.startRunning is synchronous; device setup must not block the menu bar.
 private actor CameraFeed {
     private let session = AVCaptureSession()
@@ -14,7 +49,11 @@ private actor CameraFeed {
         guard let device = AVCaptureDevice.default(for: .video) else {
             throw CaptureFailure("No camera found.", "未找到摄像头。")
         }
-        let input = try AVCaptureDeviceInput(device: device)
+        let input: AVCaptureDeviceInput
+        do { input = try AVCaptureDeviceInput(device: device) }
+        catch let error as AVError where error.code == .applicationIsNotAuthorizedToUseDevice {
+            throw CapturePermission.camera
+        }
         let output = AVCaptureVideoDataOutput()
         output.alwaysDiscardsLateVideoFrames = true
         output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
@@ -44,21 +83,6 @@ final class LiveRecording {
     private var monitor: Any?
     private var started = false
     private var cancelled = false
-
-    static func authorize(_ options: RecordingOptions) async throws {
-        if options.shortcuts && !AXIsProcessTrusted() {
-            throw CaptureFailure("Allow Accessibility for shortcut badges or turn off badges.",
-                                 "请允许辅助功能权限以显示快捷键，或关闭快捷键显示。")
-        }
-        if options.microphone, !(await AVCaptureDevice.requestAccess(for: .audio)) {
-            throw CaptureFailure("Allow microphone access or turn off the microphone.",
-                                 "请授权访问麦克风，或关闭麦克风。")
-        }
-        if options.camera, !(await AVCaptureDevice.requestAccess(for: .video)) {
-            throw CaptureFailure("Allow camera access or turn off picture-in-picture.",
-                                 "请授权访问摄像头，或关闭摄像头画中画。")
-        }
-    }
 
     init(source: CaptureSource, content: SCShareableContent, options: RecordingOptions,
          failure: @escaping (Error) -> Void) async throws {
@@ -99,7 +123,8 @@ final class LiveRecording {
     }
 
     func start() async throws {
-        try Task.checkCancellation()
+        // A permission may have changed during selection or countdown.
+        try await CaptureAuthorization.system.authorize(options, allowRequests: false)
         try await camera?.start(encoder)
         try Task.checkCancellation()
         encoder.willStartStream()
@@ -131,6 +156,11 @@ final class LiveRecording {
     /// requests a device, adds a track, or prompts for new permissions mid-take.
     func change(_ control: RecordingControl, enabled: Bool) async throws {
         guard started, !cancelled else { throw CancellationError() }
+        if enabled {
+            var check = RecordingOptions()
+            check[keyPath: control.option] = true
+            try await CaptureAuthorization.system.authorize(check, allowRequests: false)
+        }
         switch control {
         case .camera:
             if enabled { try await camera?.start(encoder) }

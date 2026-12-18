@@ -20,10 +20,13 @@ enum RecordingControl: CaseIterable {
 final class RecordingSession: ObservableObject {
     var completion: (URL?) -> Void = { _ in }
     var error: (String) -> Void = { _ in }
+    var permissionDenied: (CapturePermission) -> Void = { _ in }
+    var onPrivacySettings: ((Bool) -> Void)?
     @Published var options = RecordingOptions()
     @Published var paused = false
     @Published var busy = false
     @Published var warning: String?
+    @Published private(set) var permission: CapturePermission?
     @Published private(set) var changing: RecordingControl?
     private var initialOptions: RecordingOptions?
     private var indicator: RecordingIndicator?
@@ -42,6 +45,7 @@ final class RecordingSession: ObservableObject {
     }
 
     func configure() {
+        panel.level = .screenSaver
         panel.escape = { [weak self] in self?.completion(nil) }
         panel.show(at: center, screen: NSScreen.atMouse, key: true) { RecordingSetup(session: self) }
     }
@@ -52,18 +56,35 @@ final class RecordingSession: ObservableObject {
     }
 
     func bringForward() {
-        if panel.isVisible { panel.makeKeyAndOrderFront(nil) }
+        if panel.isVisible {
+            panel.level = .screenSaver
+            panel.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    func openPermissionSettings() {
+        guard let permission else { return }
+        // Keep the user's recording choices without covering the System Settings window.
+        panel.level = .normal
+        panel.orderBack(nil)
+        if permission.showGuide(onPrivacySettings) { return }
+        if !permission.openSettings() {
+            bringForward()
+            error(permission.localizedDescription)
+        }
     }
 
     func selectSource() {
         guard !busy else { return }
         busy = true
         warning = nil
+        permission = nil
+        panel.orderOut(nil)
+        panel.level = .screenSaver
         job = Task { [self] in
             do {
-                try await LiveRecording.authorize(options)
+                try await CaptureAuthorization.system.authorize(options, allowRequests: true)
                 try Task.checkCancellation()
-                panel.orderOut(nil)
                 panel.contentView = nil
                 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
                 try Task.checkCancellation()
@@ -90,7 +111,8 @@ final class RecordingSession: ObservableObject {
             } catch {
                 guard !Task.isCancelled else { return }
                 busy = false
-                warning = error.localizedDescription
+                permission = CapturePermission.denied(by: error)
+                warning = permission?.localizedDescription ?? error.localizedDescription
                 configure()
             }
         }
@@ -229,7 +251,8 @@ final class RecordingSession: ObservableObject {
 
     private func failed(_ issue: Error) {
         completion(nil)
-        error(issue.localizedDescription)
+        if let permission = CapturePermission.denied(by: issue) { permissionDenied(permission) }
+        else { error(issue.localizedDescription) }
     }
 
     func close() {

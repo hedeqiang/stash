@@ -53,6 +53,9 @@ struct RecordingSetup: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             if let warning = session.warning { Text(warning).foregroundStyle(.orange) }
+            if let permission = session.permission {
+                Button(permission.settingsLabel) { session.openPermissionSettings() }
+            }
             HStack {
                 Text("MP4 · H.264").foregroundStyle(.secondary)
                 Spacer()
