@@ -7,6 +7,8 @@ let package = Package(
     targets: [
         .target(name: "StashEditor"),
         .testTarget(name: "StashEditorTests", dependencies: ["StashEditor"]),
+        .target(name: "StashTranslation"),
+        .testTarget(name: "StashTranslationTests", dependencies: ["StashTranslation"]),
         .executableTarget(name: "Stash", dependencies: []),
         .testTarget(name: "StashTests", dependencies: ["Stash"]),
     ],
