@@ -103,21 +103,35 @@ final class CloudLink: ObservableObject {
     @Published var active = false
     @Published private(set) var enabled = false
     let share = ShareController()
+    private static let containerIdentifier = "iCloud.com.hedeqiang.stash"
+    private let defaults: UserDefaults
+    let supportsSync: Bool
     private var job: Task<Void, Never>?
     private var timer: Timer?
     private var sync: ShelfSync?
     private var model: Browser?
     private var preparation: Task<Void, Error>?
 
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        supportsSync = ShelfSync.supportsCloudKit(containerIdentifier: Self.containerIdentifier)
+    }
+
+    var unavailableMessage: String {
+        L("This build doesn’t have iCloud access. History stays on this Mac. You can still set up link sharing below.",
+          "当前版本没有 iCloud 权限，历史记录仅保存在此 Mac 上。你仍可在下方配置链接分享。")
+    }
+
     func configure(_ model: Browser) {
-        guard sync == nil else { return }
+        guard self.model == nil else { return }
         self.model = model
         let directory = model.store.root.appendingPathComponent("Sync", isDirectory: true)
         // A terminated process can leave upload chunks or downloaded originals, even
         // when sync is later disabled. A new transfer must not race this cleanup.
         preparation = Task.detached(priority: .utility) { try Self.removeStaleTransfers(in: directory) }
-        sync = ShelfSync(directory: directory, containerIdentifier: "iCloud.com.hedeqiang.stash")
-        if UserDefaults.standard.bool(forKey: "syncEnabled") { enable(true) }
+        guard supportsSync else { return }
+        sync = ShelfSync(directory: directory, containerIdentifier: Self.containerIdentifier)
+        if defaults.bool(forKey: "syncEnabled") { enable(true) }
     }
 
     nonisolated static func removeStaleTransfers(in directory: URL) throws {
@@ -137,11 +151,12 @@ final class CloudLink: ObservableObject {
     }
 
     func enable(_ value: Bool) {
+        guard supportsSync else { feedback = unavailableMessage; return }
         guard sync != nil else { feedback = L("Unavailable in demo mode", "演示模式下不可用"); return }
         timer?.invalidate()
         timer = nil
         enabled = value
-        UserDefaults.standard.set(value, forKey: "syncEnabled")
+        defaults.set(value, forKey: "syncEnabled")
         if value {
             run()
             timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
@@ -182,12 +197,17 @@ struct CloudView: View {
             VStack(alignment: .leading, spacing: 18) {
                 Toggle(L("Sync with iCloud", "使用 iCloud 同步"), isOn: Binding(get: { link.enabled }, set: { value in
                     if value { confirm = true } else { link.enable(false) }
-                })).toggleStyle(.switch).font(.headline)
-                Text(L("Your private iCloud database can sync history, original images, annotations, videos and pinboards every five minutes. Local file references are excluded. Deletions also sync.", "每五分钟通过私有 iCloud 数据库同步历史、原图、标注、视频和固定板。跳过本地文件引用，删除操作也会同步。"))
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button(L("Sync now", "立即同步")) { link.run() }.disabled(!link.enabled || link.active)
-                    Text(link.feedback).font(.caption).textSelection(.enabled)
+                })).toggleStyle(.switch).font(.headline).disabled(!link.supportsSync)
+                if link.supportsSync {
+                    Text(L("Your private iCloud database can sync history, original images, annotations, videos and pinboards every five minutes. Local file references are excluded. Deletions also sync.", "每五分钟通过私有 iCloud 数据库同步历史、原图、标注、视频和固定板。跳过本地文件引用，删除操作也会同步。"))
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button(L("Sync now", "立即同步")) { link.run() }.disabled(!link.enabled || link.active)
+                        Text(link.feedback).font(.caption).textSelection(.enabled)
+                    }
+                } else {
+                    Label(link.unavailableMessage, systemImage: "icloud.slash")
+                        .foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
                 }
                 Divider()
                 link.share.settingsView

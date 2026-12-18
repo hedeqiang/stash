@@ -169,3 +169,24 @@ func incompleteLocalAssetsCannotBecomeCloudUpdates(kind: Kind) throws {
         }
     }
 }
+
+@MainActor @Test(arguments: [false, true])
+func buildWithoutCloudEntitlementKeepsHistoryLocal(previousOptIn: Bool) throws {
+    let name = "Stash.CloudTests." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set(previousOptIn, forKey: "syncEnabled")
+    let link = CloudLink(defaults: defaults)
+    try #require(!link.supportsSync)
+    try temporaryHistory { store in
+        link.configure(Browser(store))
+        #expect(!link.enabled)
+        link.enable(true)
+        link.run()
+        #expect(!link.enabled)
+        #expect(!link.active)
+        #expect(link.feedback == link.unavailableMessage)
+        #expect(defaults.bool(forKey: "syncEnabled") == previousOptIn)
+        #expect(!FileManager.default.fileExists(atPath: store.root.appendingPathComponent("Sync").path))
+    }
+}
