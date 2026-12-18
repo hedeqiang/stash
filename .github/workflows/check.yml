@@ -15,3 +15,5 @@ jobs:
       - run: Scripts/test.sh
       - run: node --test Sources/StashShare/Worker/worker.test.mjs
       - run: Scripts/build.sh
+      - name: Verify native Xcode project
+        run: xcodebuild -quiet -project Stash.xcodeproj -scheme Stash -configuration Debug -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
