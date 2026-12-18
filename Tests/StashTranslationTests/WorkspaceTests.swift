@@ -344,6 +344,109 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     #expect(!panel.intersects(bar))
 }
 
+@MainActor @Test func longTranslationsKeepTheEdgeNearestTheSelectionOnScreen() {
+    let screen = NSRect(x: -1280, y: -500, width: 1280, height: 700)
+    let size = TranslationController.panelSize(on: screen, comparing: false)
+    for upwards in [false, true] {
+        let pointer = NSPoint(x: screen.midX, y: upwards ? screen.minY + 70 : screen.maxY - 70)
+        let start = NSRect(origin: TranslationController.origin(pointer: pointer, size: size, screen: screen),
+                           size: size)
+        let long = TranslationController.resizedFrame(start, on: screen, upwards: upwards,
+                                                      comparing: false, idealHeight: 12_000)
+        #expect(long.width == start.width)
+        #expect(long.height > start.height)
+        #expect(long.height < screen.height * 0.8)
+        #expect(screen.contains(long))
+        #expect(upwards ? long.minY == start.minY : long.maxY == start.maxY)
+        let short = TranslationController.resizedFrame(long, on: screen, upwards: upwards,
+                                                       comparing: false, idealHeight: 222)
+        #expect(short == start)
+    }
+}
+
+@MainActor private final class PreviewEngine: TranslationEngine {
+    let output: String
+    init(_ output: String) { self.output = output }
+    func translate(_ request: TranslationRequest, receive: @escaping @MainActor (String) -> Void) async throws {
+        receive(output)
+    }
+}
+
+/// Measure the real text views in a hidden panel. No language packs or screen capture.
+@MainActor private func translationPreviewSize(_ workspace: TranslationWorkspace) async throws -> CGSize {
+    _ = NSApplication.shared
+    let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let size = TranslationController.panelSize(on: screen, comparing: workspace.compareWith != nil)
+    let frame = NSRect(x: 200, y: 800 - size.height, width: size.width, height: size.height)
+    let window = TranslationPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                                  backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.contentView = nil; window.close() }
+    let card = TranslationCard(workspace: workspace, copy: { _ in }, paste: { _ in }, manage: {}, close: {},
+                               showEngines: {}, resize: { [weak window] comparing, height in
+        guard let window else { return }
+        let next = TranslationController.resizedFrame(window.frame, on: screen, upwards: false, comparing: comparing,
+                                                      idealHeight: height)
+        if next != window.frame { window.setFrame(next, display: true) }
+    })
+    let host = NSHostingView(rootView: card)
+    host.sizingOptions = []
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(80))
+    host.layoutSubtreeIfNeeded()
+    try #require(!window.isVisible)
+    return window.frame.size
+}
+
+@MainActor @Test func translationHeightFollowsRenderedLinesAndLanguage() async throws {
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let prefs = TranslationPreferences(defaults: UserDefaults(suiteName: suite)!)
+    func height(_ text: String, output: String = "早上好。") async throws -> CGFloat {
+        let workspace = TranslationWorkspace(preferences: prefs, text: text, isSelection: true,
+                                             local: PreviewEngine(output), onSave: { _, _ in })
+        workspace.request()
+        defer { workspace.reset() }
+        for _ in 0..<40 where workspace.pending { await Task.yield() }
+        try #require(workspace.result.complete)
+        return try await translationPreviewSize(workspace).height
+    }
+    let short = try await height("One\nTwo")
+    let manual = try await height("One\nTwo\n三\n四\n五")
+    let wrapped = try await height(String(repeating: "自动换行", count: 60))
+    let longResult = try await height("Summary", output: String(repeating: "超长译文需要滚动。", count: 100))
+    #expect(short == 222)
+    #expect(manual > short)
+    #expect(wrapped > short)
+    #expect(longResult == 480)
+}
+
+@MainActor @Test func permissionAndLanguagePacksDoNotShowAReadyService() async throws {
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let prefs = configured(SyntheticEngine(), suite: suite)
+    let system = SystemEngine(availability: { _, _ in .supported })
+    let workspace = TranslationWorkspace(preferences: prefs, text: "Good morning", isSelection: true,
+                                         local: system, onSave: { _, _ in })
+    defer { workspace.reset() }
+    let card = TranslationCard(workspace: workspace, copy: { _ in }, paste: { _ in }, manage: nil, close: {})
+    workspace.request()
+    let choice = try #require(workspace.consent)
+    #expect(card.engineIndicator == TranslationStyle.warning)
+    #expect(card.statusIndicator == TranslationStyle.warning)
+    workspace.allow(choice)
+    for _ in 0..<40 where workspace.pending { await Task.yield() }
+    try #require(workspace.result.complete)
+    #expect(card.engineIndicator == TranslationStyle.ready)
+    #expect(card.statusIndicator == TranslationStyle.emphasis)
+    workspace.choose("apple")
+    for _ in 0..<80 where system.job == nil { await Task.yield() }
+    try #require(system.job?.phase == .needsDownload)
+    #expect(card.engineIndicator == TranslationStyle.warning)
+    #expect(card.statusIndicator == TranslationStyle.warning)
+}
+
 @MainActor @Test func translationTextContrastAcrossAppearances() {
     typealias Style = TranslationStyle
     for scheme in [ColorScheme.light, .dark] {
@@ -421,13 +524,6 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
 @MainActor @Test func translationInterfacePreviews() async throws {
     guard let path = ProcessInfo.processInfo.environment["STASH_SNAPSHOTS"], !path.isEmpty else { return }
     _ = NSApplication.shared
-    final class PreviewEngine: TranslationEngine {
-        let output: String
-        init(_ output: String) { self.output = output }
-        func translate(_ request: TranslationRequest, receive: @escaping @MainActor (String) -> Void) async throws {
-            receive(output)
-        }
-    }
 
     let suite = UUID().uuidString
     defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -472,8 +568,9 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     func render(_ workspace: TranslationWorkspace, name: String) async throws {
         let card = TranslationCard(workspace: workspace, copy: { _ in }, paste: { _ in }, manage: {}, close: {},
                                    showEngines: {})
-        let size = TranslationController.panelSize(on: CGRect(x: 0, y: 0, width: 1440, height: 900),
-                                                   comparing: workspace.compareWith != nil)
+        let size = try await translationPreviewSize(workspace)
+        if name == "Translation" { #expect(size == NSSize(width: 562, height: 222)) }
+        if name == "TranslationLong" { #expect(size.height > 222 && size.height <= 480) }
         try await capture(card, size: size, name: name)
     }
     for comparing in [false, true] {
@@ -485,6 +582,19 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
         if comparing { try #require(workspace.comparison.complete) }
         try await render(workspace, name: comparing ? "TranslationCompare" : "Translation")
     }
+    let long = TranslationWorkspace(preferences: prefs, text: """
+        \(SampleTranslation.source)
+        Large files now upload in the background. You can close the document and keep working while the upload finishes.
+        Shared folders show who is viewing a file. Comments stay with the file when you move it to a different folder.
+        """, isSelection: true, local: PreviewEngine("""
+        \(sample.output)
+        现在，大文件可以在后台上传。上传期间，你可以关闭文档，继续处理其他工作，无需等待上传完成。
+        共享文件夹会显示正在查看文件的成员。将文件移到其他文件夹时，相关评论也会随文件一起移动。
+        """), onSave: { _, _ in })
+    long.request()
+    for _ in 0..<40 where long.pending { await Task.yield() }
+    try #require(long.result.complete)
+    try await render(long, name: "TranslationLong")
     let input = TranslationWorkspace(preferences: prefs, text: "", isSelection: false, local: sample, onSave: { _, _ in })
     input.notice = SelectionFailure.unavailable.localizedDescription
     try await render(input, name: "TranslationInput")

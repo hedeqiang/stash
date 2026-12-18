@@ -156,7 +156,10 @@ public final class TranslationController: NSObject, NSWindowDelegate {
             close: { [weak self] in self?.close() },
             screenshot: screenshot, demo: sample != nil,
             showEngines: { [weak self] in self?.toggleEngines() },
-            expandComparison: { [weak self] in self?.setComparison($0) }
+            resize: { [weak self, weak panel] comparing, height in
+                guard let self, self.panel === panel else { return }
+                self.resizePanel(comparing: comparing, idealHeight: height)
+            }
         ))
         host.sizingOptions = []
         panel.contentView = host
@@ -165,6 +168,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         let size = Self.panelSize(on: frame, comparing: false)
         panel.setContentSize(size)
         panel.setFrameOrigin(Self.origin(pointer: pointer, size: size, screen: frame))
+        panel.growsUpwards = panel.frame.minY > pointer.y
         self.panel = panel
         panel.makeKeyAndOrderFront(nil)
         showModes(selection ? .selection : screenshot ? .screenshot : .input, on: frame, target: target)
@@ -181,12 +185,26 @@ public final class TranslationController: NSObject, NSWindowDelegate {
                height: min(comparing ? 328 : 222, max(222, screen.height - 24)))
     }
 
-    private func setComparison(_ enabled: Bool) {
+    /// Keep the edge closest to the selection fixed as a translation streams in.
+    /// Leave room for the document and the mode bar even on a small display.
+    static func resizedFrame(_ frame: NSRect, on screen: NSRect, upwards: Bool,
+                             comparing: Bool, idealHeight: CGFloat) -> NSRect {
+        var size = panelSize(on: screen, comparing: comparing)
+        let room = upwards ? screen.maxY - frame.minY : frame.maxY - screen.minY
+        let limit = min(room, 480, floor(screen.height * 0.7))
+        size.height = max(size.height, min(limit, ceil(idealHeight)))
+        let x = min(screen.maxX - size.width, max(screen.minX, frame.midX - size.width / 2))
+        let y = upwards ? frame.minY : frame.maxY - size.height
+        return NSRect(x: x, y: min(screen.maxY - size.height, max(screen.minY, y)),
+                      width: size.width, height: size.height)
+    }
+
+    private func resizePanel(comparing: Bool, idealHeight: CGFloat) {
         guard let panel, let screen = panel.screen?.visibleFrame else { return }
-        let size = Self.panelSize(on: screen, comparing: enabled)
-        let x = min(screen.maxX - size.width, max(screen.minX, panel.frame.midX - size.width / 2))
-        let y = min(screen.maxY - size.height, max(screen.minY, panel.frame.maxY - size.height))
-        panel.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: size), display: true)
+        let frame = Self.resizedFrame(panel.frame, on: screen, upwards: panel.growsUpwards,
+                                      comparing: comparing, idealHeight: idealHeight)
+        guard frame != panel.frame else { return }
+        panel.setFrame(frame, display: true)
         if let bar = modeBar {
             bar.setFrameOrigin(Self.modeBarOrigin(frame: panel.frame, size: bar.frame.size, on: screen))
         }
@@ -327,6 +345,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
 final class TranslationPanel: NSPanel {
     var handleKey: ((NSEvent) -> Bool)?
     var submit: (() -> Void)?
+    var growsUpwards = false
     override var canBecomeKey: Bool { true }
 
     override func cancelOperation(_ sender: Any?) { close() }

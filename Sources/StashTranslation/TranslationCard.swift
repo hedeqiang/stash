@@ -13,6 +13,26 @@ private struct TranslationHover: ViewModifier {
     }
 }
 
+/// The original card has 38 pt for the source and 53 pt for the translation.
+/// Measure the wrapped text inside each scroll view, including explicit line breaks.
+private struct TextHeights: Equatable, PreferenceKey {
+    var source: CGFloat = 38
+    var result: CGFloat = 53
+    static let defaultValue = TextHeights()
+
+    static func reduce(value: inout TextHeights, nextValue: () -> TextHeights) {
+        let next = nextValue()
+        value.source = max(value.source, next.source)
+        value.result = max(value.result, next.result)
+    }
+
+    var preferredSource: CGFloat { min(132, max(38, ceil(source))) }
+    func panelHeight(comparing: Bool) -> CGFloat {
+        let label: CGFloat = comparing ? 24 : 0
+        return 222 + (preferredSource - 38) + (max(53, ceil(result)) - 53) + label
+    }
+}
+
 struct TranslationCard: View {
     @Bindable var workspace: TranslationWorkspace
     let copy: (String) -> Void
@@ -22,13 +42,23 @@ struct TranslationCard: View {
     var screenshot = false
     var demo = false
     var showEngines: (() -> Void)?
-    var expandComparison: ((Bool) -> Void)?
+    var resize: ((Bool, CGFloat) -> Void)?
+    @ViewState private var heights = TextHeights()
     @FocusState private var focused: Bool
     private typealias Style = TranslationStyle
 
     private var choices: [TranslationPreferences.Choice] { workspace.preferences.choices }
     private var pending: Bool { workspace.pending }
     private var local: Bool { workspace.provider == "apple" && workspace.compareWith == nil }
+    private var waitingOrFailed: Bool {
+        workspace.consent != nil || workspace.result.pending || workspace.result.failure != nil
+    }
+    var engineIndicator: Color { waitingOrFailed ? Style.warning : Style.ready }
+    var statusIndicator: Color {
+        if waitingOrFailed || workspace.comparison.pending || workspace.comparison.failure != nil ||
+            (workspace.notice != nil && !workspace.result.complete) { return Style.warning }
+        return local ? Style.ready : Style.emphasis
+    }
     private var title: String {
         workspace.isSelection ? localized("Selection", "划词翻译") :
             screenshot ? localized("Screen", "截图翻译") : localized("Input", "输入翻译")
@@ -43,13 +73,18 @@ struct TranslationCard: View {
             } else if let choice = workspace.consent {
                 privacyPrompt(choice)
             } else {
-                VStack(alignment: .leading, spacing: 15.5) {
-                    source
-                    HStack(alignment: .top, spacing: 12) {
-                        column(workspace.result, provider: workspace.provider)
-                        if let second = workspace.compareWith {
-                            Style.border.frame(width: 1)
-                            column(workspace.comparison, provider: second)
+                GeometryReader { geometry in
+                    VStack(alignment: .leading, spacing: 15.5) {
+                        // Reserve space for the result if the screen constrains growth.
+                        let label: CGFloat = workspace.compareWith == nil ? 0 : 24
+                        let room = max(38, geometry.size.height - 15.5 - 53 - label)
+                        source.frame(height: min(heights.preferredSource, room))
+                        HStack(alignment: .top, spacing: 12) {
+                            column(workspace.result, provider: workspace.provider)
+                            if let second = workspace.compareWith {
+                                Style.border.frame(width: 1)
+                                column(workspace.comparison, provider: second)
+                            }
                         }
                     }
                 }.padding(.horizontal, 17).padding(.top, 14.5).padding(.bottom, 9)
@@ -65,7 +100,14 @@ struct TranslationCard: View {
         .tint(Style.accent)
         .onAppear { focused = workspace.editing }
         .onChange(of: workspace.editing) { focused = workspace.editing }
-        .onChange(of: workspace.compareWith != nil) { expandComparison?(workspace.compareWith != nil) }
+        .onPreferenceChange(TextHeights.self) { measured in
+            heights = measured
+            let comparing = workspace.compareWith != nil
+            resize?(comparing, measured.panelHeight(comparing: comparing))
+        }
+        .onChange(of: workspace.compareWith != nil) { _, comparing in
+            resize?(comparing, heights.panelHeight(comparing: comparing))
+        }
         .contextMenu { actions }
     }
 
@@ -115,7 +157,7 @@ struct TranslationCard: View {
 
     private var engineLabel: some View {
         HStack(spacing: 7) {
-            Circle().fill(workspace.result.failure != nil ? Style.warning : Style.ready).frame(width: 7, height: 7)
+            Circle().fill(engineIndicator).frame(width: 7, height: 7)
             Text(workspace.provider == "apple" ? "Apple" : name(workspace.provider))
                 .font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
             Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(Style.muted)
@@ -224,8 +266,13 @@ struct TranslationCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear.preference(key: TextHeights.self, value: TextHeights(source: proxy.size.height))
+                        }
+                    }
             }
-        }.foregroundStyle(Style.muted).frame(height: 38)
+        }.foregroundStyle(Style.muted)
     }
 
     private func column(_ lane: TranslationResult, provider: String) -> some View {
@@ -273,6 +320,11 @@ struct TranslationCard: View {
                     Text(lane.text).font(.system(size: 16)).tracking(0.09).lineSpacing(7.5)
                         .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
+                        .background {
+                            GeometryReader { proxy in
+                                Color.clear.preference(key: TextHeights.self, value: TextHeights(result: proxy.size.height))
+                            }
+                        }
                 }
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -302,9 +354,7 @@ struct TranslationCard: View {
     private var footer: some View {
         HStack(spacing: 2) {
             let status = workspace.notice ?? privacyStatus
-            let warning = pending || workspace.result.failure != nil || workspace.comparison.failure != nil ||
-                (workspace.notice != nil && !workspace.result.complete)
-            Circle().fill(warning ? Style.warning : local ? Style.ready : Style.emphasis)
+            Circle().fill(statusIndicator)
                 .frame(width: 7, height: 7).padding(.trailing, 8)
             Text(status).font(.system(size: 11.6)).foregroundStyle(Style.muted).lineLimit(2)
                 .truncationMode(.middle).help(status)
