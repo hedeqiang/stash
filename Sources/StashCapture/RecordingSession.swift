@@ -38,7 +38,10 @@ final class RecordingSession: ObservableObject {
     @Published var paused = false
     @Published var busy = false
     @Published var warning: String?
-    @Published private(set) var permission: CapturePermission?
+    @Published private(set) var permission: CapturePermission? {
+        didSet { permissionCheck?.cancel(); permissionCheck = nil }
+    }
+    private var permissionCheck: Task<Void, Never>?
     @Published private(set) var changing: RecordingControl?
     private var initialOptions: RecordingOptions?
     private var indicator: RecordingIndicator?
@@ -70,9 +73,18 @@ final class RecordingSession: ObservableObject {
 
     func bringForward() {
         if panel.isVisible {
+            recheckPermission()
             panel.level = .screenSaver
             panel.makeKeyAndOrderFront(nil)
         }
+    }
+
+    // Read only the reason for the visible warning. A grant never starts
+    // recording, changes the selected devices or prompts for another one.
+    func recheckPermission(using access: CaptureAuthorization = .system) {
+        guard let permission, access.status(permission) == .authorized else { return }
+        self.permission = nil
+        if warning == permission.localizedDescription { warning = nil }
     }
 
     func openPermissionSettings() {
@@ -80,10 +92,19 @@ final class RecordingSession: ObservableObject {
         // Keep the user's recording choices without covering the System Settings window.
         panel.level = .normal
         panel.orderBack(nil)
-        if permission.showGuide(onPrivacySettings) { return }
-        if !permission.openSettings() {
+        guard permission.showGuide(onPrivacySettings) || permission.openSettings() else {
             bringForward()
             error(permission.localizedDescription)
+            return
+        }
+        // The nonactivating panel may never receive a foreground notification.
+        permissionCheck?.cancel()
+        permissionCheck = Task { [weak self] in
+            for _ in 0..<180 {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard !Task.isCancelled, let self, self.permission == permission else { return }
+                self.recheckPermission()
+            }
         }
     }
 
@@ -325,6 +346,7 @@ final class RecordingSession: ObservableObject {
     }
 
     func close() {
+        permissionCheck?.cancel()
         job?.cancel()
         job = nil
         picker?.dismiss()

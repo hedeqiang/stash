@@ -803,6 +803,33 @@ struct CapturePreview {
 
 @MainActor
 struct RecordingSetupPreview {
+    @Test func returningFromPrivacySettingsOnlyClearsAnAuthorizedWarning() {
+        _ = NSApplication.shared
+        let session = RecordingSession()
+        session.options.shortcuts = true
+        var grants = Set<CapturePermission>()
+        var checked = [CapturePermission]()
+        let access = CaptureAuthorization(status: { kind in
+            checked.append(kind)
+            return grants.contains(kind) ? .authorized : .denied
+        }, request: { _ in Issue.record("Unexpected permission request"); return false })
+        for denied in CapturePermission.allCases {
+            session.setupFailed(denied)
+            grants = Set(CapturePermission.allCases).subtracting([denied])
+            session.recheckPermission(using: access)
+            #expect(session.permission == denied && session.warning == denied.localizedDescription)
+            grants.insert(denied)
+            session.recheckPermission(using: access)
+            #expect(session.permission == nil && session.warning == nil)
+            #expect(session.options.shortcuts && !session.busy)
+        }
+        #expect(checked == CapturePermission.allCases.flatMap { [$0, $0] })
+        session.setupFailed(CaptureFailure("Unrelated failure", "其他错误"))
+        let warning = session.warning
+        session.recheckPermission(using: access)
+        #expect(warning != nil && session.warning == warning)
+    }
+
     @Test func setupAndPermissionRecovery() async throws {
         _ = NSApplication.shared
         let session = RecordingSession()
