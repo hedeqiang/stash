@@ -401,6 +401,51 @@ struct KeyboardTests {
         #expect(board.string(forType: .string) == items[0].text)
     }
 
+    @Test func embeddedNullQueriesCannotTransferThePreviousSelection() throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let model = try #require(f.app.model)
+        let board = f.app.clipboard.board
+        let stamp = board.changeCount
+        model.query = "One\0private"
+        #expect(model.items.isEmpty && model.selected == nil)
+        #expect(try f.key(kVK_Return))
+        #expect(try !f.key(kVK_ANSI_1, .command, text: "1"))
+        #expect(board.changeCount == stamp && f.alerts.isEmpty)
+        let match = try f.app.store.insert(Entry(kind: .text, text: "one\0private", source: "Notes"))
+        model.reload()
+        #expect(model.items == [match])
+        model.filter = .text
+        #expect(model.items == [match])
+    }
+
+    @Test func failedSearchClearsStaleKeyboardTargetsButPreservesAnExplicitQueue() throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let model = try #require(f.app.model)
+        let board = f.app.clipboard.board
+        let stamp = board.changeCount
+        let queued = model.items[1]
+        model.enqueue(queued)
+        model.selectAllLoaded()
+        model.hasMore = true
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        try #require(sqlite3_open(f.root.appendingPathComponent("history.sqlite").path, &db) == SQLITE_OK)
+        try #require(sqlite3_exec(db, "ALTER TABLE boards RENAME TO unavailable", nil, nil, nil) == SQLITE_OK)
+        model.query = "Three"
+        #expect(model.items.isEmpty && model.selection == nil)
+        #expect(model.multi.isEmpty && !model.hasMore)
+        #expect(try f.key(kVK_Return))
+        #expect(try !f.key(kVK_ANSI_1, .command, text: "1"))
+        #expect(board.changeCount == stamp && f.alerts.count == 1)
+        #expect(model.queue == [queued.id])
+        try #require(sqlite3_exec(db, "ALTER TABLE unavailable RENAME TO boards", nil, nil, nil) == SQLITE_OK)
+        model.reload()
+        #expect(model.selected?.kind == .link)
+        #expect(model.next?.id == queued.id)
+    }
+
     @Test func unreadableQueueHeadCanBeRetriedWithoutWritingTheClipboard() throws {
         let f = try Fixture()
         defer { f.close() }

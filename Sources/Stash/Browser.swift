@@ -226,7 +226,18 @@ final class Browser: ObservableObject {
                 let next = multi.isEmpty ? items.first?.id : items.first(where: { multi.contains($0.id) })?.id
                 if selection != next { selection = next }
             }
-        } catch { failed(error.localizedDescription) }
+        } catch {
+            // Return and the numbered shortcuts must never send results from
+            // an earlier query. An explicitly ordered paste queue is separate.
+            resetNavigation()
+            previewMatches.removeAll()
+            pageRevision &+= 1
+            items = []
+            selection = nil
+            multi.removeAll()
+            hasMore = false
+            failed(error.localizedDescription)
+        }
     }
 
     func more() { count += 500; reload() }

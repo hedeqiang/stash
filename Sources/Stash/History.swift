@@ -242,10 +242,16 @@ final class History {
             predicates.append("pinned=1 AND EXISTS (SELECT 1 FROM json_each(CAST(entries.data AS TEXT), '$.boards') WHERE value=?)")
             args.append(id.uuidString)
         }
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !term.isEmpty {
+        func matchSearch(_ term: String) throws {
             let ids = Array(repeating: "?", count: previewMatches.count).joined(separator: ",")
             let preview = ids.isEmpty ? "" : " OR entries.id IN (\(ids))"
+            // FTS5 parses a NUL-terminated expression. Match the complete UTF-8
+            // sequence literally when the user pastes a string containing NUL.
+            if term.utf8.contains(0) {
+                predicates.append("(rowid IN (SELECT rowid FROM search WHERE instr(CAST(body AS BLOB), ?) > 0)\(preview))")
+                args.append(Data(term.utf8))
+                return
+            }
             let tokens = "SELECT rowid FROM search WHERE search MATCH ?"
             // Sample one Shelf page to choose a plan. It never limits the results.
             // A filtered search already has an indexed set of candidate entries.
@@ -272,6 +278,10 @@ final class History {
             }
             let literal = "\"" + term.replacingOccurrences(of: "\"", with: "\"\"") + "\"*"
             args += [literal, term]
+        }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !term.isEmpty {
+            try matchSearch(term)
             args.append(contentsOf: previewMatches.map(\.uuidString))
         }
         let clause = predicates.isEmpty ? "" : " WHERE " + predicates.joined(separator: " AND ")
