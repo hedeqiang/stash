@@ -1,7 +1,7 @@
 import SwiftUI
 
 private enum Palette {
-    static let accent = Color(red: 0.84, green: 0.32, blue: 0.13)
+    static let accent = Color(red: 0.77, green: 0.28, blue: 0.1)
     static let canvas = Color(red: 0.043, green: 0.047, blue: 0.06)
     static let controls = Color(red: 0.065, green: 0.069, blue: 0.085)
     static let card = Color.white.opacity(0.046)
@@ -271,14 +271,18 @@ private struct Inspector: View {
     private var privacy: some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(L("Privacy", "隐私")).font(.headline)
-            if session.suggestions.isEmpty {
-                Button {
-                    session.scan()
-                } label: {
-                    Label(session.scanning ? L("Scanning locally…", "本机识别中…") :
-                          L("Find emails & keys", "查找邮箱和密钥"), systemImage: "text.viewfinder")
+            if session.scanning {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(L("Scanning locally…", "本机识别中…"))
+                    Spacer()
+                    Button(L("Cancel", "取消"), action: session.cancelScan)
+                }
+            } else if session.suggestions.isEmpty {
+                Button(action: session.scan) {
+                    Label(L("Find emails & keys", "查找邮箱和密钥"), systemImage: "text.viewfinder")
                         .frame(maxWidth: .infinity)
-                }.disabled(session.scanning)
+                }
             } else {
                 Text(L("Outlined areas are not hidden yet.", "虚线标记处尚未遮盖。")).foregroundStyle(Palette.secondary)
                 HStack {

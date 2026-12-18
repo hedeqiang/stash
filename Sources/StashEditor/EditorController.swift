@@ -52,6 +52,6 @@ public final class EditorController: NSObject, NSWindowDelegate {
     }
 
     public func windowWillClose(_ notification: Notification) {
-        if let window = notification.object as? NSWindow { sessions.removeValue(forKey: window) }
+        if let window = notification.object as? NSWindow { sessions.removeValue(forKey: window)?.cancelScan() }
     }
 }

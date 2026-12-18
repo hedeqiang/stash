@@ -30,7 +30,11 @@ enum Redaction {
         request.recognitionLanguages = ["en-US", "zh-Hans", "zh-Hant"]
         request.usesLanguageCorrection = false
         try Task.checkCancellation()
-        try VNImageRequestHandler(cgImage: image).perform([request])
+        try await withTaskCancellationHandler {
+            try VNImageRequestHandler(cgImage: image).perform([request])
+        } onCancel: {
+            request.cancel()
+        }
         try Task.checkCancellation()
         return (request.results ?? []).compactMap { observation in
             guard observation.topCandidates(2).contains(where: { containsSensitiveText($0.string) })

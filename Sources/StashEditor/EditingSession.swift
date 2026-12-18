@@ -27,6 +27,7 @@ final class EditingSession: ObservableObject {
     @Published var suggestions: [CGRect] = []
     private var textLayer: Layer?
     private var messageTimer: Task<Void, Never>?
+    private var scanTask: Task<Void, Never>?
 
     init(image: CGImage, markup: Markup = Markup(), onSave: @escaping (CGImage, Data) -> Void) {
         self.image = image
@@ -182,11 +183,16 @@ final class EditingSession: ObservableObject {
     func scan() {
         guard !scanning else { return }
         scanning = true
-        Task { [weak self, image] in
-            defer { self?.scanning = false }
+        scanTask = Task { [weak self, image] in
+            defer {
+                if !Task.isCancelled {
+                    self?.scanning = false
+                    self?.scanTask = nil
+                }
+            }
             do {
                 let rectangles = try await Redaction.suggestions(for: image)
-                guard let self else { return }
+                guard !Task.isCancelled, let self else { return }
                 self.suggestions = rectangles.filter { rect in
                     self.renderer.composition.crop.intersects(rect) &&
                     !self.markup.layers.contains { $0.visible && $0.tool == .conceal && $0.box.contains(rect) }
@@ -195,9 +201,16 @@ final class EditingSession: ObservableObject {
                     self.notify(L("No new matches. Check the image before sharing.", "未发现新匹配，分享前请人工复核。"))
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 self?.notify(L("Scan failed. Use the Redact tool to cover private data.", "识别失败，请手动遮盖敏感信息。"))
             }
         }
+    }
+
+    func cancelScan() {
+        scanTask?.cancel()
+        scanTask = nil
+        scanning = false
     }
 
     func coverSuggestions() {

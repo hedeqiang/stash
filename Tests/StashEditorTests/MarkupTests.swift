@@ -114,3 +114,15 @@ private func mark(_ tool: Tool = .rectangle) -> Layer {
     session.undo()
     #expect(session.markup.layers.isEmpty)
 }
+
+@MainActor
+@Test func cancellationDoesNotPublishSuggestions() async throws {
+    let session = EditingSession(image: try fixture()) { _, _ in }
+    session.scan()
+    #expect(session.scanning)
+    session.cancelScan()
+    await Task.yield()
+    #expect(!session.scanning)
+    #expect(session.suggestions.isEmpty)
+    #expect(session.message == nil)
+}
