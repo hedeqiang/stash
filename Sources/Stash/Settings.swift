@@ -93,6 +93,16 @@ enum AppPermission: CaseIterable, Identifiable {
         default: nil
         }
     }
+
+    @MainActor
+    func openSettings(granted: Bool, prompt: () -> Void = {
+        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+    }, openURL: (URL) -> Bool = { NSWorkspace.shared.open($0) }) -> Bool {
+        // Opening the pane alone doesn't register Stash in the Accessibility list.
+        if self == .accessibility && !granted { prompt() }
+        return openURL(settingsURL)
+    }
 }
 
 @MainActor
@@ -154,6 +164,8 @@ final class PermissionState: ObservableObject {
         check()
         guard !allowed.contains(kind) else { return }
         feedback[kind] = accepted ? .accepted : .rejected
+        // A drop from the settings row can leave its feedback hidden behind macOS.
+        if live, guiding != kind { showGuide(kind, on: FloatingPanel.screen) }
         watch(kind)
     }
 
@@ -191,8 +203,8 @@ final class PermissionState: ObservableObject {
         if kind == .screen {
             if !CGRequestScreenCaptureAccess() { open(kind) }
         } else {
-            let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-            if !AXIsProcessTrustedWithOptions(options) { open(kind) }
+            check()
+            if !allowed.contains(kind) { open(kind) }
         }
         check()
     }
@@ -202,8 +214,15 @@ final class PermissionState: ObservableObject {
         closeGuide()
         check()
         let screen = FloatingPanel.screen
-        failedToOpen = !NSWorkspace.shared.open(kind.settingsURL)
-        guard !failedToOpen, kind.supportsAppDrop, let appURL, !allowed.contains(kind) else { return }
+        failedToOpen = !kind.openSettings(granted: allowed.contains(kind))
+        guard !failedToOpen, kind.supportsAppDrop, !allowed.contains(kind) else { return }
+        showGuide(kind, on: screen)
+        watch(kind)
+    }
+
+    private func showGuide(_ kind: AppPermission, on screen: CGRect) {
+        guard let appURL else { return }
+        closeGuide()
         let guide = PermissionGuide(kind: kind, appURL: appURL,
                                     request: { [weak self] in self?.request(kind) },
                                     close: { [weak self] in self?.dismiss() }, state: self)
@@ -214,7 +233,6 @@ final class PermissionState: ObservableObject {
         helper.orderFrontRegardless()
         panel = helper
         guiding = kind
-        watch(kind)
     }
 
     // One timer checks both rows. A drag or a retry gets its own full three

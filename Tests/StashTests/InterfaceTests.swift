@@ -305,6 +305,23 @@ struct InterfaceTests {
         return app
     }
 
+    @Test func openingAccessibilitySettingsRequestsAccessBeforeOpeningThePane() {
+        for permission in AppPermission.allCases {
+            for granted in [false, true] {
+                var events = [String]()
+                let opened = permission.openSettings(granted: granted, prompt: {
+                    events.append("prompt")
+                }, openURL: { url in
+                    events.append(url.absoluteString)
+                    return false
+                })
+                let expected = permission == .accessibility && !granted ? ["prompt"] : []
+                #expect(events == expected + [permission.settingsURL.absoluteString])
+                #expect(!opened)
+            }
+        }
+    }
+
     @Test func dragOutcomesNeverGrantPermissionsOrReportSuccessOnAnotherRow() {
         let state = PermissionState(preview: nil, allowed: [.screen])
         state.finishedDrop(.accessibility, accepted: false)
