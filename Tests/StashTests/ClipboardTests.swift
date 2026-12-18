@@ -69,3 +69,15 @@ import Testing
     clipboard.observe(source: "Notes", bundle: "notes", ignored: false)
     #expect(clipboard.consume(ignored: ["notes"]) == nil)
 }
+
+@MainActor @Test func ignoredPasteboardSourceOverridesForeground() throws {
+    let paste = NSPasteboard.withUniqueName()
+    defer { paste.releaseGlobally() }
+    let clipboard = Clipboard(board: paste)
+    paste.clearContents()
+    paste.setString("private", forType: .string)
+    paste.setString("org.test.Passwords", forType: .init("org.nspasteboard.source"))
+    clipboard.observe(source: "Visible", bundle: "visible", ignored: false)
+    #expect(clipboard.consume(ignored: ["org.test.passwords"]) == nil)
+    #expect(clipboard.hasPending == false)
+}

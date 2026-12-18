@@ -25,10 +25,16 @@ struct ClipboardValue {
         return .text
     }
 
-    static func read(_ board: NSPasteboard, source: String) -> ClipboardValue? {
+    static func read(_ board: NSPasteboard, source: String, ignored: Set<String> = []) -> ClipboardValue? {
         let types = Set((board.types ?? []).map(\.rawValue))
         guard types.isDisjoint(with: privateTypes) else { return nil }
-        if let items = board.pasteboardItems, items.contains(where: { !privateTypes.isDisjoint(with: $0.types.map(\.rawValue)) }) { return nil }
+        let origin = NSPasteboard.PasteboardType("org.nspasteboard.source")
+        for item in board.pasteboardItems ?? [] {
+            guard privateTypes.isDisjoint(with: item.types.map(\.rawValue)) else { return nil }
+            if item.types.contains(origin) {
+                guard let name = item.string(forType: origin), !ignored.contains(name.lowercased()) else { return nil }
+            }
+        }
         func value(_ kind: Kind, _ text: String, _ data: Data? = nil) -> ClipboardValue {
             ClipboardValue(entry: Entry(kind: kind, text: text, source: source), payload: data)
         }
@@ -93,6 +99,7 @@ final class Clipboard {
         self.board = board
         stamp = board.changeCount
     }
+    var hasPending: Bool { pending != nil }
     var changed: Bool { board.changeCount != stamp }
     func reset() { stamp = board.changeCount; pending = nil }
 
@@ -111,7 +118,7 @@ final class Clipboard {
         guard let pending else { return nil }
         self.pending = nil
         guard !paused, !suspended, !changed, !ignored.contains(pending.bundle) else { return nil }
-        let value = ClipboardValue.read(board, source: pending.name)
+        let value = ClipboardValue.read(board, source: pending.name, ignored: ignored)
         return !changed ? value : nil
     }
 
