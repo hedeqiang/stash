@@ -173,6 +173,40 @@ struct LinkPreviewTests {
         #expect(count == 2)
     }
 
+    @Test func automaticPreviewsWaitingForASlotFollowTheirVisibleCards() async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let pages = LinkPreviews()
+        var visits = [String]()
+        pages.connect(defaults) { url in
+            visits.append(url.lastPathComponent)
+            return LinkMetadata(title: "Title")
+        }
+        pages.setAutomatic(true)
+        // Fill the three slots without yielding the main actor to the loader.
+        for i in 0..<3 { pages.request(link("https://example.org/active-\(i)")) }
+        let shared = link("https://example.org/shared")
+        let hidden = link("https://example.org/hidden")
+        let manual = link("https://example.org/manual")
+        let deleted = link("https://example.org/deleted")
+        let shelf = UUID(), library = UUID()
+        for item in [shared, hidden, manual, deleted] {
+            pages.request(item, viewer: shelf)
+            pages.request(item, viewer: library)
+        }
+        pages.request(manual, manual: true)
+        for item in [shared, hidden, manual, deleted] { pages.hide(item.id, viewer: shelf) }
+        pages.hide(hidden.id, viewer: library)
+        pages.hide(manual.id, viewer: library)
+        pages.discard([deleted.id])
+        for _ in 0..<100 where pages.metadata(for: shared) == nil || pages.metadata(for: manual) == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(visits.sorted() == ["active-0", "active-1", "active-2", "manual", "shared"])
+        #expect(pages.state(for: hidden) == nil && pages.state(for: deleted) == nil)
+    }
+
     @Test func pendingAndRunningLoadsStopWhenDisabled() async throws {
         let name = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))

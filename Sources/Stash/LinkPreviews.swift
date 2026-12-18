@@ -82,6 +82,7 @@ final class LinkPreviews: ObservableObject {
         let id: UUID
         let url: URL
         let token = UUID()
+        var viewers = Set<UUID>()
     }
     typealias Loader = @MainActor (URL) async throws -> LinkMetadata
     private static let preference = "automaticLinkPreviews"
@@ -139,29 +140,49 @@ final class LinkPreviews: ObservableObject {
             : L("Refresh failed. Showing the previous preview.", "刷新失败，保留上次预览。")
     }
 
-    func request(_ item: Entry, manual: Bool = false) {
+    func request(_ item: Entry, manual: Bool = false, viewer: UUID? = nil) {
         guard canRequest(item), let url = item.webURL else { return }
         if case .loading = state(for: item) { return }
         // Queries can contain invite links and signed parameters. Even with
         // automatic previews on, only visit these after an explicit click.
         if !manual {
             guard automatic, url.query == nil, url.fragment == nil,
-                  state(for: item) == nil, waiting.count < 48 else { return }
+                  state(for: item) == nil else { return }
+            if let index = waiting.firstIndex(where: { $0.id == item.id && $0.url == url }) {
+                if let viewer { waiting[index].viewers.insert(viewer) }
+                return
+            }
+            guard waiting.count < 48 else { return }
         }
         // Keep the last successful result searchable while the same page
         // refreshes. A different address must never reuse its predecessor.
         let previous = metadata(for: item)
         if previous == nil { remove(item.id) }
-        let job = Job(id: item.id, url: url)
-        rows[item.id] = Row(url: url, state: .loading, previous: previous)
-        if manual { waiting.insert(job, at: 0) } else { waiting.append(job) }
+        var job = Job(id: item.id, url: url)
+        if manual {
+            rows[item.id] = Row(url: url, state: .loading, previous: previous)
+            waiting.insert(job, at: 0)
+        } else {
+            // Queue silently so an explicit request can take priority before loading starts.
+            if let viewer { job.viewers.insert(viewer) }
+            waiting.append(job)
+        }
         drain()
+    }
+
+    func hide(_ id: UUID, viewer: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }),
+              waiting[index].viewers.remove(viewer) != nil, waiting[index].viewers.isEmpty else { return }
+        waiting.remove(at: index)
     }
 
     private func drain() {
         guard let loader else { return }
         while running.count < 3, !waiting.isEmpty {
             let job = waiting.removeFirst()
+            if rows[job.id] == nil {
+                rows[job.id] = Row(url: job.url, state: .loading, previous: nil)
+            }
             let task = Task { [weak self] in
                 guard !Task.isCancelled else { return }
                 let result = try? await loader(job.url)
@@ -211,11 +232,12 @@ final class LinkPreviews: ObservableObject {
         running.removeValue(forKey: id)?.task.cancel()
         waiting.removeAll { $0.id == id }
         completed.removeAll { $0 == id }
-        rows[id] = nil
+        if rows[id] != nil { rows[id] = nil }
         if labels.removeValue(forKey: id) != nil { searchChanged.send() }
     }
 
     func discard(_ ids: Set<UUID>) {
+        waiting.removeAll { ids.contains($0.id) }
         for id in ids where rows[id] != nil { remove(id) }
         drain()
     }
@@ -259,22 +281,33 @@ private struct VisibleLink: NSViewRepresentable {
 
     func updateNSView(_ view: Probe, context: Context) {
         guard view.item?.id != item.id || view.item?.text != item.text else { return }
+        view.withdraw()
         view.previews = previews
         view.item = item
-        view.wasVisible = false
         view.schedule()
     }
 
+    static func dismantleNSView(_ view: Probe, coordinator: ()) {
+        view.withdraw()
+        view.item = nil
+    }
+
     final class Probe: NSView {
+        private let viewer = UUID()
         weak var previews: LinkPreviews?
         var item: Entry?
-        var wasVisible = false
+        private var wasVisible = false
         private var scheduled = false
+
+        func withdraw() {
+            if wasVisible, let item { previews?.hide(item.id, viewer: viewer) }
+            wasVisible = false
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
-            wasVisible = false
+            withdraw()
             guard let window else { return }
             NotificationCenter.default.addObserver(self, selector: #selector(occlusionChanged(_:)),
                 name: NSWindow.didChangeOcclusionStateNotification, object: window)
@@ -286,7 +319,10 @@ private struct VisibleLink: NSViewRepresentable {
             schedule()
         }
 
-        @objc private func occlusionChanged(_ notification: Notification) { schedule() }
+        @objc private func occlusionChanged(_ notification: Notification) {
+            if window?.occlusionState.contains(.visible) == true { schedule() }
+            else { withdraw() }
+        }
 
         func schedule() {
             guard !scheduled else { return }
@@ -295,10 +331,10 @@ private struct VisibleLink: NSViewRepresentable {
                 guard let self else { return }
                 scheduled = false
                 guard let window, window.isVisible, window.occlusionState.contains(.visible),
-                      !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, let item else { wasVisible = false; return }
+                      !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, let item else { withdraw(); return }
                 guard !wasVisible else { return }
                 wasVisible = true
-                previews?.request(item)
+                previews?.request(item, viewer: viewer)
             }
         }
     }
