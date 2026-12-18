@@ -177,7 +177,7 @@ extension App {
                 return
             }
             let text = item.kind.isPicture ? item.ocr : item.text
-            if action == .translate { translation.open(text: text, target: previous) }
+            if action == .translate { translation.open(text: text, target: previous, screenshot: item.kind.isPicture) }
             else { saveText(text) }
         case .delete:
             let ids: Set<UUID> = model.library && model.multi.contains(item.id) ? model.multi : [item.id]

@@ -33,15 +33,21 @@ struct InterfaceTests {
         #expect(browser.items.isEmpty)
         try await render("Shelf-Empty", 1024, 440, Shelf(model: browser), defaults)
 
-        browser.library = true
-        browser.queuing = false
-        browser.queue.removeAll()
-        browser.query = ""
-        try await render("Library", 1380, 846, Library(model: browser), defaults)
+        let libraryStore = try History(root: root.appendingPathComponent("Library"))
+        try seed(libraryStore, library: true)
+        defaults.set("Safari", forKey: "smartSources")
+        let library = Browser(libraryStore)
+        library.library = true
+        #expect(library.counts[.all] == 12)
+        #expect(library.counts[.captures] == 3)
+        #expect(library.counts[.source("Safari")] == 3)
+        #expect(library.counts[.ocr] == 3)
+        #expect(library.boards.allSatisfy { library.counts[.board($0.id)] == 4 })
+        try await render("Library", 1380, 846, Library(model: library), defaults)
         defaults.set(false, forKey: "grid")
-        try await render("Library-List", 960, 630, Library(model: browser), defaults)
+        try await render("Library-List", 960, 630, Library(model: library), defaults)
 
-        for page in [Page.general, .capture, .translate] {
+        for page in Page.allCases {
             let view = SettingsView(page: page, shortcuts: Shortcuts(), translation: .init(), store: store,
                                     cleanup: { _ in Issue.record("Unexpected cleanup") },
                                     notify: { _ in Issue.record("Unexpected notification") })
@@ -86,46 +92,66 @@ struct InterfaceTests {
         }
     }
 
-    private func seed(_ store: History) throws {
+    private func seed(_ store: History, library: Bool = false) throws {
         let work = Board(name: L("Bug reports", "问题反馈"), color: 0)
-        try store.save(work)
-        try store.save(Board(name: L("Design refs", "设计参考"), color: 1))
-        try store.save(Board(name: L("Snippets", "代码片段"), color: 2))
-        let entries: [Entry] = [
-            Entry(kind: .screenshot, text: L("Weekly active users", "每周活跃用户"), source: "Figma",
-                  ocr: "Weekly active users\nLast 6 weeks · +18%", detail: "960 × 540 · PNG", pastes: 3, boards: [work.id]),
-            Entry(kind: .text, text: L("Ship the onboarding fix before Thursday’s review, then ask design to review the empty state.",
-                                       "周四评审前修复首次引导的问题，再请设计同事确认空状态文案。"), source: L("Notes", "备忘录")),
-            Entry(kind: .translation, text: "重新联网后，离线编辑会自动合并。", source: "Docs",
-                  original: "Offline edits now merge automatically when you reconnect."),
-            Entry(kind: .link, text: "https://example.org/release", source: "Safari"),
-            Entry(kind: .recording, text: "Onboarding walkthrough", source: "Simulator", detail: "0:24 · MP4"),
-            Entry(kind: .code, text: "git switch -c fix/onboarding\nnpm run test\n    -- --watch", source: "Terminal"),
-            Entry(kind: .color, text: "#5B8DEF", source: L("Picker", "取色器")),
-            Entry(kind: .file, text: "QA notes.pdf", source: "Finder"),
-            Entry(kind: .text, text: L("Prepare release notes", "整理发布说明"), source: "Pages", favorite: true)
+        let design = Board(name: L("Design refs", "设计参考"), color: 1)
+        let snippets = Board(name: L("Snippets", "代码片段"), color: 2)
+        for board in [work, design, snippets] { try store.save(board) }
+        var entries: [Entry] = [
+            Entry(kind: .screenshot, text: L("Plans & billing — annotated", "套餐与账单 — 已标注"), source: "Figma",
+                  ocr: "Plans & billing · Starter · Team · Upgrade · Enterprise · Custom", detail: "1280 × 720 · PNG", pastes: 3, boards: [work.id, design.id]),
+            Entry(kind: .text, text: L("Ship the onboarding fix before Thursday’s review, then tag design on the empty-state copy.",
+                                       "周四评审前修复首次引导的问题，再请设计同事确认空状态文案。"), source: L("Notes", "备忘录"), boards: [work.id]),
+            Entry(kind: .link, text: "https://docs.example.com/release-checklist", source: "Safari", boards: [snippets.id]),
+            Entry(kind: .recording, text: L("Onboarding flow walkthrough", "引导流程演示"), source: "Simulator", detail: "0:24 · MP4", boards: [work.id]),
+            Entry(kind: .code, text: "git switch -c\n    fix/onboarding\nnpm run test\n    -- --watch", source: "Terminal", detail: "Shell", boards: [snippets.id]),
+            Entry(kind: .color, text: "#5B8DEF", source: L("Picker", "取色器"), boards: [design.id]),
+            Entry(kind: .screenshot, text: L("Pricing page, full length", "完整价格页"), source: "Safari", ocr: "Pricing page", boards: [design.id]),
+            Entry(kind: .file, text: "Q4-roadmap.pdf", source: "Finder", boards: [snippets.id]),
+            Entry(kind: .screenshot, text: L("Empty state — inbox zero", "空状态 — 收件箱"), source: "Simulator", ocr: "Inbox zero", boards: [design.id]),
+            Entry(kind: .text, text: L("Blocked on the billing webhook; pairing with Sam after lunch. Release notes draft is in the shared folder.", "午饭后和同事一起排查计费回调，更新说明已放到共享文件夹。"), source: "Slack", favorite: true, boards: [snippets.id]),
+            Entry(kind: .link, text: "https://figma.com/file", source: "Figma"),
+            Entry(kind: .recording, text: L("Checkout bug repro", "复现结账问题"), source: "Safari", detail: "1:12 · MP4", boards: [work.id])
         ]
-        let chart = try #require(CGContext(data: nil, width: 960, height: 540, bitsPerComponent: 8, bytesPerRow: 0,
-                                           space: CGColorSpaceCreateDeviceRGB(),
-                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        chart.setFillColor(gray: 0.99, alpha: 1)
-        chart.fill(.init(x: 0, y: 0, width: 960, height: 540))
-        let title = NSAttributedString(string: "Weekly active users", attributes: [
-            .font: CTFontCreateWithName("Helvetica-Bold" as CFString, 32, nil),
-            .foregroundColor: CGColor(gray: 0.13, alpha: 1)
-        ])
-        chart.textPosition = CGPoint(x: 42, y: 460)
-        CTLineDraw(CTLineCreateWithAttributedString(title), chart)
-        for (index, value) in [120, 210, 166, 265, 372, 294].enumerated() {
-            chart.setFillColor(red: 0.93, green: 0.38, blue: 0.16, alpha: index == 4 ? 1 : 0.45)
-            chart.fill(.init(x: 42 + 150 * index, y: 32, width: 125, height: value))
+        if !library {
+            entries.remove(at: 6)
+            entries = Array(entries.prefix(8))
+            entries.insert(Entry(kind: .translation, text: "重新联网后，离线编辑会自动合并。",
+                                 source: "Docs", original: "Offline edits now merge automatically when you reconnect.", detail: "EN → 中文"), at: 2)
         }
-        let image = try #require(chart.makeImage())
-        let png = try #require(Bitmap.png(image))
+        let minutes = [0, 2, 4, 6, 11, 18, 25, 32, 48, 55, 65, 72]
+        let cal = Calendar.current
         let now = Date()
         for (index, var entry) in entries.enumerated() {
-            entry.date = now.addingTimeInterval(-Double(index * 120 + (index > 5 ? 86_400 : 0)))
-            try store.insert(entry, payload: entry.kind.isPicture ? png : nil, thumbnail: entry.kind.isPicture ? png : nil)
+            if library {
+                let date = cal.date(byAdding: .day, value: index < 8 ? 0 : -1, to: now)!
+                let time = [872, 870, 866, 861, 854, 847, 840, 792, 1068, 602, 581, 555][index]
+                entry.date = cal.date(bySettingHour: time/60, minute: time%60, second: 0, of: date)!
+            } else {
+                entry.date = now.addingTimeInterval(-Double(minutes[index] * 60))
+            }
+            let png = entry.kind.isPicture ? try sample(blue: index == 8, square: !library) : nil
+            try store.insert(entry, payload: png, thumbnail: png)
         }
+    }
+
+    private func sample(blue: Bool, square: Bool) throws -> Data {
+        let width = square ? 860 : 1140
+        let context = try #require(CGContext(data: nil, width: width, height: 720, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        func rect(_ color: Int, _ x: Int, _ y: Int, _ w: Int, _ h: Int) {
+            context.setFillColor(red: CGFloat(color >> 16) / 255, green: CGFloat(color >> 8 & 255) / 255,
+                                 blue: CGFloat(color & 255) / 255, alpha: 1)
+            context.fill(CGRect(x: x, y: 720-y-h, width: w, height: h))
+        }
+        rect(0xEDEEF1, 0, 0, width, 720)
+        rect(0x202431, 68, 62, width/2, 55)
+        rect(0xD4D7DF, 68, 160, width/4, 490)
+        let x = width/4 + 107
+        rect(0xD4D7DF, x, 160, width-x-68, 27)
+        rect(0xD4D7DF, x, 212, (width-x-68)*7/10, 27)
+        rect(blue ? 0x5B8DEF : 0xEA6D39, x, 570, width*29/100, 80)
+        let image = try #require(context.makeImage())
+        return try #require(Bitmap.png(image))
     }
 }

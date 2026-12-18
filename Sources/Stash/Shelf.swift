@@ -120,6 +120,12 @@ struct EntryPreview: View {
         guard let url = URL(string: item.text), let host = url.host else { return item.title }
         return host + (url.path == "/" ? "" : url.path)
     }
+    private var linkLabel: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(address).fixedSize()
+            Text(URL(string: item.text)?.host ?? address).lineLimit(1).truncationMode(.middle)
+        }.help(address)
+    }
     private var colorInfo: String {
         let value = item.text.trimmingCharacters(in: .whitespacesAndNewlines).dropFirst()
         let hex = value.count == 3 ? value.map { "\($0)\($0)" }.joined() : String(value.prefix(6))
@@ -156,7 +162,7 @@ struct EntryPreview: View {
             case .link:
                 if compact {
                     Ink.rgb(0x2E3950)
-                    Text(address).font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    linkLabel.font(.system(size: 13, weight: .semibold, design: .monospaced))
                         .foregroundStyle(item.kind.tint).lineLimit(1).truncationMode(.middle).padding(8)
                 } else {
                     VStack(alignment: .leading, spacing: 7) {
@@ -164,7 +170,7 @@ struct EntryPreview: View {
                             .frame(maxWidth: .infinity).frame(height: 54)
                             .background(Ink.rgb(0x2E3950), in: RoundedRectangle(cornerRadius: 7))
                         Text(item.displayTitle).fontWeight(.semibold).lineLimit(1)
-                        Text(address).foregroundStyle(item.kind.tint).lineLimit(1).truncationMode(.middle)
+                        linkLabel.foregroundStyle(item.kind.tint).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 0)
                     }.padding(10)
                 }
