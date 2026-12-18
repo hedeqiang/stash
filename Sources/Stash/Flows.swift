@@ -5,6 +5,17 @@ import StashEditor
 
 extension App {
     func connectFeatures() {
+        capture.shortcutLabel = { [weak self] mode in
+            guard let self, let action = Action(rawValue: mode.rawValue), !self.shortcuts.conflicts.contains(action) else { return nil }
+            return self.shortcuts.bindings[action]?.label
+        }
+        translation.onTranslateScreen = { [weak self] in self?.performAction(.translate) }
+        translation.shortcutLabels = { [weak self] in
+            [Action.selection, .translate, .input].map { action in
+                guard let self, !self.shortcuts.conflicts.contains(action) else { return "" }
+                return self.shortcuts.bindings[action]?.label ?? ""
+            }
+        }
         cloud.share.onCopy = { [weak self] link in
             guard let self else { return }
             if self.writeText(link) { self.panels.notify(L("Private link copied", "临时分享链接已复制")) }
@@ -22,7 +33,7 @@ extension App {
         }
         capture.onTranslation = { [weak self] text in
             guard let self else { return }
-            self.translation.open(text: text, target: self.captureTarget)
+            self.translation.open(text: text, target: self.captureTarget, screenshot: true)
         }
         translation.isIgnored = { Preferences.ignored.contains($0.lowercased()) }
         translation.setCopySuspended = { [weak self] in self?.clipboard.suspended = $0 }
@@ -221,7 +232,12 @@ extension App {
             guard let image = Bitmap.load(store.url(current, current.filename)) else {
                 throw StorageError(L("Image unavailable", "图片无法打开"))
             }
-            editor.open(image: image, layers: base) { [weak self] flattened, layers in
+            let action: (ItemAction) -> Void = { [weak self] kind in
+                guard let self, let latest = try? self.store.item(current.id) else { return }
+                self.handle(kind, item: latest)
+            }
+            editor.open(image: image, layers: base, title: current.title,
+                        onShare: { action(.share) }, onTranslate: { action(.translate) }) { [weak self] flattened, layers in
                 guard let self else { throw CocoaError(.userCancelled) }
                 let data = try ImageFormat.png.encode(flattened)
                 guard let thumbnail = Bitmap.thumbnail(data) else { throw CocoaError(.fileWriteUnknown) }
