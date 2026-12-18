@@ -41,6 +41,7 @@ struct Entry: Identifiable, Codable, Equatable {
     var filename: String {
         switch kind {
         case .recording: "clip.mp4"
+        case .file: "urls.json"
         case .rich: "content.rtf"
         default: "original.png"
         }
