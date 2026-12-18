@@ -81,6 +81,18 @@ struct InterfaceTests {
         browser.queue.removeAll()
         browser.queuing = false
         try await render("Shelf-CopyOnly", 1024, 440, Shelf(model: browser), defaults)
+        // A pinboard scopes the type strip and its counts.
+        let snippets = try #require(browser.boards.first { $0.color == 2 })
+        browser.pinboard = snippets.id
+        browser.filter = .text
+        #expect(!browser.items.isEmpty && browser.items.allSatisfy { $0.boards.contains(snippets.id) && $0.kind.isText })
+        #expect(browser.scopedCounts[.all] == browser.counts[.board(snippets.id)])
+        try await render("Shelf-Pinboard", 1440, 440, Shelf(model: browser), defaults)
+        try await render("Shelf-Pinboard-Light", 1024, 440, Shelf(model: browser), defaults, appearance: .aqua)
+        try await inChinese {
+            try await render("Shelf-Pinboard-zh", 1024, 440, Shelf(model: browser), defaults)
+        }
+        browser.openShelf()
         browser.query = "no-matching-item"
         #expect(browser.items.isEmpty)
         try await render("Shelf-Empty", 1024, 440, Shelf(model: browser), defaults)
@@ -102,8 +114,23 @@ struct InterfaceTests {
         try await render("Library", 1380, 846, Library(model: library), defaults)
         try await render("Library-Light", 1380, 846, Library(model: library), defaults, appearance: .aqua)
         #expect(library.libraryColumns == Library.columns(for: 1380 - 224 - 300 - 2 - 44))
+        // Every kind gets its own inspector content. The narrow inspector must fit its toolbar.
+        for kind in Kind.allCases {
+            guard let item = library.items.first(where: { $0.kind == kind }) else { continue }
+            library.chooseInLibrary(item, extending: false, range: false)
+            try await render("Inspector-\(kind)", 274, 846, Detail(model: library, item: item), defaults)
+        }
+        library.chooseInLibrary(library.items[0], extending: false, range: false)
+        try await render("Library-Compact", 1100, 700, Library(model: library), defaults)
+        try await inChinese {
+            try await render("Library-zh", 1100, 700, Library(model: library), defaults)
+        }
         library.chooseInLibrary(library.items[3], extending: false, range: true)
+        #expect(library.chosenItems.map(\.id) == library.items.prefix(4).map(\.id))
         try await render("Library-Multi", 1380, 846, Library(model: library), defaults)
+        try await inChinese {
+            try await render("Library-Multi-zh", 1100, 700, Library(model: library), defaults, appearance: .aqua)
+        }
         library.chooseInLibrary(library.items[0], extending: false, range: false)
         defaults.set(false, forKey: "grid")
         try await render("Library-List", 960, 630, Library(model: library), defaults)
@@ -148,14 +175,22 @@ struct InterfaceTests {
             let welcome = Welcome(permissions: permissions, stage: stage, done: { _ in })
             try await render("Permission-\(stage)", 570, 382, welcome, defaults)
         }
+        // Bind the factory shortcuts without registering hot keys. macOS owns ⇧⌘4 here.
+        let shortcuts = Shortcuts(defaults: defaults, register: { _, _ in {} },
+                                  system: { [SystemHotKey(code: 21, modifiers: 768)] })
+        shortcuts.start()
+        #expect(shortcuts.usedByMacOS(.region) && !shortcuts.usedByMacOS(.window))
         for page in Page.allCases {
             let session = SettingsSession(page: page) { Issue.record("Unexpected discard"); return false }
-            let view = SettingsView(session: session, shortcuts: Shortcuts(), translation: .init(), store: store,
+            let view = SettingsView(session: session, shortcuts: shortcuts, translation: .init(), store: store,
                                     cleanup: { _ in Issue.record("Unexpected cleanup") },
                                     notify: { _ in Issue.record("Unexpected notification") }, permissions: permissions)
             try await render("Settings-\(page)", 1024, 782, view, defaults)
-            if page == .general || page == .privacy || page == .cloud {
+            if page == .general || page == .privacy || page == .cloud || page == .shortcuts {
                 try await render("Settings-\(page)-Light", 1024, 782, view, defaults, appearance: .aqua)
+            }
+            try await inChinese {
+                try await render("Settings-\(page)-zh", 1024, 782, view, defaults)
             }
         }
     }

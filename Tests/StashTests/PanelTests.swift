@@ -303,6 +303,13 @@ struct PanelTests {
         let short = StatusSheet(choices: choices, store: store, availableHeight: 400)
         #expect(short.size.height == 400 && short.scrolls)
         try await snapshot("Menu-Short", short, short.size)
+        // Paused history, a queued item and pinned windows add rows. Chinese labels must still fit.
+        let busy = StatusChoices(recent: recent, paused: true, skip: true, history: true, pins: true, queued: true)
+        for action in Action.allCases { busy.shortcuts[action] = Shortcut.initial(action) }
+        try await inChinese {
+            let sheet = StatusSheet(choices: busy, store: store)
+            try await snapshot("Menu-zh", sheet, sheet.size)
+        }
         let model = Browser(store)
         let app = App(isolated: true)
         app.store = store
@@ -316,10 +323,16 @@ struct PanelTests {
         #expect(native.items.compactMap { $0.representedObject as? UUID } == items.map(\.id))
         try await snapshot("QuickActions", QuickActions(model: model, item: first, shortcut: "⇧⌘V", close: {}), QuickActions.size)
         try await snapshot("QuickActions-Light", QuickActions(model: model, item: first, shortcut: "⇧⌘V", close: {}), QuickActions.size, appearance: .aqua)
+        try await inChinese {
+            try await snapshot("QuickActions-zh", QuickActions(model: model, item: first, shortcut: "⇧⌘V", close: {}), QuickActions.size)
+        }
         let image = NSImage(cgImage: try sample(prices: true), size: CGSize(width: 364, height: 200))
         let pin = PinView(title: "Plans & billing", image: image, update: { _, _ in }, close: {})
         try await snapshot("Pin", pin, CGSize(width: 382, height: 244))
         try await snapshot("Pin-Light", pin, CGSize(width: 382, height: 244), appearance: .aqua)
+        try await inChinese {
+            try await snapshot("Pin-zh", pin, CGSize(width: 382, height: 244))
+        }
     }
 
     private func snapshot<V: View>(_ name: String, _ view: V, _ size: CGSize, appearance: NSAppearance.Name = .darkAqua) async throws {
