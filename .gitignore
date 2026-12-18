@@ -1,0 +1,14 @@
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+dist/
+tmp/
+.env
+*.p12
+*.p8
+*.mobileprovision
+*.provisionprofile
+/Stash*.pdf
+/Stash*PRD*.md
