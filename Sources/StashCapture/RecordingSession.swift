@@ -35,6 +35,8 @@ final class RecordingSession: ObservableObject {
     private let defaults: UserDefaults?
     @Published private(set) var preselected: Preselection?
     private var lastSource: Preselection?
+    /// A file export succeeded, so closing the preview loses nothing.
+    @Published private(set) var exported = false
     @Published var options = RecordingOptions() {
         didSet {
             if let defaults { options.save(to: defaults) }
@@ -67,7 +69,7 @@ final class RecordingSession: ObservableObject {
     private var accrued = 0.0
     private var original: URL?
     private(set) var player: AVPlayer?
-    var hasUnsavedMovie: Bool { session != nil || original != nil }
+    var hasUnsavedMovie: Bool { session != nil || (original != nil && !exported) }
     /// Capturing right now, or paused mid-take, rather than in setup, countdown or preview.
     var isLive: Bool { session != nil && !busy && initialOptions != nil }
 
@@ -296,8 +298,16 @@ final class RecordingSession: ObservableObject {
                 try Task.checkCancellation()
                 busy = false
                 player = AVPlayer(url: recording.file)
-                panel.show(at: center, screen: NSScreen.atMouse, key: true) {
-                    RecordingPreview(session: self, movie: movie, quality: recording.quality)
+                // Trim handles are dragged, so only the header moves the window.
+                panel.isMovableByWindowBackground = false
+                panel.escape = nil
+                let screen = NSScreen.atMouse
+                let visible = screen?.visibleFrame ?? .zero
+                let size = RecordingPreview.size(in: visible)
+                // The anchor is the top center of the panel.
+                panel.show(at: .init(x: visible.midX, y: visible.midY + size.height / 2 + 10), screen: screen,
+                           key: true, bar: true) {
+                    RecordingPreview(session: self, movie: movie, quality: recording.quality, size: size)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -348,11 +358,13 @@ final class RecordingSession: ObservableObject {
         }
     }
 
+    /// The Shelf only stores MP4 movies, so `format` applies to file exports.
     @discardableResult
     func export(movie: MovieExporter, range: ClosedRange<Double>, format: MovieExporter.Format,
-                toShelf: Bool) -> Task<Void, Never>? {
+                options: ExportOptions = .init(), toShelf: Bool) -> Task<Void, Never>? {
         guard !busy else { return nil }
         player?.pause()
+        let format = toShelf ? .mp4 : format
         let destination = toShelf ? nil : chooseDestination(format)
         guard toShelf || destination != nil else { return nil }
         busy = true
@@ -360,11 +372,12 @@ final class RecordingSession: ObservableObject {
         job = Task { [self] in
             do {
                 let url = try await movie.export(format, start: range.lowerBound, end: range.upperBound,
-                                                 directory: destination?.deletingLastPathComponent())
+                                                 options: options, directory: destination?.deletingLastPathComponent())
                 if let destination {
                     defer { try? FileManager.default.removeItem(at: url) }
                     try await MovieExporter.install(url, at: destination, keepSource: false)
                     busy = false
+                    exported = true
                     NSWorkspace.shared.activateFileViewerSelecting([destination])
                 } else if let saveVideo {
                     defer { try? FileManager.default.removeItem(at: url) }
@@ -386,6 +399,34 @@ final class RecordingSession: ObservableObject {
     }
 
     func cancelExport() { job?.cancel() }
+
+    /// Close the preview. Without a saved copy this discards the movie, so the view confirms first.
+    func finishPreview() {
+        guard !busy else { return }
+        completion(nil)
+    }
+
+    /// Discard this take and return to setup with the same source selected.
+    func recordAgain() {
+        guard !busy, session == nil else { return }
+        job?.cancel()
+        job = nil
+        player?.pause()
+        player = nil
+        if let original { try? FileManager.default.removeItem(at: original) }
+        original = nil
+        exported = false
+        paused = false
+        accrued = 0
+        began = 0
+        interrupted = false
+        initialOptions = nil
+        warning = nil
+        permission = nil
+        panel.orderOut(nil)
+        panel.contentView = nil
+        configure(preselected: lastSource)
+    }
 
     private func failed(_ issue: Error) {
         completion(nil)
