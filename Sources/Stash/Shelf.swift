@@ -708,7 +708,7 @@ struct Shelf: View {
                         if model.queue.isEmpty && model.selected?.kind == .link {
                             Color.clear.frame(width: 0)
                         }
-                    }
+                    }.layoutPriority(model.queue.isEmpty && model.selected?.kind == .link ? -1 : 0)
                 }
                 Button { if let item = model.nextForTransfer() { model.act(.paste, item) } } label: {
                     HStack(spacing: 8) {
