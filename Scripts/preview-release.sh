@@ -28,6 +28,11 @@ verify() {
     codesign -d --extract-certificates="$scratch/cert" "$bundle"
     cmp "$scratch/cert0" "$scratch/pin.der" || fail 'Signing certificate mismatch.'
     cmp "$bundle/Contents/Info.plist" Resources/Info.plist
+    case "$tag" in
+        v0.1.0-beta.[1-4]) ;; # These four releases predate in-app preview discovery.
+        *) printf '%s\n' "$version" | cmp - "$bundle/Contents/Resources/PreviewVersion.txt" ||
+            fail 'Signed preview version does not match its tag.' ;;
+    esac
     [[ $(plutil -extract CFBundleIdentifier raw -o - "$bundle/Contents/Info.plist") == "$stable_id" ]] || fail 'Unexpected app identifier'
     for arch in arm64 x86_64; do lipo "$bundle/Contents/MacOS/Stash" -verify_arch "$arch"; done
 }
@@ -60,6 +65,9 @@ case "$action" in
         echo 'Checking public certificate identity against the checked-in pin'
         security find-identity -p codesigning "$chain" | grep -F "$identity" || fail 'Preview key or certificate not found in signing keychain.'
         echo 'Applying preview signature'
+        # Only this signing path opts into the preview feed. Seal the exact tag
+        # in the bundle without changing the numeric macOS build fields.
+        printf '%s\n' "$version" > "$app/Contents/Resources/PreviewVersion.txt"
         codesign --force --options runtime --timestamp=none --sign "$identity" \
             --preserve-metadata=entitlements "$app"
         verify "$app"

@@ -522,8 +522,7 @@ struct SettingsView: View {
                 }
             }
             Section {
-                let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-                Text("Stash \(version) · MIT")
+                Text("Stash \(UpdateVersion.display) · MIT")
                 Button(L("Check for updates…", "检查更新…")) { Updater.check() }
                 Link(L("Source and acknowledgments", "源代码与致谢"), destination: URL(string: "https://github.com/hedeqiang/stash")!)
                 Link(L("Report a problem", "反馈问题"), destination: URL(string: "https://github.com/hedeqiang/stash/issues/new/choose")!)

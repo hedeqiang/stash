@@ -7,6 +7,45 @@ enum UpdateIssue: Error {
     case unavailable, invalidRelease, checksum, invalidApplication
 }
 
+/// Only a matching marker in the signed app bundle opts a build into preview discovery.
+struct UpdateVersion: Comparable, Sendable {
+    let text: String
+    private let numbers: [Int]
+    let beta: Int?
+
+    init?(_ text: String) {
+        let parts = text.components(separatedBy: "-beta.")
+        guard parts.count <= 2, let numbers = try? UpdateRelease.numbers(parts[0]) else { return nil }
+        if parts.count == 2 {
+            guard let n = Int(parts[1]), n > 0, String(n) == parts[1] else { return nil }
+            beta = n
+        } else { beta = nil }
+        self.text = text
+        self.numbers = numbers
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        if lhs.numbers != rhs.numbers { return lhs.numbers.lexicographicallyPrecedes(rhs.numbers) }
+        guard let beta = lhs.beta else { return false }
+        return rhs.beta.map { beta < $0 } ?? true
+    }
+
+    static func preview(shortVersion: String, marker: String?) -> Self? {
+        guard let marker else { return nil }
+        let value = marker.hasSuffix("\n") ? String(marker.dropLast()) : marker
+        guard value.hasPrefix(shortVersion + "-beta."), let version = Self(value), version.beta != nil else { return nil }
+        return version
+    }
+
+    static let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    static let installedPreview: UpdateVersion? = {
+        guard let shortVersion, let resources = Bundle.main.resourceURL else { return nil }
+        let marker = try? String(contentsOf: resources.appendingPathComponent("PreviewVersion.txt"), encoding: .utf8)
+        return preview(shortVersion: shortVersion, marker: marker)
+    }()
+    static var display: String { installedPreview?.text ?? shortVersion ?? "dev" }
+}
+
 struct UpdateRelease: Decodable, Sendable {
     struct Asset: Decodable, Sendable {
         let name: String
@@ -28,13 +67,25 @@ struct UpdateRelease: Decodable, Sendable {
         return current.lexicographicallyPrecedes(latest)
     }
 
-    private static func numbers(_ version: String) throws -> [Int] {
+    fileprivate static func numbers(_ version: String) throws -> [Int] {
         let parts = version.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3 else { throw UpdateIssue.invalidRelease }
         return try parts.map { part in
             guard let n = Int(part), n >= 0, String(n) == part else { throw UpdateIssue.invalidRelease }
             return n
         }
+    }
+
+    static func newest(afterPreview installed: UpdateVersion, in releases: [Self]) -> Self? {
+        guard installed.beta != nil else { return nil }
+        return releases.compactMap { release -> (UpdateVersion, Self)? in
+            guard !release.draft, release.tag_name.hasPrefix("v"),
+                  let version = UpdateVersion(release.version), installed < version,
+                  release.prerelease == (version.beta != nil),
+                  (try? release.size(of: release.name, maximum: 512 << 20)) != nil,
+                  (try? release.size(of: "SHA256SUMS", maximum: 4096)) != nil else { return nil }
+            return (version, release)
+        }.max { $0.0 < $1.0 }?.1
     }
 
     func size(of name: String, maximum: Int) throws -> Int {
@@ -62,6 +113,7 @@ struct UpdateRelease: Decodable, Sendable {
 final class UpdateClient: NSObject, URLSessionTaskDelegate {
     static let releases = URL(string: "https://github.com/hedeqiang/stash/releases")!
     static let latest = URL(string: "https://api.github.com/repos/hedeqiang/stash/releases/latest")!
+    static let recent = URL(string: "https://api.github.com/repos/hedeqiang/stash/releases?per_page=30")!
 
     static func allows(_ url: URL) -> Bool {
         let hosts = ["api.github.com", "github.com", "release-assets.githubusercontent.com",
@@ -83,15 +135,32 @@ final class UpdateClient: NSObject, URLSessionTaskDelegate {
         return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }
 
-    static func fetch(in session: URLSession) async throws -> UpdateRelease? {
-        var request = URLRequest(url: latest)
+    private static func request(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
         request.setValue("Stash", forHTTPHeaderField: "User-Agent")
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await session.data(for: request)
+        return request
+    }
+
+    static func fetch(in session: URLSession) async throws -> UpdateRelease? {
+        let (data, response) = try await session.data(for: request(latest))
         let status = (response as? HTTPURLResponse)?.statusCode
         if status == 404 { return nil }
         guard status == 200 else { throw UpdateIssue.unavailable }
         return try JSONDecoder().decode(UpdateRelease.self, from: data)
+    }
+
+    static func discover(afterPreview installed: UpdateVersion, in session: URLSession) async throws -> UpdateRelease? {
+        guard installed.beta != nil else { throw UpdateIssue.invalidRelease }
+        let (data, response) = try await session.data(for: request(recent))
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw UpdateIssue.unavailable }
+        // A malformed entry must not prevent discovery of another usable release.
+        struct Entry: Decodable {
+            let release: UpdateRelease?
+            init(from decoder: Decoder) throws { release = try? UpdateRelease(from: decoder) }
+        }
+        let entries = try JSONDecoder().decode([Entry].self, from: data)
+        return UpdateRelease.newest(afterPreview: installed, in: entries.compactMap(\.release))
     }
 
     static func download(_ release: UpdateRelease, in session: URLSession) async throws -> URL {
@@ -208,8 +277,13 @@ enum Updater {
                 progress = nil
                 checkTask = nil
             }
+            showProgress(L("Checking GitHub…", "正在检查 GitHub…"))
+            if let preview = UpdateVersion.installedPreview {
+                // Preview builds never enter the stable download or installation flow.
+                await checkPreview(preview, in: session)
+                return
+            }
             do {
-                showProgress(L("Checking GitHub…", "正在检查 GitHub…"))
                 let release = try await UpdateClient.fetch(in: session)
                 try Task.checkCancellation()
                 progress?.orderOut(nil)
@@ -217,7 +291,7 @@ enum Updater {
                     alert(L("No stable release is available yet.", "目前还没有稳定版。"))
                     return
                 }
-                let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+                let installed = UpdateVersion.shortVersion ?? ""
                 guard try release.isNewer(than: installed) else {
                     alert(L("Stash \(installed) is up to date.", "Stash \(installed) 已是最新版本。"))
                     return
@@ -250,6 +324,28 @@ enum Updater {
                 offerRelease(L("The update could not be downloaded or verified. Your installation is unchanged.",
                                "无法下载或验证更新，已保留当前版本。"), url: UpdateClient.releases)
             }
+        }
+    }
+
+    private static func checkPreview(_ installed: UpdateVersion, in session: URLSession) async {
+        do {
+            let release = try await UpdateClient.discover(afterPreview: installed, in: session)
+            try Task.checkCancellation()
+            progress?.orderOut(nil)
+            guard let release else {
+                alert(L("No newer release was found for Stash \(installed.text).",
+                        "未找到比 Stash \(installed.text) 更新的版本。"))
+                return
+            }
+            let title = L("Stash \(release.version) is available.", "Stash \(release.version) 已发布。")
+            let detail = L("You’re using \(installed.text). Open GitHub to review the release and install it manually?",
+                           "当前版本为 \(installed.text)。要打开 GitHub 发布页查看详情并手动安装吗？")
+            if alert(title, detail: detail, accept: L("Open release page", "打开发布页")) {
+                NSWorkspace.shared.open(release.page)
+            }
+        } catch {
+            progress?.orderOut(nil)
+            if !Task.isCancelled { alert(L("Could not check GitHub. Try again later.", "无法检查 GitHub 更新，请稍后重试。")) }
         }
     }
 
