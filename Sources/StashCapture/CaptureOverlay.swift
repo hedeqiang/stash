@@ -563,6 +563,14 @@ enum CaptureDecoration {
         if let pointer, bounds.contains(pointer) { magnify(pointer, image: image, in: bounds) }
     }
 
+    /// Scrolling capture strokes just outside the area, so the border never covers captured content.
+    static func scrollOutline(_ area: CGRect) {
+        let border = NSBezierPath(roundedRect: area.insetBy(dx: -2, dy: -2), xRadius: 3, yRadius: 3)
+        border.lineWidth = 2
+        highlight.setStroke()
+        border.stroke()
+    }
+
     static func recording(bounds: CGRect, area: CGRect, pixels: CGSize, fps: Int, paused: Bool) {
         shade(bounds, outside: area)
         let color = paused ? Self.paused : red

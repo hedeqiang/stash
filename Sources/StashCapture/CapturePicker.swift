@@ -286,7 +286,8 @@ struct CaptureTools: View {
 
     private func caption(_ mode: CaptureMode) -> some View {
         HStack(spacing: 4) {
-            Text(mode.shortLabel).lineLimit(1)
+            // The mode name never truncates. Only an unusually long shortcut gives way.
+            Text(mode.shortLabel).lineLimit(1).fixedSize()
             if let shortcut = picker.shortcutLabel(mode) {
                 Text(shortcut).foregroundStyle(Color.captureSecondary).lineLimit(1)
                     .frame(maxWidth: 86).fixedSize(horizontal: false, vertical: true)
@@ -332,8 +333,9 @@ struct CaptureTools: View {
             Button { picker.cycleDelay() } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "timer")
-                    reserving(CapturePicker.delays.filter { $0 > 0 }.map { "\($0) s" }, { Text($0) },
-                              current: picker.delay == 0 ? "" : "\(picker.delay) s")
+                    // Say "Off" rather than leave the width reserved for "10 s" empty.
+                    reserving([local("Off", "关闭")] + CapturePicker.delays.filter { $0 > 0 }.map { "\($0) s" },
+                              { Text($0) }, current: picker.delayLabel)
                 }
                 .font(.system(size: 12)).monospacedDigit()
                 .foregroundStyle(picker.delay > 0 ? Color.captureAccentLight : Self.idle)
