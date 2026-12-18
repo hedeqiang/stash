@@ -3,7 +3,7 @@ import ScreenCaptureKit
 import Vision
 
 public enum CaptureMode: String, CaseIterable {
-    case region, window, display, text, translate, scroll
+    case region, window, display, text, translate, scroll, record
 
     var label: String {
         switch self {
@@ -13,6 +13,7 @@ public enum CaptureMode: String, CaseIterable {
         case .text: local("Grab text", "屏幕取字")
         case .translate: local("Translate", "截图翻译")
         case .scroll: local("Scrolling capture", "滚动截图")
+        case .record: local("Record", "录屏")
         }
     }
 
@@ -24,6 +25,7 @@ public enum CaptureMode: String, CaseIterable {
         case .text: "text.viewfinder"
         case .translate: "character.bubble"
         case .scroll: "arrow.up.and.down.square"
+        case .record: "record.circle"
         }
     }
 }
@@ -56,6 +58,7 @@ public final class CaptureController {
     private var job: Task<Void, Never>?
     private var picker: CapturePicker?
     private var scrolling: ScrollCapture?
+    private var recording: RecordingSession?
     private var countdown: CapturePanel?
     private var recognitionFeedback: Task<Void, Error>?
 
@@ -72,13 +75,32 @@ public final class CaptureController {
         recognitionFeedback = nil
         scrolling?.cancel()
         scrolling = nil
+        recording?.close()
+        recording = nil
     }
 
     public func start(_ mode: CaptureMode) {
+        // An accidental capture hotkey must never discard an active recording or unexported movie.
+        if let recording {
+            recording.bringForward()
+            return
+        }
         cancel()
         guard CGPreflightScreenCaptureAccess() else {
             onError(local("Allow screen recording for Stash in System Settings → Privacy & Security, then reopen Stash.",
                           "请在系统设置 → 隐私与安全性中允许 Stash 录制屏幕，然后重新打开 Stash。"))
+            return
+        }
+        if mode == .record {
+            let session = RecordingSession()
+            recording = session
+            session.error = { [weak self] issue in self?.onError(issue) }
+            session.completion = { [weak self] file in
+                guard let self else { return }
+                self.cancel()
+                if let file { self.onVideo(file) }
+            }
+            session.configure()
             return
         }
         run {
@@ -127,6 +149,7 @@ public final class CaptureController {
         let picker = CapturePicker(mode: mode, cursor: includesCursor, shadow: includesShadow)
         self.picker = picker
         picker.cancel = { [weak self] in self?.cancel() }
+        picker.record = { [weak self] in self?.start(.record) }
         picker.confirm = { [weak self] choice in
             guard let self else { return }
             self.picker?.dismiss()

@@ -1,0 +1,229 @@
+import AVFoundation
+import CoreImage
+import ScreenCaptureKit
+
+struct RecordingOptions {
+    var mode: CaptureMode = .region
+    var fps = 30
+    var cursor = true
+    var clicks = true
+    var shortcuts = false
+    var microphone = false
+    var systemAudio = false
+    var camera = false
+}
+
+/// One host-time timeline for screen, system audio, and microphone. Every input skips the same pause.
+struct RecordingClock {
+    private var epoch: CMTime?
+    private var pause: CMTime?
+    private var excluded = CMTime.zero
+
+    var isPaused: Bool { pause != nil }
+
+    mutating func begin(at time: CMTime) {
+        if epoch == nil && pause == nil { epoch = time }
+    }
+
+    mutating func setPaused(_ stopped: Bool, at time: CMTime) {
+        if stopped {
+            if pause == nil { pause = time }
+        } else if let pause {
+            if epoch != nil { excluded = excluded + (time - pause) }
+            self.pause = nil
+        }
+    }
+
+    func position(_ time: CMTime) -> CMTime? {
+        let current = pause ?? time
+        guard let epoch, current.isNumeric else { return nil }
+        let result = current - epoch - excluded
+        return result >= .zero ? result : nil
+    }
+}
+
+/// All mutable encoder state is confined to queue. No encoded samples or old camera frames are retained.
+final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    let queue = DispatchQueue(label: "Stash.MovieEncoder", qos: .userInitiated)
+    let file: URL
+    private let writer: AVAssetWriter
+    private let video: AVAssetWriterInput
+    private let pixels: AVAssetWriterInputPixelBufferAdaptor
+    private let audio: [SCStreamOutputType: AVAssetWriterInput]
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private let interval: CMTime
+    private let failure: (Error) -> Void
+    private var timeline = RecordingClock()
+    private var overlays = VideoOverlays()
+    private var lastFrame: CVPixelBuffer?
+    private var previous: CMTime?
+    private var lastScreenTime: CMTime?
+    private var stopped = false
+    private var timer: DispatchSourceTimer?
+
+    init(size: CGSize, options: RecordingOptions, failure: @escaping (Error) -> Void) throws {
+        self.failure = failure
+        file = FileManager.default.temporaryDirectory.appendingPathComponent("Stash-\(UUID().uuidString).mp4")
+        interval = CMTime(value: 1, timescale: Int32(options.fps))
+        let writer = try AVAssetWriter(outputURL: file, fileType: .mp4)
+        self.writer = writer
+        let width = Int(size.width), height = Int(size.height)
+        let settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoExpectedSourceFrameRateKey: options.fps,
+                AVVideoMaxKeyFrameIntervalKey: options.fps * 2,
+                AVVideoAverageBitRateKey: min(50_000_000, max(600_000, width * height * options.fps / 8))
+            ]
+        ]
+        video = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        video.expectsMediaDataInRealTime = true
+        pixels = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ])
+        guard writer.canAdd(video) else { throw Self.encodingError }
+        writer.add(video)
+        var inputs = [SCStreamOutputType: AVAssetWriterInput]()
+        for (kind, enabled) in [(SCStreamOutputType.audio, options.systemAudio), (.microphone, options.microphone)] where enabled {
+            let track = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48000,
+                AVNumberOfChannelsKey: kind == .audio ? 2 : 1, AVEncoderBitRateKey: 128000
+            ])
+            track.expectsMediaDataInRealTime = true
+            guard writer.canAdd(track) else { throw Self.encodingError }
+            writer.add(track)
+            inputs[kind] = track
+        }
+        audio = inputs
+        super.init()
+        guard writer.startWriting() else { throw writer.error ?? Self.encodingError }
+        writer.startSession(atSourceTime: .zero)
+        if options.camera || options.shortcuts {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now(), repeating: 1 / Double(options.fps))
+            timer.setEventHandler { [weak self] in self?.refreshOverlays() }
+            timer.resume()
+            self.timer = timer
+        }
+    }
+
+    static let encodingError = CaptureFailure("Unable to encode recording. Try a smaller area.", "无法编码录屏，请缩小范围后重试。")
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) { queue.async { self.fail(error) } }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard !stopped, !timeline.isPaused, sample.isValid, sample.dataReadiness == .ready else { return }
+        let timestamp = sample.presentationTimeStamp
+        if type == .screen {
+            guard let frame = sample.imageBuffer,
+                  let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+                    as? [[SCStreamFrameInfo: Any]], let raw = attachments.first?[.status] as? Int,
+                  SCFrameStatus(rawValue: raw) == .complete else { return }
+            acceptScreen(frame, at: timestamp)
+        } else if let track = audio[type], track.isReadyForMoreMediaData, let position = timeline.position(timestamp) {
+            do {
+                var timing = try sample.sampleTimingInfos()
+                let adjusted = position - timestamp
+                for index in timing.indices {
+                    timing[index].presentationTimeStamp = timing[index].presentationTimeStamp + adjusted
+                    if timing[index].decodeTimeStamp.isNumeric {
+                        timing[index].decodeTimeStamp = timing[index].decodeTimeStamp + adjusted
+                    }
+                }
+                let copy = try CMSampleBuffer(copying: sample, withNewTiming: timing)
+                if !track.append(copy) { fail(writer.error ?? Self.encodingError) }
+            } catch { fail(error) }
+        }
+    }
+
+    func acceptScreen(_ frame: CVPixelBuffer, at timestamp: CMTime) {
+        guard !timeline.isPaused, !stopped, timestamp.isNumeric else { return }
+        timeline.begin(at: timestamp)
+        lastScreenTime = timestamp
+        lastFrame = frame
+        draw(at: timestamp)
+    }
+
+    private func refreshOverlays() {
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
+        guard let lastScreenTime, now - lastScreenTime > interval,
+              overlays.hasBadge || overlays.camera != nil else { return }
+        draw(at: now)
+    }
+
+    private func draw(at timestamp: CMTime) {
+        guard !timeline.isPaused, !stopped, let frame = lastFrame,
+              let time = timeline.position(timestamp), previous.map({ time > $0 }) ?? true,
+              video.isReadyForMoreMediaData else {
+            if writer.status == .failed { fail(writer.error ?? Self.encodingError) }
+            return
+        }
+        var output = frame
+        if let image = overlays.render(frame: frame, at: timestamp) {
+            var target: CVPixelBuffer?
+            guard let pool = pixels.pixelBufferPool,
+                  CVPixelBufferPoolCreatePixelBuffer(nil, pool, &target) == kCVReturnSuccess, let target else { return }
+            context.render(image, to: target)
+            output = target
+        }
+        guard pixels.append(output, withPresentationTime: time) else { fail(writer.error ?? Self.encodingError); return }
+        previous = time
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        if !stopped && !timeline.isPaused { overlays.camera = sampleBuffer.imageBuffer }
+    }
+
+    func setPaused(_ paused: Bool) {
+        queue.async {
+            self.timeline.setPaused(paused, at: CMClockGetTime(CMClockGetHostTimeClock()))
+            if paused { self.overlays = VideoOverlays() }
+        }
+    }
+
+    func showShortcut(_ label: String) {
+        queue.async {
+            guard !self.stopped, !self.timeline.isPaused else { return }
+            self.overlays.shortcut(label, at: CMClockGetTime(CMClockGetHostTimeClock()))
+        }
+    }
+
+    private func fail(_ error: Error) {
+        guard !stopped else { return }
+        stopped = true
+        timer?.cancel()
+        failure(error)
+    }
+
+    func cancel() {
+        queue.async {
+            self.timer?.cancel()
+            self.stopped = true
+            if self.writer.status == .writing { self.writer.cancelWriting() }
+            try? FileManager.default.removeItem(at: self.file)
+        }
+    }
+
+    func finish(at timestamp: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                self.stopped = true
+                self.timer?.cancel()
+                guard let previous = self.previous, self.writer.status == .writing else {
+                    continuation.resume(throwing: self.writer.error ?? Self.encodingError)
+                    return
+                }
+                let end = max(self.timeline.position(timestamp) ?? previous, previous + self.interval)
+                self.writer.endSession(atSourceTime: end)
+                self.video.markAsFinished()
+                for track in self.audio.values { track.markAsFinished() }
+                self.writer.finishWriting {
+                    if self.writer.status == .completed { continuation.resume(returning: self.file) }
+                    else { continuation.resume(throwing: self.writer.error ?? Self.encodingError) }
+                }
+            }
+        }
+    }
+}

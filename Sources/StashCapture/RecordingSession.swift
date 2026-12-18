@@ -1,0 +1,198 @@
+import AVKit
+import ScreenCaptureKit
+import SwiftUI
+
+@MainActor
+final class RecordingSession: ObservableObject {
+    var completion: (URL?) -> Void = { _ in }
+    var error: (String) -> Void = { _ in }
+    @Published var options = RecordingOptions()
+    @Published var paused = false
+    @Published var busy = false
+    @Published var warning: String?
+    private var session: LiveRecording?
+    private var picker: CapturePicker?
+    private var panel = CapturePanel()
+    private var job: Task<Void, Never>?
+    private var began = 0.0
+    private var accrued = 0.0
+    private var original: URL?
+    private(set) var player: AVPlayer?
+
+    var elapsed: String {
+        let seconds = Int(accrued + (paused ? 0 : ProcessInfo.processInfo.systemUptime - began))
+        return String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    }
+
+    func configure() {
+        panel.escape = { [weak self] in self?.completion(nil) }
+        panel.show(at: center, screen: NSScreen.atMouse, key: true) { RecordingSetup(session: self) }
+    }
+
+    private var center: NSPoint {
+        let frame = NSScreen.atMouse?.visibleFrame ?? .zero
+        return .init(x: frame.midX, y: frame.midY + 150)
+    }
+
+    func bringForward() {
+        if panel.isVisible { panel.makeKeyAndOrderFront(nil) }
+    }
+
+    func selectSource() {
+        guard !busy else { return }
+        busy = true
+        warning = nil
+        job = Task { [self] in
+            do {
+                try await LiveRecording.authorize(options)
+                try Task.checkCancellation()
+                panel.orderOut(nil)
+                panel.contentView = nil
+                let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+                try Task.checkCancellation()
+                if options.mode == .display {
+                    guard let display = content.displays.first(where: { $0.displayID == NSScreen.atMouse?.displayID }) else {
+                        throw CaptureSource.missingScreen
+                    }
+                    begin(CaptureSource(display: display), content: content)
+                } else {
+                    let picker = CapturePicker(mode: options.mode, cursor: options.cursor, shadow: false)
+                    picker.modes = [.region, .window, .display]
+                    picker.actionTitle = local("Record", "录制")
+                    picker.cancel = { [weak self] in self?.completion(nil) }
+                    picker.confirm = { [weak self] choice in
+                        guard let self else { return }
+                        self.picker?.dismiss()
+                        self.picker = nil
+                        self.options.cursor = choice.cursor
+                        self.begin(choice.source, content: content, delay: choice.delay)
+                    }
+                    self.picker = picker
+                    try await picker.present(content: content)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                busy = false
+                warning = error.localizedDescription
+                configure()
+            }
+        }
+    }
+
+    private func begin(_ source: CaptureSource, content: SCShareableContent, delay: Int = 0) {
+        job = Task { [self] in
+            do {
+                if delay > 0 {
+                    for remaining in (1...delay).reversed() {
+                        panel.showCountdown(remaining) { [weak self] in self?.completion(nil) }
+                        try await Task.sleep(for: .seconds(1))
+                    }
+                    panel.orderOut(nil)
+                }
+                let live = try LiveRecording(source: source, content: content, options: options) { [weak self] issue in
+                    Task { @MainActor in self?.failed(issue) }
+                }
+                session = live
+                try await live.start()
+                try Task.checkCancellation()
+                began = ProcessInfo.processInfo.systemUptime
+                busy = false
+                panel.escape = nil
+                panel.show(at: source.controlPosition, screen: source.screen) { RecordingControls(session: self) }
+            } catch {
+                if !Task.isCancelled { failed(error) }
+            }
+        }
+    }
+
+    func togglePause() {
+        guard !busy, let session else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if paused { began = now } else { accrued += now - began }
+        paused.toggle()
+        session.pause(paused)
+    }
+
+    func stop() {
+        guard !busy, let session else { return }
+        if !paused { togglePause() }
+        busy = true
+        job = Task { [self] in
+            do {
+                let file = try await session.finish()
+                self.session = nil
+                original = file
+                let movie = try await MovieExporter(file: file)
+                try Task.checkCancellation()
+                busy = false
+                player = AVPlayer(url: file)
+                panel.show(at: center, screen: NSScreen.atMouse, key: true) { RecordingPreview(session: self, movie: movie) }
+            } catch {
+                if !Task.isCancelled { failed(error) }
+            }
+        }
+    }
+
+    func export(movie: MovieExporter, range: ClosedRange<Double>, format: MovieExporter.Format, toShelf: Bool) {
+        guard !busy else { return }
+        player?.pause()
+        var destination: URL?
+        if !toShelf {
+            let save = NSSavePanel()
+            save.allowedContentTypes = [format == .gif ? .gif : .mpeg4Movie]
+            save.nameFieldStringValue = "Stash \(Int(Date().timeIntervalSince1970)).\(format.rawValue.lowercased())"
+            // A screen-level overlay otherwise obscures the standard save panel.
+            panel.orderOut(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            let response = save.runModal()
+            panel.makeKeyAndOrderFront(nil)
+            guard response == .OK, let url = save.url else { return }
+            destination = url
+        }
+        busy = true
+        warning = nil
+        job = Task { [self] in
+            do {
+                let url = try await movie.export(format, start: range.lowerBound, end: range.upperBound)
+                if let destination {
+                    defer { try? FileManager.default.removeItem(at: url) }
+                    let fm = FileManager.default
+                    if fm.fileExists(atPath: destination.path) {
+                        _ = try fm.replaceItemAt(destination, withItemAt: url)
+                    } else {
+                        try fm.moveItem(at: url, to: destination)
+                    }
+                    busy = false
+                    NSWorkspace.shared.activateFileViewerSelecting([destination])
+                } else {
+                    completion(url)
+                }
+            } catch {
+                busy = false
+                if !Task.isCancelled { warning = error.localizedDescription }
+            }
+        }
+    }
+
+    func cancelExport() { job?.cancel() }
+
+    private func failed(_ issue: Error) {
+        completion(nil)
+        error(issue.localizedDescription)
+    }
+
+    func close() {
+        job?.cancel()
+        job = nil
+        picker?.dismiss()
+        picker = nil
+        panel.orderOut(nil)
+        panel.contentView = nil
+        session?.cancel()
+        session = nil
+        player?.pause()
+        player = nil
+        if let original { try? FileManager.default.removeItem(at: original) }
+        original = nil
+    }
+}

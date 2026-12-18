@@ -9,6 +9,7 @@ final class CapturePicker: ObservableObject {
     @Published var delay = 0
     let frozenCursor: Bool
     var cancel: () -> Void = {}
+    var record: (() -> Void)?
     var confirm: (CaptureChoice) -> Void = { _ in }
     var modes = CaptureMode.allCases
     var actionTitle = local("Capture", "截取")
@@ -74,6 +75,7 @@ final class CapturePicker: ObservableObject {
     }
 
     func choose(_ next: CaptureMode) {
+        if next == .record { record?(); return }
         mode = next
         for window in windows { (window.contentView as? CaptureOverlay)?.refreshMode() }
     }
@@ -125,7 +127,7 @@ struct CaptureTools: View {
                 }.help(local("Include pointer", "包含光标")).accessibilityLabel(local("Include pointer", "包含光标"))
                     .accessibilityValue(picker.cursor ? local("On", "开启") : local("Off", "关闭"))
             }
-            if picker.mode == .window {
+            if picker.mode == .window && picker.record != nil {
                 Toggle(local("Shadow", "阴影"), isOn: $picker.shadow)
             }
             Button(action: capture) {
