@@ -72,6 +72,8 @@ final class TranslationPreferences {
     }
 
     var plugins: [TranslationPlugin] = []
+    /// A service the translate window asked Settings to show. Settings clears it.
+    var requestedService: String?
 
     init(defaults: UserDefaults = .standard, keys: ServiceKeys = .keychain) {
         self.defaults = defaults
@@ -120,6 +122,18 @@ final class TranslationPreferences {
         guard options.services.contains(where: { $0.id == service.id && $0.keyAccount == service.keyAccount })
         else { return false }
         return options.keyAccounts?[service.keyAccount]
+    }
+
+    /// The service list's status line. A warning needs the user's action.
+    func status(of service: ModelService) -> (text: String, warning: Bool) {
+        if service.enabled && !service.model.isEmpty {
+            return (localized("Ready · ", "可用 · ") + service.model, false)
+        }
+        if ModelCatalog.requiresKey(service), hasSavedKey(for: service) == false {
+            return (localized("Needs an API key", "需要 API 密钥"), true)
+        }
+        if !service.model.isEmpty { return (localized("Hidden", "已隐藏"), false) }
+        return (localized("Not configured", "未配置"), false)
     }
 
     func savedKey(for service: ModelService) throws -> String {

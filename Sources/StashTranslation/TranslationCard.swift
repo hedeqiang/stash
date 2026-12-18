@@ -36,10 +36,12 @@ private struct TextHeights: Equatable, PreferenceKey {
 struct TranslationCard: View {
     @Bindable var workspace: TranslationWorkspace
     let copy: (String) -> Void
+    /// The primary action: paste or replace, or copy and close for a screenshot.
     let paste: (String) -> Void
     let manage: (() -> Void)?
     let close: () -> Void
-    var screenshot = false
+    /// The application that receives a paste, named in the button's tooltip.
+    var targetName: String?
     var showEngines: (() -> Void)?
     var resize: ((Bool, CGFloat) -> Void)?
     @ViewState private var heights = TextHeights()
@@ -49,41 +51,48 @@ struct TranslationCard: View {
     private var choices: [TranslationPreferences.Choice] { workspace.preferences.choices }
     private var pending: Bool { workspace.pending }
     private var local: Bool { workspace.provider == "apple" && workspace.compareWith == nil }
+    private var wide: Bool { workspace.compareWith != nil || workspace.isScreenshot }
     private var waitingOrFailed: Bool {
         workspace.consent != nil || workspace.result.pending || workspace.result.failure != nil
     }
-    var engineIndicator: Color { waitingOrFailed ? Style.warning : Style.ready }
+    /// Green when the text stays on this Mac, yellow when it goes to a remote service.
+    /// Waiting for consent, a language pack or a response is never shown as ready.
+    var engineIndicator: Color {
+        !waitingOrFailed && workspace.isLocal(workspace.provider) ? Style.ready : Style.warning
+    }
     var statusIndicator: Color {
         if waitingOrFailed || workspace.comparison.pending || workspace.comparison.failure != nil ||
             (workspace.notice != nil && !workspace.result.complete) { return Style.warning }
-        return local ? Style.ready : Style.emphasis
+        return workspace.staysLocal ? Style.ready : Style.warning
     }
     private var title: String {
-        workspace.isSelection ? localized("Selection", "划词翻译") :
-            screenshot ? localized("Screen", "截图翻译") : localized("Input", "输入翻译")
+        (workspace.isSelection ? TranslationMode.selection : workspace.isScreenshot ? .screenshot : .input).title
+    }
+    private var showsResult: Bool {
+        [workspace.result, workspace.comparison].contains { $0.pending || $0.complete || $0.failure != nil }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             header.padding(.leading, 17).padding(.trailing, 13).padding(.top, 1).frame(height: 47).background(Style.panel)
             Style.divider.frame(height: 1)
-            if workspace.editing {
-                editor
-            } else if let choice = workspace.consent {
+            if let choice = workspace.consent {
                 privacyPrompt(choice)
+            } else if workspace.isInput {
+                inputBody
+            } else if workspace.editing {
+                editor
             } else {
                 GeometryReader { geometry in
-                    VStack(alignment: .leading, spacing: 15.5) {
-                        // Reserve space for the result if the screen constrains growth.
-                        let label: CGFloat = workspace.compareWith == nil ? 0 : 24
-                        let room = max(38, geometry.size.height - 15.5 - 53 - label)
-                        source.frame(height: min(heights.preferredSource, room))
-                        HStack(alignment: .top, spacing: 12) {
-                            column(workspace.result, provider: workspace.provider)
-                            if let second = workspace.compareWith {
-                                Style.border.frame(width: 1)
-                                column(workspace.comparison, provider: second)
-                            }
+                    if workspace.isScreenshot && workspace.compareWith == nil {
+                        captureBody
+                    } else {
+                        VStack(alignment: .leading, spacing: 15.5) {
+                            // Reserve space for the result if the screen constrains growth.
+                            let label: CGFloat = workspace.compareWith == nil ? 0 : 24
+                            let room = max(38, geometry.size.height - 15.5 - 53 - label)
+                            source.frame(height: min(heights.preferredSource, room))
+                            lanes
                         }
                     }
                 }.padding(.horizontal, 17).padding(.top, 14.5).padding(.bottom, 9)
@@ -97,15 +106,14 @@ struct TranslationCard: View {
         .foregroundStyle(Style.label)
         .controlSize(.small)
         .tint(Style.accent)
-        .onAppear { focused = workspace.editing }
-        .onChange(of: workspace.editing) { focused = workspace.editing }
+        .onAppear { focused = workspace.editing || workspace.isInput }
+        .onChange(of: workspace.editing) { focused = workspace.editing || workspace.isInput }
         .onPreferenceChange(TextHeights.self) { measured in
             heights = measured
-            let comparing = workspace.compareWith != nil
-            resize?(comparing, measured.panelHeight(comparing: comparing))
+            resize?(wide, measured.panelHeight(comparing: workspace.compareWith != nil))
         }
         .onChange(of: workspace.compareWith != nil) { _, comparing in
-            resize?(comparing, heights.panelHeight(comparing: comparing))
+            resize?(wide, heights.panelHeight(comparing: comparing))
         }
         .contextMenu { actions }
     }
@@ -139,40 +147,56 @@ struct TranslationCard: View {
                 Text(localized("Auto-detected", "自动检测")).font(.system(size: 12)).foregroundStyle(Style.muted)
             }
             Spacer(minLength: 0)
-            if let showEngines {
-                Button(action: showEngines) { engineLabel }.buttonStyle(.plain)
-                    .modifier(TranslationHover())
-                    .accessibilityLabel(localized("Change translation service", "切换翻译服务"))
-            } else {
-                Menu {
-                    ForEach(choices) { choice in Button(choice.name) { workspace.choose(choice.id) } }
-                    if let manage { Button(localized("Manage services…", "管理服务…")) { close(); manage() } }
-                } label: { engineLabel }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            Group {
+                if let showEngines {
+                    Button(action: showEngines) { engineLabel }.buttonStyle(.plain)
+                        .modifier(TranslationHover())
+                } else {
+                    Menu {
+                        ForEach(choices) { choice in Button(choice.name) { workspace.choose(choice.id) } }
+                        if let manage { Button(localized("Manage services…", "管理服务…")) { close(); manage() } }
+                    } label: { engineLabel }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                }
             }
+            .help(localized("Choose a service (⌘E)", "选择翻译服务 (⌘E)"))
+            .accessibilityLabel(localized("Translation service", "翻译服务"))
+            .accessibilityValue(engineName)
         }.lineLimit(1)
+    }
+
+    private var engineName: String {
+        if workspace.result.fallback { return localized("Apple Translation (fallback)", "系统翻译（备用）") }
+        return workspace.provider == "apple" ? "Apple" : name(workspace.provider)
     }
 
     private var engineLabel: some View {
         HStack(spacing: 7) {
             Circle().fill(engineIndicator).frame(width: 7, height: 7)
-            Text(workspace.provider == "apple" ? "Apple" : name(workspace.provider))
+            Text(engineName)
                 .font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
             Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(Style.muted)
         }
-        .padding(.horizontal, 11).frame(minWidth: 86, maxWidth: 138).fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 11)
+        .frame(minWidth: 86, maxWidth: workspace.result.fallback ? 220 : 138).fixedSize(horizontal: true, vertical: false)
         .frame(height: 26)
         .background(Style.control, in: RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Style.border))
         .contentShape(Rectangle())
     }
 
+    private func edit() {
+        guard workspace.checkSource() else { return }
+        if workspace.isInput {
+            focused = true
+            return
+        }
+        workspace.reset()
+        workspace.editing = true
+    }
+
     @ViewBuilder private var actions: some View {
         if !workspace.editing {
-            Button(localized("Edit text", "编辑原文")) {
-                guard workspace.checkSource() else { return }
-                workspace.reset()
-                workspace.editing = true
-            }
+            Button(localized("Edit text", "编辑原文"), action: edit)
             Button(localized("Read original or stop", "朗读原文或停止")) {
                 workspace.speak(workspace.sourceText, language: workspace.detected)
             }
@@ -211,6 +235,8 @@ struct TranslationCard: View {
     private func languageMenu(input: Bool) -> some View {
         let current = input ? workspace.source : workspace.target
         let actual = input ? workspace.detected : workspace.destination
+        let shown = input && current.isEmpty && workspace.sourceText.isEmpty ?
+            localized("Detect", "自动检测") : TranslationPreferences.name(actual)
         return Menu {
             languageOption("", label: localized("Automatic", "自动"), current: current, input: input)
             Divider()
@@ -218,13 +244,12 @@ struct TranslationCard: View {
                 languageOption(tag, label: TranslationPreferences.name(tag), current: current, input: input)
             }
         } label: {
-            Text(input && current.isEmpty && workspace.sourceText.isEmpty ?
-                 localized("Detect", "自动检测") : TranslationPreferences.name(actual))
-                .font(.system(size: 12))
+            Text(shown).font(.system(size: 12))
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .modifier(TranslationHover())
         .accessibilityLabel(input ? localized("Source language", "原文语言") : localized("Target language", "目标语言"))
+        .accessibilityValue(current.isEmpty ? shown + localized(", automatic", "，自动") : shown)
         .help(current.isEmpty ? localized("Automatic", "自动") : TranslationPreferences.name(current))
     }
 
@@ -238,20 +263,118 @@ struct TranslationCard: View {
         }
     }
 
+    private var editorField: some View {
+        let hint = localized("Enter or paste text", "输入或粘贴文字")
+        return TextField(hint, text: $workspace.sourceText, prompt: Style.placeholder(hint), axis: .vertical)
+            .lineLimit(3...4).textFieldStyle(.plain).font(.system(size: 15))
+            .foregroundStyle(Style.label).tint(Style.emphasis)
+            .padding(9).background(Style.control, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? Style.emphasis : Style.border))
+            .focused($focused)
+            .accessibilityLabel(localized("Text to translate", "要翻译的文字"))
+    }
+
+    private var editorHint: some View {
+        Text(localized("Return to translate · Return again to paste · Shift-Return for a new line",
+                       "回车翻译 · 再按回车粘贴译文 · Shift-回车换行"))
+            .font(.system(size: 12)).foregroundStyle(Style.muted)
+    }
+
     private var editor: some View {
         VStack(alignment: .leading, spacing: 8) {
-            let hint = localized("Enter or paste text", "输入或粘贴文字")
-            TextField(hint, text: $workspace.sourceText, prompt: Style.placeholder(hint), axis: .vertical)
-                .lineLimit(3...4).textFieldStyle(.plain).font(.system(size: 15))
-                .foregroundStyle(Style.label).tint(Style.emphasis)
-                .padding(9).background(Style.control, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? Style.emphasis : Style.border))
-                .focused($focused)
-            Text(localized("Return to translate · Return again to paste · Shift-Return for a new line",
-                           "回车翻译 · 再按回车粘贴译文 · Shift-回车换行"))
-                .font(.system(size: 12)).foregroundStyle(Style.muted)
+            editorField
+            editorHint
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, 16).padding(.vertical, 11)
+    }
+
+    /// Typed text stays editable above its translation. Return translates a revision.
+    private var inputBody: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            editorField.background {
+                if showsResult {
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: TextHeights.self, value: TextHeights(source: proxy.size.height))
+                    }
+                }
+            }
+            if showsResult {
+                lanes.opacity(workspace.editing && !pending ? 0.55 : 1)
+            } else {
+                editorHint
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 16).padding(.top, 11).padding(.bottom, 9)
+    }
+
+    private var lanes: some View {
+        HStack(alignment: .top, spacing: 12) {
+            column(workspace.result, provider: workspace.provider)
+            if let second = workspace.compareWith {
+                Style.border.frame(width: 1)
+                column(workspace.comparison, provider: second)
+            }
+        }
+    }
+
+    /// Pair recognized lines with translated lines when the counts agree.
+    static func linePairs(source: String, result: String) -> [(String, String)]? {
+        let split = { (text: String) in
+            text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+        let original = split(source), translated = split(result)
+        guard original.count > 1, original.count == translated.count else { return nil }
+        return Array(zip(original, translated))
+    }
+
+    /// Screenshot text reads best beside its translation, line by line when possible.
+    @ViewBuilder private var captureBody: some View {
+        let lane = workspace.result
+        if lane.complete, let pairs = Self.linePairs(source: workspace.sourceText, result: lane.text) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .top, spacing: 18) {
+                        Text(localized("Text in the capture", "截图中的文字")).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(localized("Translation", "译文")).frame(maxWidth: .infinity, alignment: .leading)
+                    }.font(.system(size: 11, weight: .semibold)).textCase(.uppercase).foregroundStyle(Style.muted)
+                        .padding(.bottom, 6).accessibilityHidden(true)
+                    ForEach(pairs.indices, id: \.self) { index in
+                        Style.divider.frame(height: 1)
+                        HStack(alignment: .top, spacing: 18) {
+                            Text(pairs[index].0).font(.system(size: 13)).foregroundStyle(Style.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(pairs[index].1).font(.system(size: 14))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.lineSpacing(3).fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
+                            .textSelection(.enabled)
+                            .accessibilityElement(children: .combine)
+                    }
+                }.background {
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: TextHeights.self, value: TextHeights(result: proxy.size.height))
+                    }
+                }
+            }
+        } else {
+            HStack(alignment: .top, spacing: 18) {
+                HStack(spacing: 10) {
+                    Rectangle().fill(Style.muted.opacity(0.3)).frame(width: 2)
+                    ScrollView {
+                        Text(workspace.sourceText)
+                            .font(.system(size: 12.55)).tracking(0.035).lineSpacing(4.5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .background {
+                                GeometryReader { proxy in
+                                    Color.clear.preference(key: TextHeights.self, value: TextHeights(result: proxy.size.height))
+                                }
+                            }
+                    }
+                }.foregroundStyle(Style.muted)
+                column(lane, provider: workspace.provider)
+            }
+        }
     }
 
     private var source: some View {
@@ -283,7 +406,7 @@ struct TranslationCard: View {
                             workspace.speak(lane.text, language: workspace.destination)
                         }
                         if lane === workspace.comparison {
-                            icon("tray", localized("Save to Shelf", "保存至 Shelf"), size: 20) { workspace.save(lane.text) }
+                            saveIcon(lane, size: 20)
                             icon("square.on.square", localized("Copy translation", "复制译文"), size: 20) { copyResult(lane) }
                             icon("arrow.left.arrow.right", localized("Paste second translation", "粘贴第二个译文"), size: 20) {
                                 paste(lane.text)
@@ -291,6 +414,10 @@ struct TranslationCard: View {
                         }
                     }
                 }.frame(height: 20)
+            }
+            if let language = lane.alreadyIn, lane.complete {
+                Text(localized("Already in \(language)", "原文已是\(language)"))
+                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Style.muted)
             }
             ScrollView {
                 if let failure = lane.failure {
@@ -354,11 +481,20 @@ struct TranslationCard: View {
         request()
     }
 
+    /// Name the primary action by what Return does in this mode.
+    var primaryTitle: String {
+        if workspace.isSelection { return localized("Replace selection (⏎)", "替换选中文字 (⏎)") }
+        if workspace.isScreenshot { return localized("Copy translation (⏎)", "复制译文 (⏎)") }
+        if let targetName { return localized("Paste into \(targetName) (⏎)", "粘贴到 \(targetName) (⏎)") }
+        return localized("Paste (⏎)", "粘贴 (⏎)")
+    }
+
     private var footer: some View {
         HStack(spacing: 2) {
-            let status = workspace.notice ?? privacyStatus
+            let status = workspace.notice ?? workspace.privacyStatus
             Circle().fill(statusIndicator)
                 .frame(width: 7, height: 7).padding(.trailing, 8)
+                .accessibilityHidden(true)
             Text(status).font(.system(size: 11.6)).foregroundStyle(Style.muted).lineLimit(2)
                 .truncationMode(.middle).help(status)
             Spacer(minLength: 0)
@@ -367,11 +503,19 @@ struct TranslationCard: View {
                     workspace.reset()
                     workspace.notice = localized("Cancelled. Press Return to retry.", "已取消，按回车可重试。")
                 }.buttonStyle(ServiceButton())
-            } else if workspace.result.complete {
-                icon("arrow.left.arrow.right", workspace.isSelection ? localized("Replace ↵", "替换 ↵") : localized("Paste ↵", "粘贴 ↵"),
-                     highlighted: true) { workspace.submit(paste: paste) }
-                icon("square.on.square", localized("Copy translation", "复制译文")) { copyResult(workspace.result) }
-                icon("tray", localized("Save to Shelf", "保存至 Shelf")) { workspace.save(workspace.result.text) }
+            } else if workspace.result.complete && !workspace.editing {
+                icon(workspace.isScreenshot ? "square.on.square" : workspace.isSelection ? "arrow.left.arrow.right" : "doc.on.clipboard",
+                     primaryTitle, highlighted: true) { workspace.submit(paste: paste) }
+                if workspace.isScreenshot {
+                    icon("doc.on.doc", localized("Copy original and translation (⇧⌘C)", "复制原文和译文 (⇧⌘C)")) {
+                        copyBoth()
+                    }
+                } else {
+                    icon("square.on.square", localized("Copy (⌘C)", "复制 (⌘C)")) { copyResult(workspace.result) }
+                }
+                saveIcon(workspace.result)
+                icon("pencil", localized("Edit text", "编辑原文"), action: edit)
+                more
             } else if workspace.requestAccessibility != nil {
                 Button(localized("Allow Accessibility…", "允许辅助功能…"), action: requestSelectionAccess)
                     .buttonStyle(ServiceButton(prominent: true)).fixedSize()
@@ -383,30 +527,58 @@ struct TranslationCard: View {
         }
     }
 
-    private var privacyStatus: String {
-        if local { return workspace.localStatus }
-        var destinations = [workspace.result.requestedDestination, workspace.comparison.requestedDestination]
-            .compactMap { $0 }
-        if workspace.result.fallback || workspace.comparison.fallback {
-            destinations.insert(localized("Using Apple fallback", "已退回系统翻译"), at: 0)
-        } else if destinations.isEmpty {
-            destinations = [workspace.provider, workspace.compareWith].compactMap { id in
-                choices.first { $0.id == id }?.destination
-            }
-        }
-        return destinations.joined(separator: " · ")
+    private var more: some View {
+        Menu { actions } label: {
+            Image(systemName: "ellipsis").font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Style.muted).frame(width: 30, height: 30).contentShape(Rectangle())
+        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .modifier(TranslationHover())
+            .help(localized("More actions", "更多操作")).accessibilityLabel(localized("More actions", "更多操作"))
     }
 
-    private func name(_ id: String) -> String { choices.first { $0.id == id }?.name ?? id }
+    /// Saving is a state, not a repeated action. Automatic saves already count.
+    private func saveIcon(_ lane: TranslationResult, size: CGFloat = 30) -> some View {
+        let saved = lane.saved
+        return Button { workspace.save(lane) } label: {
+            Group {
+                if saved {
+                    Image(systemName: "checkmark").font(.system(size: size == 30 ? 12 : 11, weight: .semibold))
+                } else {
+                    Path { path in
+                        path.addRoundedRect(in: CGRect(x: 0.5, y: 7.5, width: 12, height: 4), cornerSize: CGSize(width: 1, height: 1))
+                        path.move(to: CGPoint(x: 2, y: 5))
+                        path.addLine(to: CGPoint(x: 11, y: 5))
+                        path.move(to: CGPoint(x: 4, y: 2.5))
+                        path.addLine(to: CGPoint(x: 9, y: 2.5))
+                    }.stroke(style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+                        .frame(width: 13, height: 13)
+                }
+            }
+            .foregroundStyle(saved ? Style.ready : Style.muted)
+            .frame(width: size, height: size)
+            .background(saved ? Style.ready.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).modifier(TranslationHover()).allowsHitTesting(!saved)
+            .help(saved ? localized("Saved to Shelf", "已存入 Shelf") : localized("Save to Shelf", "保存至 Shelf"))
+            .accessibilityLabel(saved ? localized("Saved to Shelf", "已存入 Shelf") : localized("Save to Shelf", "保存至 Shelf"))
+    }
+
+    private func name(_ id: String) -> String { workspace.name(of: id) }
 
     private func copyResult(_ lane: TranslationResult) {
         guard workspace.checkSource(), lane.complete else { return }
         copy(lane.text)
-        workspace.notice = localized("Copied", "已复制")
+        workspace.notice = localized("Copied the translation", "已复制译文")
+    }
+
+    private func copyBoth() {
+        guard workspace.checkSource(), workspace.result.complete else { return }
+        copy(workspace.sourceText + "\n\n" + workspace.result.text)
+        workspace.notice = localized("Copied the original and the translation", "已复制原文和译文")
     }
 
     private func icon(_ symbol: String, _ title: String, size: CGFloat = 30,
-                      highlighted: Bool = false, _ action: @escaping () -> Void) -> some View {
+                      highlighted: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Group {
                 if symbol == "arrow.left.arrow.right" {
@@ -417,15 +589,6 @@ struct TranslationCard: View {
                         path.move(to: CGPoint(x: 12, y: 10))
                         path.addLine(to: CGPoint(x: 3, y: 10))
                         path.addLine(to: CGPoint(x: 5, y: 12))
-                    }.stroke(style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
-                        .frame(width: 13, height: 13)
-                } else if symbol == "tray" {
-                    Path { path in
-                        path.addRoundedRect(in: CGRect(x: 0.5, y: 7.5, width: 12, height: 4), cornerSize: CGSize(width: 1, height: 1))
-                        path.move(to: CGPoint(x: 2, y: 5))
-                        path.addLine(to: CGPoint(x: 11, y: 5))
-                        path.move(to: CGPoint(x: 4, y: 2.5))
-                        path.addLine(to: CGPoint(x: 9, y: 2.5))
                     }.stroke(style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
                         .frame(width: 13, height: 13)
                 } else {
@@ -445,8 +608,8 @@ enum TranslationMode: Int, CaseIterable {
     var title: String {
         switch self {
         case .selection: localized("Selection", "划词翻译")
-        case .screenshot: localized("Screen", "截图翻译")
-        case .input: localized("Input", "输入翻译")
+        case .screenshot: localized("Screenshot", "截图翻译")
+        case .input: localized("Type to translate", "输入翻译")
         }
     }
     var symbol: String { ["textformat", "viewfinder", "keyboard"][rawValue] }
@@ -471,7 +634,8 @@ struct TranslationModeBar: View {
                     .foregroundStyle(item == mode ? Color.white : Style.label)
                     .background(item == mode ? Style.prominent : Color.clear, in: RoundedRectangle(cornerRadius: 9))
                     .contentShape(Rectangle())
-                }.modifier(TranslationHover()).help(item.title + "  " + shortcut(item))
+                }.modifier(TranslationHover())
+                    .help(shortcut(item).isEmpty ? item.title : "\(item.title) (\(shortcut(item)))")
                     .accessibilityLabel(item.title)
                     .accessibilityAddTraits(item == mode ? .isSelected : [])
             }
@@ -491,6 +655,8 @@ struct TranslationModeBar: View {
         .padding(6).buttonStyle(.plain).foregroundStyle(Style.label)
         .background(Style.base, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Style.border))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(localized("Translate from", "翻译来源"))
     }
 
     private func shortcut(_ item: TranslationMode) -> String {
@@ -499,6 +665,11 @@ struct TranslationModeBar: View {
 }
 
 /// Display unavailable services without adding them to the keyboard shortcut order.
+///
+/// Ordering invariant: `rows` lists every available choice first, in the same order
+/// as `TranslationPreferences.choices`, followed by unavailable services. ⌘1–⌘9 index
+/// into `choices`, and the arrow keys cycle `focus` within `0..<enabledCount`, so both
+/// rely on the first `enabledCount` rows being exactly the choices, in order.
 @Observable @MainActor
 final class EngineMenuState {
     struct Row: Identifiable {
@@ -530,7 +701,7 @@ final class EngineMenuState {
             return Row(id: choice.id, name: choice.name, detail: detail, enabled: true)
         } + prefs.options.services.filter { !$0.enabled || $0.model.isEmpty }.map { service in
             Row(id: service.id, name: service.name,
-                detail: service.status + localized(" · set up in Settings", " · 前往设置"), enabled: false)
+                detail: prefs.status(of: service).text + localized(" · set up in Settings", " · 前往设置"), enabled: false)
         }
     }
 }
@@ -539,6 +710,8 @@ struct TranslationEngineMenu: View {
     let menu: EngineMenuState
     let choose: (String) -> Void
     let manage: (() -> Void)?
+    /// Open Settings with an unavailable service selected. Without it the row stays disabled.
+    var setUp: ((String) -> Void)?
     private typealias Style = TranslationStyle
 
     /// Keep setup instructions legible even when the engine cannot be chosen.
@@ -554,7 +727,7 @@ struct TranslationEngineMenu: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         ForEach(Array(menu.rows.enumerated()), id: \.element.id) { index, row in
-                            Button { choose(row.id) } label: {
+                            Button { row.enabled ? choose(row.id) : setUp?(row.id) } label: {
                                 HStack(spacing: 10) {
                                     ServiceIcon(id: row.id, name: row.name, size: 22)
                                     VStack(alignment: .leading, spacing: 1) {
@@ -577,8 +750,11 @@ struct TranslationEngineMenu: View {
                                                 in: RoundedRectangle(cornerRadius: 7))
                                     .contentShape(Rectangle())
                             }
-                            .id(index).buttonStyle(RowButton()).disabled(!row.enabled)
+                            .id(index).buttonStyle(RowButton()).disabled(!row.enabled && setUp == nil)
                             .onHover { if $0 && row.enabled { menu.focus = index } }
+                            .help(row.enabled ? "" : setUp == nil
+                                  ? localized("Set up this service in Settings → Translate.", "请在设置 → 翻译中配置此服务。")
+                                  : localized("Open Settings to set up this service", "打开设置以配置此服务"))
                             .accessibilityAddTraits(menu.current == row.id ? .isSelected : [])
                         }
                     }

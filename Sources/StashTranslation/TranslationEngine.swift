@@ -33,6 +33,17 @@ public struct TranslationRequest: Sendable {
         NLLanguageRecognizer.dominantLanguage(for: String(text.prefix(4096)))?.rawValue ?? "en"
     }
 
+    /// Compare languages, not tags: "en" and "en-US" match, Simplified and Traditional Chinese don't.
+    static func sameLanguage(_ first: String, _ second: String) -> Bool {
+        let a = Locale.Language(identifier: first), b = Locale.Language(identifier: second)
+        guard let code = a.languageCode, code == b.languageCode else { return false }
+        let script = { (language: Locale.Language) in
+            language.script ?? Locale.Language(identifier: language.maximalIdentifier).script
+        }
+        guard let left = script(a), let right = script(b) else { return true }
+        return left == right
+    }
+
     static func destination(from source: String, preferred: String, reverse: String, swap: Bool) -> String {
         guard swap, Locale.Language(identifier: source).languageCode == Locale.Language(identifier: preferred).languageCode
         else { return preferred }

@@ -103,6 +103,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
             try? reader.focus(in: $0, includeSelection: false)
         }
         let workspace = TranslationWorkspace(preferences: preferences, text: text, isSelection: selection, onSave: onSave)
+        workspace.isScreenshot = screenshot && !selection
         if selection, let id = target?.bundleIdentifier {
             workspace.sourceAllowed = { [weak self] in self?.isIgnored(id) == false }
         }
@@ -133,14 +134,21 @@ public final class TranslationController: NSObject, NSWindowDelegate {
             }
             self.onPaste(output, target, validate)
         }
-        panel.submit = { [weak workspace] in workspace?.submit(paste: paste) }
+        // Text recognized in a screenshot has no field to paste back into. Whatever
+        // the frontmost app has focused is not a destination the user chose.
+        let deliver: (String) -> Void = workspace.isScreenshot ? { [weak self, weak workspace] output in
+            guard let self, let workspace, self.workspace === workspace, workspace.checkSource() else { return }
+            self.onCopy(output)
+            self.close()
+        } : paste
+        panel.submit = { [weak workspace] in workspace?.submit(paste: deliver) }
         let host = NSHostingView(rootView: TranslationCard(
             workspace: workspace,
             copy: onCopy,
-            paste: paste,
+            paste: deliver,
             manage: onManageServices,
             close: { [weak self] in self?.close() },
-            screenshot: screenshot,
+            targetName: workspace.isInput ? target?.localizedName : nil,
             showEngines: { [weak self] in self?.toggleEngines() },
             resize: { [weak self, weak panel] comparing, height in
                 guard let self, self.panel === panel else { return }
@@ -151,7 +159,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         panel.contentView = host
         let pointer = NSEvent.mouseLocation
         let frame = (NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main)?.visibleFrame ?? .zero
-        let size = Self.panelSize(on: frame, comparing: false)
+        let size = Self.panelSize(on: frame, comparing: workspace.isScreenshot)
         panel.setContentSize(size)
         panel.setFrameOrigin(Self.origin(pointer: pointer, size: size, screen: frame))
         panel.growsUpwards = panel.frame.minY > pointer.y
@@ -245,10 +253,16 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         guard enginePopup == nil else { dismissEngines(); return }
         guard let panel, let workspace, let screen = panel.screen?.visibleFrame else { return }
         let menu = EngineMenuState(workspace)
+        let manage = manage
         let view = TranslationEngineMenu(menu: menu, choose: { [weak self] id in
             self?.dismissEngines()
             self?.workspace?.choose(id)
-        }, manage: manage)
+        }, manage: manage, setUp: manage.map { open in
+            { [weak self] id in
+                self?.preferences.requestedService = id
+                open()
+            }
+        })
         let height = CGFloat(min(8, menu.rows.count) * 41 + 12 + (manage == nil ? 0 : 41))
         let size = NSSize(width: 314, height: min(height, screen.height))
         let popup = auxiliary(view, size: size)
@@ -280,7 +294,35 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         engineMenu = nil
     }
 
+    /// ⌘C copies the translation only when nothing else would handle it:
+    /// no text is selected and the editor holds no unsent revision.
+    private func copiesResult(_ workspace: TranslationWorkspace) -> Bool {
+        guard workspace.result.complete, !workspace.editing, workspace.consent == nil, let panel else { return false }
+        let responder = panel.firstResponder
+        if let text = responder as? NSTextView { return text.selectedRange().length == 0 }
+        return responder === panel || responder === panel.contentView
+    }
+
     private func handleKey(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if event.type == .keyDown, let workspace {
+            if flags == .command, key == "e" {
+                toggleEngines()
+                return true
+            }
+            if flags == [.command, .shift], key == "c", workspace.isScreenshot, workspace.result.complete,
+               !workspace.editing, workspace.checkSource() {
+                onCopy(workspace.sourceText + "\n\n" + workspace.result.text)
+                workspace.notice = localized("Copied the original and the translation", "已复制原文和译文")
+                return true
+            }
+            if flags == .command, key == "c", copiesResult(workspace), workspace.checkSource() {
+                onCopy(workspace.result.text)
+                workspace.notice = localized("Copied the translation", "已复制译文")
+                return true
+            }
+        }
         if let workspace, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            let key = event.charactersIgnoringModifiers, let index = Int(key), (1...9).contains(index),
            index <= workspace.preferences.choices.count {

@@ -478,8 +478,9 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     workspace.allow(choice)
     for _ in 0..<40 where workspace.pending { await Task.yield() }
     try #require(workspace.result.complete)
-    #expect(card.engineIndicator == TranslationStyle.ready)
-    #expect(card.statusIndicator == TranslationStyle.emphasis)
+    // A remote destination is marked yellow even when it succeeded.
+    #expect(card.engineIndicator == TranslationStyle.warning)
+    #expect(card.statusIndicator == TranslationStyle.warning)
     workspace.choose("apple")
     for _ in 0..<80 where system.job == nil { await Task.yield() }
     try #require(system.job?.phase == .needsDownload)
