@@ -2,13 +2,20 @@ import ScreenCaptureKit
 import SwiftUI
 
 final class CaptureOverlay: NSView {
+    struct Candidate {
+        let frame: CGRect
+        let name: String
+    }
+
     private let picker: CapturePicker
-    private let display: SCDisplay
     private let image: CGImage
     private let background: NSImage
-    private let candidates: [SCWindow]
-    private var hovered: SCWindow?
-    private var selection: Selection
+    private let candidates: [Candidate]
+    private let submit: (Int?, CGRect?, CGImage?) -> Void
+    private(set) var hovered: Int?
+    private(set) var selection: Selection
+    private var keyboard = false
+    private(set) var guide: NSView?
     private var pointer: CGPoint?
     private var space = false
     private var dragging = false
@@ -19,20 +26,35 @@ final class CaptureOverlay: NSView {
     override var acceptsFirstResponder: Bool { true }
     override var needsPanelToBecomeKey: Bool { true }
 
-    init(picker: CapturePicker, display: SCDisplay, image: CGImage, candidates: [SCWindow]) {
+    convenience init(picker: CapturePicker, display: SCDisplay, image: CGImage, candidates: [SCWindow]) {
+        let windows = candidates.filter { display.frame.intersects($0.frame) }
+        let choices = windows.map { window in
+            let title = window.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let name = title.isEmpty ? window.owningApplication?.applicationName ?? "" : title
+            return Candidate(frame: window.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY),
+                             name: String(name.prefix(60)).split(whereSeparator: \.isWhitespace).joined(separator: " "))
+        }
+        self.init(picker: picker, size: display.frame.size, image: image, candidates: choices) { index, rect, frozen in
+            let source = CaptureSource(display: display, window: index.map { windows[$0] }, selection: rect)
+            picker.confirm(.init(mode: picker.mode, source: source, frozen: frozen,
+                                 cursor: picker.cursor, shadow: picker.shadow, delay: picker.delay))
+        }
+    }
+
+    init(picker: CapturePicker, size: CGSize, image: CGImage, candidates: [Candidate],
+         submit: @escaping (Int?, CGRect?, CGImage?) -> Void) {
         self.picker = picker
-        self.display = display
         self.image = image
-        background = NSImage(cgImage: image, size: display.frame.size)
-        self.candidates = candidates.filter { display.frame.intersects($0.frame) }
-        selection = Selection(size: display.frame.size, scale: CGFloat(image.width) / display.frame.width)
-        super.init(frame: CGRect(origin: .zero, size: display.frame.size))
+        self.submit = submit
+        background = NSImage(cgImage: image, size: size)
+        self.candidates = candidates
+        selection = Selection(size: size, scale: CGFloat(image.width) / size.width)
+        super.init(frame: CGRect(origin: .zero, size: size))
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel(local("Select area with arrows. Option resizes. Return captures. Escape cancels.",
-                                    "方向键移动选区，按住 Option 调整大小，回车截取，Esc 取消。"))
+        updateAccessibility()
         let tools = NSHostingView(rootView: CaptureTools(picker: picker, capture: { [weak self] in self?.finish() },
-                                                         compact: display.frame.width < 760))
+                                                         compact: size.width < 760))
         addSubview(tools)
         tools.translatesAutoresizingMaskIntoConstraints = false
         let bottom = tools.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -52)
@@ -55,22 +77,25 @@ final class CaptureOverlay: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if let window, window.frame.contains(NSEvent.mouseLocation) { refreshMode() }
-    }
-
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .crosshair)
         if let toolbar { addCursorRect(toolbar.frame, cursor: .arrow) }
     }
 
-    func refreshMode() {
+    func refreshMode(keyboard: Bool = false) {
+        self.keyboard = keyboard
+        feedback = nil
+        if !dragging { space = false }
+        hideGuide()
         placeToolbar()
-        if let window {
+        if keyboard {
+            pointer = nil
+            if picker.mode == .window { hovered = hovered ?? candidates.indices.first }
+        } else if let window, window.isVisible {
             let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
             if bounds.contains(point) { track(point) }
         }
+        updateAccessibility()
         needsDisplay = true
     }
 
@@ -86,10 +111,12 @@ final class CaptureOverlay: NSView {
     }
 
     private func track(_ point: CGPoint) {
+        keyboard = false
+        feedback = nil
         pointer = point
         if picker.mode == .window {
-            let global = CGPoint(x: display.frame.minX + point.x, y: display.frame.minY + point.y)
-            hovered = candidates.first { $0.frame.contains(global) }
+            let next = candidates.firstIndex { $0.frame.contains(point) }
+            if hovered != next { hovered = next; updateAccessibility() }
         }
         needsDisplay = true
     }
@@ -116,6 +143,7 @@ final class CaptureOverlay: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if guide != nil { hideGuide(); return }
         let point = convert(event.locationInWindow, from: nil)
         if let toolbar, !toolbar.isHidden, toolbar.frame.contains(point) { return }
         window?.makeFirstResponder(self)
@@ -142,6 +170,7 @@ final class CaptureOverlay: NSView {
         mouseDragged(with: event)
         selection.endPan()
         dragging = false
+        updateAccessibility()
         placeToolbar()
         toolbar?.isHidden = false
         needsDisplay = true
@@ -156,53 +185,204 @@ final class CaptureOverlay: NSView {
         }
     }
 
-    override func keyDown(with event: NSEvent) {
-        switch event.keyCode {
-        case 53: picker.cancel()
-        case 36, 76: finish()
-        case 49:
-            if !space && dragging, let pointer { selection.beginPan(at: pointer) }
-            space = true
-        case 123...126:
-            if picker.mode == .window {
-                guard !candidates.isEmpty else { return }
-                let index = candidates.firstIndex { $0.windowID == hovered?.windowID } ?? 0
-                let delta = event.keyCode == 123 || event.keyCode == 126 ? -1 : 1
-                hovered = candidates[(index + delta + candidates.count) % candidates.count]
-            } else {
-                let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
-                let dx: CGFloat = event.keyCode == 123 ? -step : event.keyCode == 124 ? step : 0
-                let dy: CGFloat = event.keyCode == 126 ? -step : event.keyCode == 125 ? step : 0
-                selection.nudge(dx, dy, resize: event.modifierFlags.contains(.option))
-                placeToolbar()
-            }
-            needsDisplay = true
-        default:
-            if let key = event.charactersIgnoringModifiers, let index = Int(key), index > 0, index <= picker.modes.count {
-                picker.choose(picker.modes[index - 1])
-            } else {
-                super.keyDown(with: event)
-            }
+    func escape() {
+        if guide != nil { hideGuide() }
+        else { picker.cancel() }
+    }
+
+    private func hideGuide() {
+        guard let guide else { return }
+        guide.removeFromSuperview()
+        self.guide = nil
+        window?.makeFirstResponder(self)
+    }
+
+    private func toggleGuide() {
+        if guide != nil { hideGuide(); return }
+        let view = NSHostingView(rootView: CaptureKeyGuide(picker: picker, dismiss: { [weak self] in self?.hideGuide() }))
+        let fit = view.fittingSize
+        view.frame = CGRect(x: (bounds.width - fit.width) / 2, y: (bounds.height - fit.height) / 2,
+                            width: fit.width, height: fit.height).integral
+        addSubview(view)
+        guide = view
+    }
+
+    private var sizeText: String {
+        let box = selection.pixels
+        return "x \(Int(box.minX)) · y \(Int(box.minY))  \(Int(box.width)) × \(Int(box.height)) px"
+    }
+
+    private var windowName: String {
+        guard let hovered else {
+            return candidates.isEmpty ? local("No windows available", "没有可用窗口") : local("Select a window", "选择窗口")
         }
+        let name = candidates[hovered].name
+        let title = name.isEmpty ? picker.mode.label : name
+        return "\(hovered + 1)/\(candidates.count) · " + title
+    }
+
+    private var feedback: String?
+    private var hint: (String, String)? {
+        let help = local("? Keys", "? 快捷键")
+        if let feedback { return (feedback, help) }
+        if picker.mode == .window {
+            if candidates.isEmpty {
+                return (windowName, local("1 Area  ·  3 Screen", "1 区域  ·  3 全屏"))
+            }
+            let name = keyboard || hovered == nil ? windowName : picker.mode.label
+            let limit = bounds.width < 720 ? 20 : 34
+            let short = name.count > limit ? String(name.prefix(limit - 1)) + "…" : name
+            return (short, "← →  ·  ↩ " + picker.actionTitle + "  ·  " + help)
+        }
+        if picker.mode == .display {
+            return (picker.mode.label, "↩ " + picker.actionTitle + "  ·  " + help)
+        }
+        if !selection.isValid {
+            return (local("Drag or press Space to select", "拖动或按空格创建选区"), help)
+        }
+        if keyboard {
+            if bounds.width < 640 { return (sizeText, help) }
+            return (sizeText, local("← → Move  ·  ⌥ Resize", "← → 移动  ·  ⌥ 调整大小") + "  ·  " + help)
+        }
+        return nil
+    }
+
+    private func updateAccessibility() {
+        setAccessibilityLabel(picker.mode.label)
+        let value: String
+        switch picker.mode {
+        case .window: value = windowName
+        case .display: value = "\(image.width) × \(image.height) px"
+        default: value = selection.isValid ? sizeText : local("Press Space to select", "按空格创建选区")
+        }
+        setAccessibilityValue(feedback ?? value)
+        let tips: String
+        switch picker.mode {
+        case .window:
+            tips = candidates.isEmpty ? local("Press 1 for Area or 3 for Screen.", "按 1 切换区域，按 3 切换全屏。")
+                : local("Use arrows or Tab to choose a window.", "按方向键或 Tab 选择窗口。")
+        case .display: tips = local("Entire display selected.", "已选择整个屏幕。")
+        default: tips = local("Space creates an area. Arrows move it. Option and arrows resize it.",
+                              "空格创建选区，方向键移动，按住 Option 调整大小。")
+        }
+        setAccessibilityHelp(tips + local(" Return to ", "回车") + picker.actionTitle +
+            local(". Escape cancels. Press ? for more keys.", "，Esc 取消，按问号查看其他快捷键。"))
+        if window?.isKeyWindow == true { NSAccessibility.post(element: self, notification: .valueChanged) }
+    }
+
+    private func showKeyboardSelection() {
+        keyboard = true
+        pointer = nil
+        placeToolbar()
+        updateAccessibility()
+        needsDisplay = true
+    }
+
+    func indicateDisplay(_ index: Int, count: Int) {
+        feedback = local("Display \(index) of \(count)", "显示器 \(index)/\(count)") + "  ·  ⌃ Tab"
+        showKeyboardSelection()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let code = event.keyCode
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if code == 53 { if !event.isARepeat { escape() }; return }
+        if dragging {
+            if code == 49, !space, let pointer { selection.beginPan(at: pointer); space = true }
+            return
+        }
+        if flags.subtracting(.shift).isEmpty, key == "?" || key == "？" || key == "/" {
+            if !event.isARepeat { toggleGuide() }
+            return
+        }
+        if guide != nil { return }
+        if code == 48, flags.subtracting(.shift) == .control {
+            if !event.isARepeat { picker.cycleDisplay(from: window, backwards: flags.contains(.shift)) }
+            return
+        }
+        guard flags.isDisjoint(with: [.command, .control]) else { return }
+        let arrow = (123...126).contains(code)
+        guard arrow || (code == 48 && flags.subtracting(.shift).isEmpty) || flags.isEmpty else { return }
+        guard !event.isARepeat || arrow else { return }
+        feedback = nil
+        switch code {
+        case 36, 76: finish(); return
+        case 49:
+            space = true
+            if picker.mode != .window && picker.mode != .display { selection.createIfEmpty() }
+        case 48, 123...126:
+            if picker.mode == .window {
+                let backwards = code == 123 || code == 126 || (code == 48 && flags.contains(.shift))
+                hovered = CapturePicker.cycle(hovered, count: candidates.count, backwards: backwards)
+            } else if code != 48 && picker.mode != .display {
+                let step: CGFloat = flags.contains(.shift) ? 10 : 1
+                let dx: CGFloat = code == 123 ? -step : code == 124 ? step : 0
+                let dy: CGFloat = code == 126 ? -step : code == 125 ? step : 0
+                selection.nudge(dx, dy, resize: flags.contains(.option))
+            } else { super.keyDown(with: event); return }
+        case 51:
+            guard picker.mode != .window && picker.mode != .display else { return }
+            selection.rect = .zero
+        default:
+            if let key, let index = Int(key), index > 0, index <= picker.modes.count {
+                let mode = picker.modes[index - 1]
+                // An entry shortcut or stray digit must never start a recording.
+                guard mode != .record else { return }
+                picker.choose(mode, keyboard: true)
+                if mode == .window { hovered = hovered ?? candidates.indices.first }
+            } else if key == "d" {
+                let delays = [0, 3, 5, 10]
+                picker.delay = delays[((delays.firstIndex(of: picker.delay) ?? 0) + 1) % delays.count]
+                feedback = picker.delay == 0 ? local("No delay", "无延时") : local("Delay ", "延时 ") + "\(picker.delay)s"
+            } else if key == "c", picker.mode != .scroll {
+                picker.cursor.toggle()
+                feedback = picker.cursor ? local("Pointer on", "包含光标") : local("Pointer off", "不含光标")
+            } else if key == "s", picker.mode == .window, picker.record != nil {
+                picker.shadow.toggle()
+                feedback = picker.shadow ? local("Shadow on", "包含阴影") : local("Shadow off", "不含阴影")
+            } else { return }
+        }
+        showKeyboardSelection()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        if guide != nil { hideGuide() } else { finish() }
+        return true
     }
 
     private func finish() {
-        var source = CaptureSource(display: display)
-        var frozen: CGImage?
+        feedback = nil
         let reuse = picker.delay == 0 && picker.cursor == picker.frozenCursor
         switch picker.mode {
         case .window:
-            guard let hovered else { NSSound.beep(); return }
-            source.window = hovered
-        case .display:
-            if reuse { frozen = image }
+            if let hovered { submit(hovered, nil, nil); return }
+            if candidates.isEmpty {
+                picker.choose(.region, keyboard: true)
+                selection.createIfEmpty()
+                feedback = local("No window found. Adjust the area or press 3 for Screen.",
+                                 "没有可用窗口。请调整选区或按 3 切换到全屏。")
+            } else { hovered = candidates.indices.first }
+            showKeyboardSelection()
+        case .display: submit(nil, nil, reuse ? image : nil)
+        case .record: return
         default:
-            guard selection.isValid else { NSSound.beep(); return }
-            source.selection = selection.rect
-            if reuse && picker.mode != .scroll { frozen = image.cropping(to: selection.pixels) }
+            guard selection.isValid else {
+                selection.createIfEmpty()
+                showKeyboardSelection()
+                return
+            }
+            let minimum: CGFloat = picker.mode == .scroll ? 64 : picker.modes.contains(.record) ? 1 : 32
+            if min(selection.pixels.width, selection.pixels.height) < minimum {
+                let limit = Int(minimum)
+                feedback = local("Minimum \(limit) × \(limit) px. Use ⌥ Arrows to resize.",
+                                 "至少需要 \(limit) × \(limit) 像素，按 ⌥ 方向键调整大小。")
+                showKeyboardSelection()
+                return
+            }
+            let frozen = reuse && picker.mode != .scroll ? image.cropping(to: selection.pixels) : nil
+            submit(nil, selection.rect, frozen)
         }
-        picker.confirm(.init(mode: picker.mode, source: source, frozen: frozen,
-                             cursor: picker.cursor, shadow: picker.shadow, delay: picker.delay))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -212,7 +392,7 @@ final class CaptureOverlay: NSView {
         if picker.mode == .display {
             area = bounds
         } else if picker.mode == .window {
-            area = hovered?.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY) ?? .zero
+            area = hovered.map { candidates[$0].frame.intersection(bounds) } ?? .zero
         } else {
             area = selection.rect
         }
@@ -221,7 +401,7 @@ final class CaptureOverlay: NSView {
             return hypot(pointer.x - handle.x, pointer.y - handle.y) <= 14
         })
         CaptureDecoration.selection(bounds: bounds, area: area, handles: region ? selection.handles : [],
-                                    image: image, pointer: lens ? pointer : nil, action: picker.actionTitle)
+                                    image: image, pointer: lens ? pointer : nil, action: picker.actionTitle, note: hint)
     }
 }
 
@@ -254,7 +434,7 @@ enum CaptureDecoration {
     }
 
     static func selection(bounds: CGRect, area: CGRect, handles: [CGPoint], image: CGImage,
-                          pointer: CGPoint?, action: String) {
+                          pointer: CGPoint?, action: String, note: (String, String)? = nil) {
         shade(bounds, outside: area)
         if !area.isEmpty {
             NSColor.white.setStroke()
@@ -271,11 +451,11 @@ enum CaptureDecoration {
             }
             let size = "\(Int(area.width.rounded())) × \(Int(area.height.rounded())) pt"
             let hint = pointer == nil ? "↩ \(action)" : local("Drag to select", "拖动选区")
-            label(size, hint: hint, relativeTo: area, in: bounds)
+            label(note?.0 ?? size, hint: note?.1 ?? hint, relativeTo: area, in: bounds)
         } else {
             let hint = local("Drag to select  ·  Arrows to move  ·  ⌥ Arrows to resize",
                              "拖动选区  ·  方向键移动  ·  ⌥ 方向键调整大小")
-            label(hint, relativeTo: CGRect(x: bounds.midX, y: 90, width: 0, height: 0), in: bounds, centered: true)
+            label(note?.0 ?? hint, hint: note?.1 ?? "", relativeTo: CGRect(x: bounds.midX, y: 90, width: 0, height: 0), in: bounds, centered: true)
         }
         if let pointer, bounds.contains(pointer) { magnify(pointer, image: image, in: bounds) }
     }

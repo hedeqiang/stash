@@ -16,6 +16,7 @@ final class CapturePicker: ObservableObject {
     var actionTitle = local("Capture", "截取")
     private var windows: [CapturePanel] = []
     private var observer: NSObjectProtocol?
+    var multipleDisplays: Bool { windows.count > 1 }
 
     init(mode: CaptureMode, cursor: Bool, shadow: Bool) {
         self.mode = mode
@@ -43,6 +44,8 @@ final class CapturePicker: ObservableObject {
         }
         try Task.checkCancellation()
         let ordered = Self.orderedWindows(content)
+        let activeScreen = NSScreen.atMouse
+        var activePanel: CapturePanel?
         for display in displays {
             guard let image = images[display.displayID], let screen = CaptureSource(display: display).screen else { continue }
             let panel = CapturePanel()
@@ -53,16 +56,37 @@ final class CapturePicker: ObservableObject {
             panel.setFrame(screen.frame, display: false)
             let view = CaptureOverlay(picker: self, display: display, image: image, candidates: ordered)
             panel.contentView = view
-            panel.escape = cancel
+            panel.escape = { [weak view] in view?.escape() }
             windows.append(panel)
             panel.orderFrontRegardless()
-            panel.makeFirstResponder(view)
-            if screen == NSScreen.atMouse { panel.makeKey() }
+            if screen == activeScreen { activePanel = panel }
         }
-        guard !windows.isEmpty else { throw CaptureSource.missingScreen }
+        guard let active = activePanel ?? windows.first else { throw CaptureSource.missingScreen }
+        focus(active, keyboard: false)
         observer = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in Task { @MainActor in self?.cancel() } }
+    }
+
+    static func cycle(_ current: Int?, count: Int, backwards: Bool) -> Int? {
+        guard count > 0 else { return nil }
+        guard let current else { return backwards ? count - 1 : 0 }
+        return (current + count + (backwards ? -1 : 1)) % count
+    }
+
+    private func focus(_ panel: CapturePanel, keyboard: Bool) {
+        guard let view = panel.contentView as? CaptureOverlay else { return }
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(view)
+        view.refreshMode(keyboard: keyboard)
+    }
+
+    func cycleDisplay(from window: NSWindow?, backwards: Bool) {
+        let current = windows.firstIndex { $0 === window }
+        guard multipleDisplays, let next = Self.cycle(current, count: windows.count, backwards: backwards) else { return }
+        (window?.contentView as? CaptureOverlay)?.refreshMode()
+        focus(windows[next], keyboard: true)
+        (windows[next].contentView as? CaptureOverlay)?.indicateDisplay(next + 1, count: windows.count)
     }
 
     func dismiss() {
@@ -75,10 +99,15 @@ final class CapturePicker: ObservableObject {
         windows.removeAll()
     }
 
-    func choose(_ next: CaptureMode) {
+    func choose(_ next: CaptureMode, keyboard: Bool = false) {
+        guard modes.contains(next) else { return }
         if next == .record { record?(); return }
         mode = next
-        for window in windows { (window.contentView as? CaptureOverlay)?.refreshMode() }
+        for window in windows {
+            guard let overlay = window.contentView as? CaptureOverlay else { continue }
+            if window.isKeyWindow { window.makeFirstResponder(overlay) }
+            overlay.refreshMode(keyboard: keyboard && window.isKeyWindow)
+        }
     }
 
     static private func orderedWindows(_ content: SCShareableContent) -> [SCWindow] {
@@ -90,6 +119,57 @@ final class CapturePicker: ObservableObject {
         return content.windows.filter {
             $0.isOnScreen && $0.windowLayer == 0 && $0.frame.width > 10 && $0.frame.height > 10
         }.sorted { ranks[$0.windowID, default: .max] < ranks[$1.windowID, default: .max] }
+    }
+}
+
+struct CaptureKeyGuide: View {
+    let picker: CapturePicker
+    let dismiss: () -> Void
+
+    private func row(_ keys: String, _ description: String) -> some View {
+        HStack {
+            Text(description).foregroundStyle(.white)
+            Spacer(minLength: 12)
+            Text(keys).font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(.white).padding(.horizontal, 7).frame(height: 23)
+                .background(.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 5))
+        }.accessibilityElement(children: .combine)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Label(local("Keyboard shortcuts", "键盘快捷键"), systemImage: "keyboard").font(.headline)
+                Spacer()
+                Button(action: dismiss) {
+                    Text(local("Esc  Close", "Esc  关闭")).foregroundStyle(Color.captureSecondary)
+                }.buttonStyle(.plain)
+            }.padding(.bottom, 5)
+            row(local("Space", "空格"), local("Create a centered area", "创建居中选区"))
+            row("← ↑ ↓ →", local("Move area or cycle windows", "移动选区或切换窗口"))
+            row("⌥ ← ↑ ↓ →", local("Resize area", "调整选区大小"))
+            row("⇧", local("Hold for 10-pixel steps", "按住后每次调整 10 像素"))
+            row("Tab   ⇧ Tab", local("Next or previous window", "下一个或上一个窗口"))
+            row("1   2   3", local("Area, Window, Screen", "区域、窗口、全屏"))
+            if picker.multipleDisplays { row("⌃ Tab", local("Next display", "下一块显示器")) }
+            if picker.record != nil {
+                row("4   6   7", local("Scroll, Grab text, Translate", "滚动、取字、翻译"))
+                row("D   C   S", local("Delay, Pointer, Window shadow", "延时、光标、窗口阴影"))
+                if let shortcut = picker.shortcutLabel(.record) {
+                    row(shortcut, local("Recording setup", "录屏设置"))
+                }
+            } else {
+                row("D   C", local("Delay, Pointer", "延时、光标"))
+            }
+            Divider().padding(.vertical, 2)
+            row("↩", picker.actionTitle)
+            row("Esc", local("Cancel selection", "取消选择"))
+        }
+        .font(.system(size: 13)).foregroundStyle(.white)
+        .padding(18).frame(width: 376)
+        .background(Color.captureSurface, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.15)))
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -114,7 +194,8 @@ struct CaptureTools: View {
                     .foregroundStyle(selected ? .white : .white.opacity(0.84))
                     .frame(width: selected ? 36 : 33, height: 36)
                     .contentShape(Rectangle())
-                    .background(selected ? Color.captureAccent : .clear, in: RoundedRectangle(cornerRadius: 9))
+                    .background(selected ? Color(red: 0.782, green: 0.295, blue: 0.105) : .clear,
+                                in: RoundedRectangle(cornerRadius: 9))
                 }
                 .accessibilityLabel(mode.label)
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -136,11 +217,11 @@ struct CaptureTools: View {
                 }
             } label: {
                 HStack(spacing: 2) {
-                    Image(systemName: "timer")
-                    if picker.delay > 0 { Text("\(picker.delay)s").font(.caption) }
-                }.frame(minWidth: 28, minHeight: 32)
+                    Image(systemName: "timer").symbolRenderingMode(.palette).foregroundStyle(.white)
+                    if picker.delay > 0 { Text("\(picker.delay)s").font(.caption).foregroundStyle(.white) }
+                }.frame(minWidth: 28, minHeight: 32).environment(\.colorScheme, .dark)
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(.white)
             .accessibilityLabel(local("Delay", "延时")).accessibilityValue("\(picker.delay)s")
             .help(local("Delay", "延时"))
             if picker.mode != .scroll {

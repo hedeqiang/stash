@@ -314,6 +314,165 @@ struct CapturePreview {
     private let selection = CGRect(x: 336, y: 156, width: 618, height: 352)
     private let target = CGRect(x: 259, y: 119, width: 924, height: 564)
 
+    private func press(_ code: UInt16, _ key: String = "", _ flags: NSEvent.ModifierFlags = [],
+                       repeatKey: Bool = false, in view: CaptureOverlay) throws {
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+            timestamp: 0, windowNumber: view.window?.windowNumber ?? 0, context: nil, characters: key,
+            charactersIgnoringModifiers: key, isARepeat: repeatKey, keyCode: code))
+        view.keyDown(with: event)
+        if code == 49 { view.keyUp(with: event) }
+    }
+
+    private func snapshot(_ name: String, _ view: CaptureOverlay) throws {
+        guard let folder = ProcessInfo.processInfo.environment["STASH_CAPTURE_KEYS"] else { return }
+        let root = URL(fileURLWithPath: folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.window?.isVisible == false)
+        let output = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width),
+            pixelsHigh: Int(view.bounds.height), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        view.cacheDisplay(in: view.bounds, to: output)
+        let png = try #require(output.representation(using: .png, properties: [:]))
+        try png.write(to: root.appendingPathComponent(name + ".png"), options: .atomic)
+    }
+
+    @Test func keyboardCaptureCreatesAdjustsAndConfirmsOnlyOnExplicitReturn() throws {
+        _ = NSApplication.shared
+        let picker = CapturePicker(mode: .region, cursor: false, shadow: true)
+        var cancelled = false
+        picker.record = { Issue.record("A digit or repeated key triggered recording") }
+        picker.cancel = { cancelled = true }
+        picker.shortcutLabel = { $0 == .region ? "⌃⌥4" : $0 == .record ? "⇧⌘7" : nil }
+        var captured = [CGImage]()
+        let background = try desktop(recording: false)
+        let view = CaptureOverlay(picker: picker, size: size, image: background,
+                                  candidates: []) { _, _, image in
+            if let image { captured.append(image) }
+        }
+        let panel = CapturePanel()
+        defer { panel.contentView = nil; panel.close() }
+        panel.setFrame(CGRect(origin: .zero, size: size), display: false)
+        panel.contentView = view
+        #expect(panel.makeFirstResponder(view))
+        #expect(view.accessibilityHelp()?.contains("Esc") == true)
+        try snapshot("Start", view)
+        try press(44, "?", .shift, in: view)
+        let guide = try #require(view.guide)
+        #expect(view.bounds.contains(guide.frame))
+        try snapshot("Keys", view)
+        try press(36, in: view)
+        #expect(!view.selection.isValid)
+        try press(53, in: view)
+        #expect(view.guide == nil)
+        #expect(panel.firstResponder === view)
+        #expect(!cancelled)
+        try press(23, "5", in: view)
+        try press(23, "5", [.command, .shift], in: view)
+        try press(21, "4", [.command, .shift], in: view)
+        try press(36, in: view)
+        try press(36, repeatKey: true, in: view)
+        #expect(captured.isEmpty)
+        #expect(picker.mode == .region)
+        #expect(view.selection.rect == CGRect(x: 360, y: 225, width: 720, height: 450))
+        try press(51, in: view)
+        #expect(!view.selection.isValid)
+        try press(49, " ", in: view)
+        try press(123, "", .shift, in: view)
+        try press(124, "", [.shift, .option], in: view)
+        try press(125, "", .option, in: view)
+        let expected = CGRect(x: background.width / 4 - 10, y: background.height / 4,
+                              width: background.width / 2 + 10, height: background.height / 2 + 1)
+        #expect(view.selection.pixels == expected)
+        try snapshot("Area", view)
+        try press(76, in: view)
+        #expect(captured.count == 1)
+        #expect(captured.first?.width == Int(expected.width))
+        #expect(captured.first?.height == Int(expected.height))
+        try press(53, in: view)
+        #expect(cancelled)
+    }
+
+    @Test func windowsCycleFromNoHoverAndSupportToolbarKeys() throws {
+        _ = NSApplication.shared
+        let picker = CapturePicker(mode: .window, cursor: false, shadow: true)
+        picker.record = { Issue.record("Unexpected recording") }
+        let candidates = [CaptureOverlay.Candidate(frame: selection, name: "Weekly active users"),
+                          CaptureOverlay.Candidate(frame: CGRect(x: 70, y: 40, width: 1262, height: 681), name: "Reports")]
+        var captured = [Int]()
+        let view = CaptureOverlay(picker: picker, size: size, image: try desktop(recording: false),
+                                  candidates: candidates) { index, _, _ in
+            if let index { captured.append(index) }
+        }
+        let panel = CapturePanel()
+        defer { panel.contentView = nil; panel.close() }
+        panel.setFrame(CGRect(origin: .zero, size: size), display: false)
+        panel.contentView = view
+        #expect(view.hovered == nil)
+        try press(124, in: view)
+        #expect(view.hovered == 0)
+        try press(48, "", .shift, in: view)
+        #expect(view.hovered == 1)
+        #expect((view.accessibilityValue() as? String)?.contains("Reports") == true)
+        try press(48, in: view)
+        try snapshot("Window", view)
+        try press(1, "s", in: view)
+        #expect(!picker.shadow)
+        try press(8, "c", in: view)
+        #expect(picker.cursor)
+        for seconds in [3, 5, 10, 0] {
+            try press(2, "d", in: view)
+            #expect(picker.delay == seconds)
+        }
+        try press(36, in: view)
+        #expect(captured == [0])
+        #expect(CapturePicker.cycle(nil, count: 0, backwards: false) == nil)
+        #expect(CapturePicker.cycle(nil, count: 3, backwards: true) == 2)
+        #expect(CapturePicker.cycle(2, count: 3, backwards: false) == 0)
+    }
+
+    @Test func emptyWindowFallbackAndRecordingSelectionNeedConfirmation() throws {
+        _ = NSApplication.shared
+        let picker = CapturePicker(mode: .window, cursor: true, shadow: false)
+        picker.modes = [.region, .window, .display]
+        picker.actionTitle = local("Record", "录制")
+        var count = 0
+        let view = CaptureOverlay(picker: picker, size: size, image: try desktop(recording: false),
+                                  candidates: []) { _, _, _ in count += 1 }
+        try press(36, in: view)
+        #expect(picker.mode == .region)
+        #expect(view.selection.isValid)
+        try press(36, repeatKey: true, in: view)
+        try press(36, "", .command, in: view)
+        try press(21, "4", in: view)
+        #expect(picker.mode == .region)
+        #expect(count == 0)
+        try press(20, "3", in: view)
+        #expect(picker.mode == .display)
+        #expect(count == 0)
+        #expect(view.accessibilityPerformPress())
+        #expect(count == 1)
+    }
+
+    @Test func smallScrollingAreaCanBeCorrectedWithoutClosingThePicker() throws {
+        _ = NSApplication.shared
+        let picker = CapturePicker(mode: .scroll, cursor: false, shadow: false)
+        let image = try #require(CaptureTests.canvas(96, 96).makeImage())
+        var rect: CGRect?
+        let view = CaptureOverlay(picker: picker, size: CGSize(width: 96, height: 96), image: image,
+                                  candidates: []) { _, box, _ in rect = box }
+        try press(49, " ", in: view)
+        try press(36, in: view)
+        #expect(rect == nil)
+        #expect((view.accessibilityValue() as? String)?.contains("64") == true)
+        for _ in 0..<2 {
+            try press(124, "", [.option, .shift], in: view)
+            try press(125, "", [.option, .shift], in: view)
+        }
+        try press(36, in: view)
+        #expect(rect == CGRect(x: 24, y: 24, width: 68, height: 68))
+    }
+
     @Test func compactToolbarAndSelectionClearance() {
         _ = NSApplication.shared
         let picker = CapturePicker(mode: .window, cursor: true, shadow: true)

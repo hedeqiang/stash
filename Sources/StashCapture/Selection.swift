@@ -84,10 +84,15 @@ struct Selection {
         rect = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
     }
 
+    mutating func createIfEmpty() {
+        guard !isValid else { return }
+        let start = clamped(.init(x: size.width / 4, y: size.height / 4))
+        let end = clamped(.init(x: size.width * 0.75, y: size.height * 0.75))
+        rect = CGRect(x: start.x, y: start.y, width: end.x - start.x, height: end.y - start.y)
+    }
+
     mutating func nudge(_ dx: CGFloat, _ dy: CGFloat, resize: Bool) {
-        if !isValid {
-            rect = CGRect(x: size.width / 4, y: size.height / 4, width: size.width / 2, height: size.height / 2).integral
-        }
+        createIfEmpty()
         if resize {
             rect.size.width = min(size.width - rect.minX, max(1 / scale, rect.width + dx / scale))
             rect.size.height = min(size.height - rect.minY, max(1 / scale, rect.height + dy / scale))
