@@ -268,9 +268,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add(label, #selector(clicked), value: action.rawValue, icon: action.icon)
         }
         if monitoring || demo {
-            for action: Action in [.region, .window, .display, .scroll, .record, .text] { line(action) }
+            for action in StatusChoices.captureActions { line(action) }
             menu.addItem(.separator())
-            for action: Action in [.selection, .translate, .input, .shelf] { line(action) }
+            for action in StatusChoices.translationAndShelf { line(action) }
             if !model.queue.isEmpty { line(.pasteNext) }
             if let recent = try? store.list(limit: 4), !recent.isEmpty {
                 menu.addItem(.separator())

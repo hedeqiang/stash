@@ -152,6 +152,8 @@ struct PanelTests {
         #expect(model.recent.count == 4)
         #expect(model.history.contains(.restore))
         #expect(model.main.contains(.action(.pasteNext)))
+        #expect(model.main == [Action.region, .window, .display, .scroll, .record, .text, .selection,
+                               .translate, .input, .shelf, .pasteNext].map(StatusChoices.Command.action))
         #expect(model.title(.action(.pause)) != Action.pause.label)
         var result: StatusChoices.Command?
         model.choose = { result = $0 }
@@ -164,6 +166,13 @@ struct PanelTests {
         }
         try send(125)
         #expect(model.highlight == .action(.region))
+        for command in model.main.dropFirst() {
+            try send(125)
+            #expect(model.highlight == command)
+            try send(36)
+            #expect(result == command)
+        }
+        result = nil
         model.highlight = .action(.pasteNext)
         try send(125)
         try send(124)
@@ -208,8 +217,13 @@ struct PanelTests {
         for action in Action.allCases { choices.shortcuts[action] = Shortcut.initial(action) }
         let menu = StatusSheet(choices: choices, store: store)
         #expect(menu.size.width == 320)
-        #expect(menu.size.height == 516)
+        #expect(menu.size.height == 582 && !menu.scrolls)
         try await snapshot("Menu", menu, menu.size)
+        let compact = StatusSheet(choices: choices, store: store, availableHeight: 540)
+        #expect(compact.size.height <= 540 && !compact.scrolls && compact.rowHeight >= 26)
+        let short = StatusSheet(choices: choices, store: store, availableHeight: 400)
+        #expect(short.size.height == 400 && short.scrolls)
+        try await snapshot("Menu-Short", short, short.size)
         let model = Browser(store)
         let app = App()
         app.demo = true

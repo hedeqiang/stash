@@ -337,6 +337,9 @@ struct QuickActions: View {
 
 @MainActor
 final class StatusChoices: ObservableObject {
+    static let captureActions: [Action] = [.region, .window, .display, .scroll, .record, .text]
+    static let translationAndShelf: [Action] = [.selection, .translate, .input, .shelf]
+
     enum Command: Hashable {
         case action(Action), recent(UUID), restore, quit
     }
@@ -356,8 +359,8 @@ final class StatusChoices: ObservableObject {
         self.recent = Array(recent.prefix(4))
         self.paused = paused
         self.skip = skip
-        main = [.action(.region), .action(.window), .action(.scroll), .action(.record), .action(.text),
-                .action(.selection), .action(.shelf)] + (queued ? [.action(.pasteNext)] : [])
+        main = (Self.captureActions + Self.translationAndShelf).map(Command.action)
+            + (queued ? [.action(.pasteNext)] : [])
         self.history = (history ? [.action(.pause), .action(.skip)] : []) + (pins ? [.restore] : [])
     }
 
@@ -424,12 +427,13 @@ final class StatusPopup {
         guard let parent = button.window else { return }
         let anchor = parent.convertToScreen(button.convert(button.bounds, to: nil))
         let screen = parent.screen?.visibleFrame ?? FloatingPanel.screen
-        let view = StatusSheet(choices: choices, store: store)
+        let ceiling = min(anchor.minY, screen.maxY)
+        let view = StatusSheet(choices: choices, store: store, availableHeight: max(1, ceiling - screen.minY - 10))
         let size = view.size
         let panel = FloatingPanel(view, size: size, radius: 12)
         panel.level = .popUpMenu
         let x = max(screen.minX + 5, min(screen.maxX - size.width - 5, anchor.midX - size.width / 2))
-        panel.setFrameOrigin(CGPoint(x: x, y: max(screen.minY, min(anchor.minY, screen.maxY) - size.height - 5)))
+        panel.setFrameOrigin(CGPoint(x: x, y: max(screen.minY, ceiling - size.height - 5)))
         self.choices = choices
         self.button = button
         window = panel
@@ -472,21 +476,24 @@ struct StatusSheet: View {
     @ObservedObject var choices: StatusChoices
     let store: History
     private let images: [UUID: NSImage]
+    let rowHeight: CGFloat
+    let size: CGSize
+    let scrolls: Bool
 
-    init(choices: StatusChoices, store: History) {
+    init(choices: StatusChoices, store: History, availableHeight: CGFloat = .infinity) {
         self.choices = choices
         self.store = store
+        let rows = CGFloat(choices.main.count + choices.history.count + choices.footer.count)
+        let fixed: CGFloat = 27 + (choices.recent.isEmpty ? 0 : 92) + (choices.history.isEmpty ? 0 : 13)
+        rowHeight = max(26, min(30, floor((availableHeight - fixed) / rows)))
+        let ideal = rows * rowHeight + fixed
+        size = CGSize(width: 320, height: min(ideal, availableHeight))
+        scrolls = ideal > availableHeight
         var thumbnails = [UUID: NSImage]()
         for entry in choices.recent where entry.kind.isPicture || entry.kind == .recording {
             thumbnails[entry.id] = NSImage(contentsOf: store.url(entry, "thumb.png"))
         }
         images = thumbnails
-    }
-
-    var size: CGSize {
-        let rows = choices.main.count + choices.history.count + choices.footer.count
-        let groups = (choices.recent.isEmpty ? 0 : 92) + (choices.history.isEmpty ? 0 : 13)
-        return CGSize(width: 320, height: rows * 32 + 14 + 13 + groups)
     }
 
     private var divider: some View {
@@ -515,13 +522,14 @@ struct StatusSheet: View {
                 if let action, let shortcut = choices.shortcuts[action]?.label ?? (action == .settings ? "⌘," : nil) {
                     Text(shortcut).font(.system(size: 12)).foregroundStyle(Ink.muted).lineLimit(1)
                 }
-            }.padding(.horizontal, 8).frame(height: 32)
+            }.padding(.horizontal, 8).frame(height: rowHeight)
                 .background(selected ? Ink.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(choices.title(command))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .onHover { hover(command, $0) }
+        .id(command)
     }
 
     private func tile(_ entry: Entry) -> some View {
@@ -551,10 +559,11 @@ struct StatusSheet: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? Ink.orange : .clear, lineWidth: 1.5))
         }.onHover { hover(command, $0) }
-            .help(entry.displayTitle).accessibilityLabel(L("Paste ", "粘贴") + entry.displayTitle)
+            .help(entry.displayTitle).accessibilityLabel(choices.transfer.title() + " " + entry.displayTitle)
+            .id(command)
     }
 
-    var body: some View {
+    private var commands: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(choices.main, id: \.self) { row($0, icons: true) }
             if !choices.recent.isEmpty {
@@ -571,7 +580,20 @@ struct StatusSheet: View {
             }
             divider
             ForEach(choices.footer, id: \.self) { row($0) }
-        }.buttonStyle(.plain).padding(7)
+        }.buttonStyle(.plain)
+    }
+
+    var body: some View {
+        Group {
+            if scrolls {
+                ScrollViewReader { reader in
+                    ScrollView { commands }
+                        .onChange(of: choices.highlight) { _, command in
+                            if let command { reader.scrollTo(command) }
+                        }
+                }
+            } else { commands }
+        }.padding(7)
             .frame(width: size.width, height: size.height)
             .background(Ink.rgb(0x1A1B1F), in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.10)))
