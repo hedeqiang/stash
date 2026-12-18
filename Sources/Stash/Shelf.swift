@@ -186,6 +186,9 @@ struct ItemMenu: View {
             Button(Action.text.label) { model.act(.ocr, item) }
             Button(L("Save as…", "另存为…")) { model.act(.save, item) }
         }
+        if item.kind.isPicture || item.kind == .recording {
+            Button(L("Share expiring link…", "分享限时链接…")) { model.act(.share, item) }
+        }
         if item.kind != .recording && item.kind != .file {
             Button(L("Translate", "翻译")) { model.act(.translate, item) }
         }

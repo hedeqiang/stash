@@ -117,6 +117,7 @@ struct Welcome: View {
 
 struct SettingsView: View {
     @Local var page: Page
+    var cloud = CloudLink()
     let shortcuts: Shortcuts
     let translation: TranslationController
     let store: History
@@ -156,6 +157,7 @@ struct SettingsView: View {
             Group {
                 switch page {
                 case .translate: translation.settingsView
+                case .cloud: CloudView(link: cloud)
                 case .shortcuts: ShortcutSettings(shortcuts: shortcuts)
                 default: Form { form }.formStyle(.grouped)
                 }
@@ -268,8 +270,6 @@ struct SettingsView: View {
                 }
                 Text(L("Ignored apps are excluded from clipboard logging and selection translation.", "忽略名单内的应用不记录剪贴板，也不读取选中文字。")).foregroundStyle(.secondary)
             }
-        case .cloud:
-            Section { Text(L("History is stored on this Mac.", "历史保存在这台 Mac 上。")) }
         default: EmptyView()
         }
     }

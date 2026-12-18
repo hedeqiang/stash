@@ -5,6 +5,10 @@ import StashEditor
 
 extension App {
     func connectFeatures() {
+        cloud.share.onCopy = { [weak self] link in
+            guard let self else { return }
+            if self.writeText(link) { self.panels.notify(L("Private link copied", "临时分享链接已复制")) }
+        }
         capture.onImage = { [weak self] image in self?.receive(image) }
         capture.onVideo = { [weak self] url in self?.receiveMovie(url) }
         capture.onError = { [weak self] message in self?.panels.notify(message) }
@@ -165,7 +169,10 @@ extension App {
                     model.reload()
                 } catch { panels.notify(error.localizedDescription) }
             }
-        case .share: break
+        case .share:
+            guard !demo else { panels.notify(L("Sharing is off in demo mode.", "演示模式下不上传文件。")); return }
+            guard let current = try? store.item(item.id), current.kind.isPicture || current.kind == .recording else { return }
+            cloud.share.share(file: store.url(current))
         }
     }
 

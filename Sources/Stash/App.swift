@@ -20,6 +20,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     lazy var status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    let cloud = CloudLink()
     let shortcuts = Shortcuts()
     let panels = Panels()
     let capture = CaptureController()
@@ -88,6 +89,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func begin() {
         guard !monitoring, !demo else { return }
         monitoring = true
+        cloud.configure(model)
         clipboard.paused = defaults.bool(forKey: "paused")
         clipboard.reset()
         lastSource = NSWorkspace.shared.frontmostApplication
@@ -312,7 +314,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func showSettings(_ page: Page = .general) {
-        let content = SettingsView(page: page, shortcuts: shortcuts, translation: translation, store: store,
+        let content = SettingsView(page: page, cloud: cloud, shortcuts: shortcuts, translation: translation, store: store,
                                    cleanup: { [weak self] in self?.cleanup($0) }, notify: { [weak self] in self?.panels.notify($0) })
         settingsWindow = showWindow(settingsWindow, title: L("Stash Settings", "Stash 设置"), size: CGSize(width: 846, height: 650), content: content)
     }
