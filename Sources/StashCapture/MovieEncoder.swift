@@ -68,26 +68,35 @@ struct RecordedMovie: Sendable {
 struct RecordingClock {
     private var epoch: CMTime?
     private var pause: CMTime?
+    private var resumedAt: CMTime?
     private var excluded = CMTime.zero
 
     var isPaused: Bool { pause != nil }
 
+    // Capture callbacks can lag behind a pause/resume command on the encoder queue.
+    // A sample has to belong to the active interval, even before the first frame.
+    func accepts(_ time: CMTime) -> Bool {
+        !isPaused && time.isNumeric && (resumedAt.map { time >= $0 } ?? true)
+    }
+
     mutating func begin(at time: CMTime) {
-        if epoch == nil && pause == nil { epoch = time }
+        if epoch == nil && accepts(time) { epoch = time }
     }
 
     mutating func setPaused(_ stopped: Bool, at time: CMTime) {
         if stopped {
             if pause == nil { pause = time }
         } else if let pause {
+            guard time.isNumeric, time >= pause else { return }
             if epoch != nil { excluded = excluded + (time - pause) }
+            resumedAt = time
             self.pause = nil
         }
     }
 
     func position(_ time: CMTime) -> CMTime? {
         let current = pause ?? time
-        guard let epoch, current.isNumeric else { return nil }
+        guard let epoch, current.isNumeric, isPaused || accepts(current) else { return nil }
         let result = current - epoch - excluded
         return result >= .zero ? result : nil
     }
@@ -234,15 +243,16 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
 
     func acceptScreen(_ frame: CVPixelBuffer, at timestamp: CMTime, receivedAt arrival: CMTime? = nil) {
         guard !timeline.isPaused, !stopped else { return }
+        guard timestamp.isNumeric else { quality.screen.record(.invalidTime); return }
+        guard timeline.accepts(timestamp) else { return }
         if let arrival, arrival.isNumeric {
             if let requestedAt, quality.firstFrameWait == nil, arrival >= requestedAt {
                 quality.firstFrameWait = (arrival - requestedAt).seconds
             }
-            if timestamp.isNumeric, arrival >= timestamp {
+            if arrival >= timestamp {
                 quality.longestDelivery = max(quality.longestDelivery ?? 0, (arrival - timestamp).seconds)
             }
         }
-        guard timestamp.isNumeric else { quality.screen.record(.invalidTime); return }
         timeline.begin(at: timestamp)
         guard let position = timeline.position(timestamp), lastInputPosition.map({ position > $0 }) ?? true else {
             quality.screen.record(.invalidTime)
@@ -291,7 +301,13 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        if !stopped && !timeline.isPaused { overlays.camera = sampleBuffer.imageBuffer }
+        guard sampleBuffer.isValid, sampleBuffer.dataReadiness == .ready, let image = sampleBuffer.imageBuffer else { return }
+        acceptCamera(image, at: sampleBuffer.presentationTimeStamp)
+    }
+
+    func acceptCamera(_ image: CVPixelBuffer, at timestamp: CMTime) {
+        guard !stopped, timeline.accepts(timestamp) else { return }
+        overlays.camera = image
     }
 
     func setPaused(_ paused: Bool, at time: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) {
@@ -303,7 +319,7 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
 
     func showShortcut(_ label: String, at time: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) {
         queue.async {
-            guard !self.stopped, !self.timeline.isPaused else { return }
+            guard !self.stopped, self.timeline.accepts(time) else { return }
             self.overlays.shortcut(label, at: time)
         }
     }

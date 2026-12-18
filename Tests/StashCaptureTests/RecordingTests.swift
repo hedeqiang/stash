@@ -196,6 +196,58 @@ struct RecordingTests {
         return pixel
     }
 
+    @Test func delayedSamplesCannotCrossResume() async throws {
+        func t(_ ms: Int64) -> CMTime { CMTime(value: ms, timescale: 1000) }
+        let encoder = try await MovieEncoder.prepare(size: .init(width: 320, height: 180),
+                                                       options: .init(microphone: true, systemAudio: true)) {
+            Issue.record("Pause test failed: \($0)")
+        }
+        defer { try? FileManager.default.removeItem(at: encoder.file) }
+        let normal = try pixelBuffer(red: false)
+        let hidden = try pixelBuffer(red: true)
+        let system = try audio(channels: 2, at: t(3900))
+        let mic = try audio(channels: 1, at: t(3900))
+        encoder.queue.sync { encoder.acceptScreen(normal, at: t(1000)) }
+        encoder.setPaused(true, at: t(2000))
+        encoder.setPaused(false, at: t(4000))
+        // Delivered after resuming, but all these samples were captured during the pause.
+        encoder.showShortcut("⌘ S", at: t(3950))
+        encoder.queue.sync {
+            encoder.acceptAudio(system, of: .audio)
+            encoder.acceptAudio(mic, of: .microphone)
+            encoder.acceptCamera(hidden, at: t(3980))
+            encoder.acceptCamera(hidden, at: .invalid)
+            encoder.acceptScreen(hidden, at: t(3970), receivedAt: t(4010))
+            encoder.acceptScreen(normal, at: t(4100), receivedAt: t(4110))
+        }
+        let movie = try await encoder.finish(at: t(4300))
+        #expect(movie.quality.screen.written == 2)
+        #expect(movie.quality.compositedFrames == 0)
+        #expect(movie.quality.longestDelivery == 0.01)
+        let asset = AVURLAsset(url: movie.file)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try #require(tracks.first)
+        #expect(try videoSampleCount(asset, track: track) == 2)
+        for track in try await asset.loadTracks(withMediaType: .audio) {
+            #expect(try await track.load(.timeRange).duration == .zero)
+        }
+    }
+
+    @Test func resumeBeforeFirstFrameDoesNotSetEpochFromPausedSamples() {
+        func t(_ seconds: Int64) -> CMTime { CMTime(value: seconds, timescale: 1) }
+        var clock = RecordingClock()
+        clock.setPaused(true, at: t(2))
+        clock.setPaused(false, at: t(4))
+        clock.begin(at: t(3))
+        #expect(clock.position(t(3)) == nil)
+        clock.begin(at: t(4))
+        #expect(clock.position(t(4)) == .zero)
+        clock.setPaused(true, at: t(7))
+        clock.setPaused(false, at: t(9))
+        #expect(clock.position(t(8)) == nil)
+        #expect(clock.position(t(9)) == t(3))
+    }
+
     @Test func pauseUsesOneTimeline() {
         func t(_ value: Int64) -> CMTime { CMTime(value: value, timescale: 1) }
         var clock = RecordingClock()
