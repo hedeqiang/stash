@@ -96,7 +96,7 @@ struct LinkCard: View, Equatable {
         if let icon = page.icon {
             Image(nsImage: icon).resizable().interpolation(.high).scaledToFit()
                 .frame(width: side, height: side)
-                .background(page.iconNeedsContrast ? Color.white.opacity(0.93) : Color.clear)
+                .background(page.backing.color)
                 .clipShape(RoundedRectangle(cornerRadius: side * 0.2))
         } else {
             Text(verbatim: page.initial)
@@ -120,6 +120,38 @@ struct LinkCard: View, Equatable {
     }
 }
 
+/// The same favicon can appear on a pale card or a dark domain thumbnail.
+/// Sample premultiplied gray and alpha together so empty margins do not darken it.
+enum LinkIconBacking {
+    case light, dark, clear, missing
+
+    var color: Color {
+        switch self {
+        case .light: .white
+        case .dark: Ink.rgb(0x20232B)
+        case .clear, .missing: .clear
+        }
+    }
+
+    init(_ icon: NSImage?) {
+        guard let cg = icon?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let pixel = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 2,
+                                    space: CGColorSpaceCreateDeviceGray(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            self = .missing
+            return
+        }
+        pixel.interpolationQuality = .high
+        pixel.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard let channels = pixel.data?.assumingMemoryBound(to: UInt8.self), channels[1] > 0 else {
+            self = .missing
+            return
+        }
+        if channels[1] >= 250 { self = .clear }
+        else { self = Int(channels[0]) * 2 < Int(channels[1]) ? .light : .dark }
+    }
+}
+
 private struct LinkCardContent {
     let host: String
     let title: String?
@@ -129,17 +161,7 @@ private struct LinkCardContent {
     let identity: DomainIdentity
     let initial: String
 
-    // Dark transparent favicons disappear on a graphite background.
-    var iconNeedsContrast: Bool {
-        guard let icon = icon?.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let pixel = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 2,
-                                    space: CGColorSpaceCreateDeviceGray(),
-                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-        pixel.interpolationQuality = .high
-        pixel.draw(icon, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        guard let channels = pixel.data?.assumingMemoryBound(to: UInt8.self) else { return false }
-        return channels[1] < 250 && Int(channels[0]) * 2 < Int(channels[1])
-    }
+    let backing: LinkIconBacking
 
     // A single downsampled color keeps both margins smooth, even in Quick Look.
     var matte: Color? {
@@ -163,7 +185,9 @@ private struct LinkCardContent {
         let description = Entry.safeLabel(metadata?.summary)
         summary = description == title ? nil : description
         image = metadata?.image.flatMap(NSImage.init(data:))
-        icon = metadata?.icon.flatMap(NSImage.init(data:))
+        let favicon = metadata?.icon.flatMap(NSImage.init(data:))
+        backing = LinkIconBacking(favicon)
+        icon = backing == .missing ? nil : favicon
     }
 }
 

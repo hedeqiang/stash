@@ -201,7 +201,7 @@ struct Library: View {
                     Text(" · " + (entry.webURL?.host ?? entry.source)).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
                 }.font(.system(size: 12))
             }
-            Spacer(minLength: 2)
+            Spacer(minLength: 12)
             if selected, model.multi.count > 1 { MultiCheck() }
             if entry.favorite { Image(systemName: "star.fill").foregroundStyle(Ink.favorite) }
             Text(entry.date, style: .time).monospacedDigit().foregroundStyle(Ink.muted).fixedSize()

@@ -193,6 +193,24 @@ struct InterfaceTests {
                                     image: image, icon: icon)
         let browser = Browser(store)
         let item = try #require(browser.selected)
+        let samples: [(NSColor, LinkIconBacking)] = [(.black, .light), (.white, .dark), (.clear, .missing)]
+        let icons = try samples.map { color, expected in
+            let png = try artwork(64, 64) {
+                NSColor.clear.setFill()
+                NSRect(x: 0, y: 0, width: 64, height: 64).fill(using: .copy)
+                color.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 12, y: 6, width: 40, height: 52)).fill()
+            }
+            #expect(LinkIconBacking(NSImage(data: png)) == expected)
+            return png
+        }
+        let cards = HStack(spacing: 12) {
+            ForEach(icons.indices, id: \.self) { index in
+                LinkCard(item: item, metadata: LinkMetadata(icon: icons[index]), layout: .shelf, loading: false)
+            }
+        }.padding(12).background(Ink.base)
+        try await render("Link-Icons", 630, 190, cards, defaults)
+        try await render("Link-Icons-Light", 630, 190, cards, defaults, appearance: .aqua)
         let previews = store.linkPreviews
         var requests = [URL]()
         previews.connect(defaults) { url in
