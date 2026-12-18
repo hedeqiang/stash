@@ -445,6 +445,7 @@ struct BoardChip: View {
     @ObservedObject var model: Browser
     let board: Board?
     var inLibrary = false
+    var compact = false
     @Local private var targeted = false
     var filter: Filter { board.map { .board($0.id) } ?? .all }
     var body: some View {
@@ -457,7 +458,7 @@ struct BoardChip: View {
                     Spacer(minLength: 0)
                     Text("\(model.counts[filter, default: 0])").foregroundStyle(Ink.muted).font(.system(size: 12)).fixedSize()
                 } else if model.filter == filter && board != nil { Image(systemName: "checkmark").font(.caption) }
-            }.padding(.horizontal, 10).frame(height: inLibrary ? 32 : 26).contentShape(Rectangle())
+            }.padding(.horizontal, compact ? 6 : 10).frame(height: inLibrary ? 32 : 26).contentShape(Rectangle())
                 .background(model.filter == filter ? Ink.selected : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                 .overlay { if targeted { RoundedRectangle(cornerRadius: 6).strokeBorder(Ink.orange, lineWidth: 2) } }
         }.buttonStyle(HoverButton())
@@ -544,19 +545,27 @@ struct Shelf: View {
         model.historyPaused && model.items.isEmpty && model.query.isEmpty && model.filter == .all
     }
 
+    private func boardChips(compact: Bool = false) -> some View {
+        HStack(spacing: compact ? 4 : 8) {
+            BoardChip(model: model, board: nil, compact: compact)
+            ForEach(model.boards) { board in BoardChip(model: model, board: board, compact: compact) }
+        }.fixedSize()
+    }
+
     private var pinboards: some View {
         HStack(spacing: 10) {
-            Text(L("Pinboards", "固定板")).foregroundStyle(Ink.muted)
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    BoardChip(model: model, board: nil)
-                    ForEach(model.boards) { board in BoardChip(model: model, board: board) }
-                    Button { model.startBoard(inLibrary: false) } label: {
-                        Image(systemName: "plus").font(.system(size: 11)).frame(width: 26, height: 26)
-                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Ink.muted.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-                    }.buttonStyle(HoverButton()).accessibilityLabel(L("New pinboard", "新建固定板"))
-                }
-            }.scrollIndicators(.hidden)
+            Text(L("Pinboards", "固定板")).foregroundStyle(Ink.muted).fixedSize()
+            ViewThatFits(in: .horizontal) {
+                boardChips()
+                boardChips(compact: true)
+                ScrollView(.horizontal) { boardChips() }.scrollIndicators(.hidden)
+            }
+            Button { model.startBoard(inLibrary: false) } label: {
+                Image(systemName: "plus").font(.system(size: 11)).frame(width: 26, height: 26)
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Ink.muted.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+            }.buttonStyle(HoverButton()).accessibilityLabel(L("New pinboard", "新建固定板"))
+                .help(L("New pinboard", "新建固定板"))
+            Spacer(minLength: 0)
             if model.historyPaused && !showPausedEmptyState {
                 Button(action: model.resumeHistory) {
                     Label(L("History paused", "记录已暂停"), systemImage: "pause.circle.fill")
