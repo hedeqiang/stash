@@ -55,7 +55,7 @@ final class LiveRecording {
     }
 
     init(source: CaptureSource, content: SCShareableContent, options: RecordingOptions,
-         failure: @escaping (Error) -> Void) throws {
+         failure: @escaping (Error) -> Void) async throws {
         self.options = options
         camera = options.camera ? CameraFeed() : nil
         let apps = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
@@ -77,10 +77,11 @@ final class LiveRecording {
         config.sampleRate = 48_000
         config.channelCount = 2
         config.captureMicrophone = options.microphone
-        encoder = try MovieEncoder(size: .init(width: config.width, height: config.height),
-                                   options: options, failure: failure)
+        encoder = try await MovieEncoder.prepare(size: .init(width: config.width, height: config.height),
+                                                 options: options, failure: failure)
         stream = SCStream(filter: filter, configuration: config, delegate: encoder)
         do {
+            try Task.checkCancellation()
             try stream.addStreamOutput(encoder, type: .screen, sampleHandlerQueue: encoder.queue)
             if options.systemAudio { try stream.addStreamOutput(encoder, type: .audio, sampleHandlerQueue: encoder.queue) }
             if options.microphone { try stream.addStreamOutput(encoder, type: .microphone, sampleHandlerQueue: encoder.queue) }
@@ -91,6 +92,7 @@ final class LiveRecording {
     }
 
     func start() async throws {
+        try Task.checkCancellation()
         try await camera?.start(encoder)
         try Task.checkCancellation()
         try await stream.startCapture()

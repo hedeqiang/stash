@@ -17,7 +17,7 @@ struct RecordingTests {
         let size = CGSize(width: 1920, height: 1080)
         let clock = ContinuousClock()
         let setup = clock.now
-        let encoder = try MovieEncoder(size: size, options: RecordingOptions(fps: fps)) { error in
+        let encoder = try await MovieEncoder.prepare(size: size, options: RecordingOptions(fps: fps)) { error in
             Issue.record("Unexpected encoder failure: \(error)")
         }
         defer { try? FileManager.default.removeItem(at: encoder.file) }
@@ -167,8 +167,24 @@ struct RecordingTests {
         #expect(try !isRed(corner))
     }
 
+    @Test func cancelledPreparationNeverStartsAWriter() async {
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            do {
+                let encoder = try await MovieEncoder.prepare(size: .init(width: 320, height: 180), options: .init()) { _ in }
+                encoder.cancel()
+                Issue.record("A cancelled recording started an encoder")
+            } catch is CancellationError {
+                // Expected before starting a camera or writing media.
+            } catch {
+                Issue.record("Unexpected preparation error: \(error)")
+            }
+        }
+        await task.value
+    }
+
     @Test func movieRoundTripAndTrim() async throws {
-        let encoder = try MovieEncoder(size: .init(width: 320, height: 180), options: .init()) { error in
+        let encoder = try await MovieEncoder.prepare(size: .init(width: 320, height: 180), options: .init()) { error in
             Issue.record("Encoder stopped unexpectedly: \(error)")
         }
         defer { try? FileManager.default.removeItem(at: encoder.file) }

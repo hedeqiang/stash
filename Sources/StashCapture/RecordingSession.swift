@@ -89,9 +89,10 @@ final class RecordingSession: ObservableObject {
                     }
                     panel.orderOut(nil)
                 }
-                let live = try LiveRecording(source: source, content: content, options: options) { [weak self] issue in
+                let live = try await LiveRecording(source: source, content: content, options: options) { [weak self] issue in
                     Task { @MainActor in self?.failed(issue) }
                 }
+                if Task.isCancelled { live.cancel(); return }
                 session = live
                 try await live.start()
                 try Task.checkCancellation()

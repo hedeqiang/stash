@@ -61,6 +61,20 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
     private var stopped = false
     private var timer: DispatchSourceTimer?
 
+    /// AVAssetWriter.startWriting may synchronously initialize the codec for hundreds
+    /// of milliseconds. Keep that work off the recording controls' main actor.
+    static func prepare(size: CGSize, options: RecordingOptions, failure: @escaping (Error) -> Void) async throws -> MovieEncoder {
+        try Task.checkCancellation()
+        let encoder = try await Task.detached(priority: .userInitiated) {
+            try MovieEncoder(size: size, options: options, failure: failure)
+        }.value
+        if Task.isCancelled {
+            encoder.cancel()
+            throw CancellationError()
+        }
+        return encoder
+    }
+
     init(size: CGSize, options: RecordingOptions, failure: @escaping (Error) -> Void) throws {
         self.failure = failure
         file = FileManager.default.temporaryDirectory.appendingPathComponent("Stash-\(UUID().uuidString).mp4")
