@@ -171,6 +171,8 @@ final class EditingSession: ObservableObject {
 
     func removeSelected() {
         guard let id = selection else { return }
+        // Deleting the label being typed must not let the pending text bring it back.
+        if editingTextID == id { cancelText() }
         edit { $0.layers.removeAll { $0.id == id } }
         selection = nil
     }

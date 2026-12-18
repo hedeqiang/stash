@@ -629,6 +629,14 @@ private func fieldEditor(_ window: NSWindow) throws -> NSTextView {
     #expect(session.annotations.map(\.label) == ["Ship it", "Second"])
     #expect(session.selection == nil)
     #expect(session.tool == .arrow)
+    // Deleting the label being edited discards its pending text.
+    let second = try #require(session.annotations.last)
+    session.select(second)
+    session.askText(second)
+    try fieldEditor(window).insertText(" more", replacementRange: NSRange(location: NSNotFound, length: 0))
+    session.removeSelected()
+    #expect(!session.editingText)
+    #expect(session.annotations.map(\.label) == ["Ship it"])
 }
 
 @MainActor
