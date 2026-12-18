@@ -38,6 +38,32 @@ struct Shortcut: Codable, Equatable {
     }
 }
 
+/// A keyboard shortcut macOS handles itself, such as ⇧⌘4 for screenshots.
+/// An enabled one fires before any app's hot key with the same keys.
+struct SystemHotKey: Equatable {
+    static let modifierMask = UInt32(cmdKey | shiftKey | optionKey | controlKey)
+    let code: UInt32
+    let modifiers: UInt32
+
+    func matches(_ shortcut: Shortcut) -> Bool {
+        code == shortcut.code && modifiers & Self.modifierMask == shortcut.modifiers & Self.modifierMask
+    }
+
+    /// The enabled entries of System Settings → Keyboard → Keyboard Shortcuts.
+    static func enabled() -> [SystemHotKey] {
+        var keys: Unmanaged<CFArray>?
+        guard CopySymbolicHotKeys(&keys) == noErr,
+              let list = keys?.takeRetainedValue() as? [[String: Any]] else { return [] }
+        return list.compactMap { item in
+            guard (item[kHISymbolicHotKeyEnabled as String] as? Bool) == true,
+                  let code = (item[kHISymbolicHotKeyCode as String] as? NSNumber)?.uint32Value,
+                  let modifiers = (item[kHISymbolicHotKeyModifiers as String] as? NSNumber)?.uint32Value
+            else { return nil }
+            return SystemHotKey(code: code, modifiers: modifiers)
+        }
+    }
+}
+
 @MainActor final class Shortcuts: ObservableObject {
     // A successful registration returns a closure that releases just that hot key.
     typealias Register = (Action, Shortcut) -> (() -> Void)?
@@ -51,18 +77,35 @@ struct Shortcut: Codable, Equatable {
     @Published var conflicts = Set<Action>()
     @Published var recording: Action?
     @Published private(set) var bindings: [Action: Shortcut] = [:]
+    @Published private(set) var systemKeys: [SystemHotKey] = []
     var invoke: (Action) -> Void = { _ in }
     private let signature: OSType = 0x53544831
+    private let system: () -> [SystemHotKey]
 
-    init(defaults: UserDefaults = .standard, register: Register? = nil) {
+    init(defaults: UserDefaults = .standard, register: Register? = nil, system: (() -> [SystemHotKey])? = nil) {
         self.defaults = defaults
         self.register = register
+        // Tests that stub registration don't read this Mac's settings.
+        self.system = system ?? (register == nil ? SystemHotKey.enabled : { [] })
+    }
+
+    /// Reread macOS shortcuts. The user may have changed them in System Settings.
+    func refreshSystemKeys() {
+        let keys = system()
+        if keys != systemKeys { systemKeys = keys }
+    }
+
+    /// The binding is taken by an enabled macOS shortcut, which wins over Stash's.
+    func usedByMacOS(_ action: Action) -> Bool {
+        guard let shortcut = bindings[action] else { return false }
+        return systemKeys.contains { $0.matches(shortcut) }
     }
 
     func start() {
         guard !started else { return }
         if register == nil { installHandler() }
         started = true
+        refreshSystemKeys()
         for action in Action.allCases {
             let data = defaults.data(forKey: "shortcut." + action.rawValue)
             let shortcut = data.flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) }
@@ -155,24 +198,52 @@ struct Shortcut: Codable, Equatable {
 
 struct ShortcutSettings: View {
     @ObservedObject var shortcuts: Shortcuts
+
+    static var sections: [(title: String, actions: [Action])] {
+        [
+            (L("Capture", "截图"), [.region, .window, .display, .scroll, .record, .text, .edit, .pin]),
+            (L("Clipboard", "剪贴板"), [.shelf, .library, .pasteNext, .skip, .pause, .preview]),
+            (L("Translate", "翻译"), [.selection, .translate, .input]),
+            (L("General", "通用"), [.settings])
+        ]
+    }
+
     var body: some View {
         Form {
             Section {
-                ForEach(Action.allCases, id: \.self) { action in
-                    HStack {
-                        Label(action.label, systemImage: action.icon)
-                        Spacer()
-                        if shortcuts.conflicts.contains(action) { Text(L("In use", "已被占用")).foregroundStyle(.orange) }
-                        Button(shortcuts.label(for: action)) {
-                            shortcuts.recording = action
-                        }.frame(minWidth: 90)
-                        Symbol("arrow.counterclockwise", L("Reset", "重置")) { shortcuts.reset(action) }
-                        Symbol("xmark", L("Disable", "停用")) { shortcuts.assign(action, nil) }
-                    }
-                }
+                EmptyView()
             } header: {
-                Text(L("Include ⌘, ⌥ or ⌃. Press Esc to cancel. macOS may reserve screenshot shortcuts. Choose another combination or change System Settings → Keyboard → Keyboard Shortcuts.", "需包含 ⌘、⌥ 或 ⌃，按 Esc 取消。macOS 可能已占用截图快捷键，可更换组合或前往系统设置 → 键盘 → 键盘快捷键修改。"))
+                Text(L("Include ⌘, ⌥ or ⌃. Press Esc to cancel. If macOS already uses a combination, choose another or change it in System Settings → Keyboard → Keyboard Shortcuts.", "需包含 ⌘、⌥ 或 ⌃，按 Esc 取消。如组合已被 macOS 占用，请更换，或前往系统设置 → 键盘 → 键盘快捷键修改。"))
             }
-        }.formStyle(.grouped).onDisappear { shortcuts.recording = nil }
+            ForEach(Self.sections, id: \.title) { section in
+                Section(section.title) {
+                    ForEach(section.actions, id: \.self) { action in row(action) }
+                }
+            }
+        }.formStyle(.grouped)
+            .onAppear { shortcuts.refreshSystemKeys() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                shortcuts.refreshSystemKeys()
+            }
+            .onDisappear { shortcuts.recording = nil }
+    }
+
+    private func row(_ action: Action) -> some View {
+        HStack {
+            Label(action.label, systemImage: action.icon)
+            Spacer()
+            if shortcuts.usedByMacOS(action) {
+                Text(L("Used by macOS", "已被 macOS 使用")).foregroundStyle(.orange)
+                    .help(L("macOS handles this shortcut first. Choose another, or turn it off in System Settings → Keyboard → Keyboard Shortcuts.",
+                            "macOS 会优先响应此快捷键。请更换组合，或前往系统设置 → 键盘 → 键盘快捷键关闭它。"))
+            } else if shortcuts.conflicts.contains(action) {
+                Text(L("In use", "已被占用")).foregroundStyle(.orange)
+            }
+            Button(shortcuts.label(for: action)) {
+                shortcuts.recording = action
+            }.frame(minWidth: 90)
+            Symbol("arrow.counterclockwise", L("Reset", "重置")) { shortcuts.reset(action) }
+            Symbol("xmark", L("Disable", "停用")) { shortcuts.assign(action, nil) }
+        }
     }
 }

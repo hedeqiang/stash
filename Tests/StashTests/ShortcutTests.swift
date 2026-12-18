@@ -104,3 +104,26 @@ struct ShortcutTests {
         #expect(registry.active[.edit] == edit)
     }
 }
+
+@MainActor @Test func enabledMacOSShortcutsAreReportedWithoutChangingDefaults() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let screenshot = SystemHotKey(code: UInt32(kVK_ANSI_4), modifiers: UInt32(cmdKey | shiftKey))
+    let keys = Shortcuts(defaults: defaults, register: { _, _ in {} }, system: { [screenshot] })
+    keys.start()
+    #expect(keys.usedByMacOS(.region))
+    #expect(!keys.usedByMacOS(.window))
+    #expect(keys.bindings[.region] == Shortcut.initial(.region))
+    #expect(!keys.conflicts.contains(.region))
+    keys.assign(.region, Shortcut(code: UInt32(kVK_ANSI_4), modifiers: UInt32(cmdKey | optionKey), key: "4"))
+    #expect(!keys.usedByMacOS(.region))
+    keys.assign(.region, nil)
+    #expect(!keys.usedByMacOS(.region))
+}
+
+@Test func everyActionHasOneShortcutSection() {
+    let listed = ShortcutSettings.sections.flatMap(\.actions)
+    #expect(Set(listed) == Set(Action.allCases))
+    #expect(listed.count == Action.allCases.count)
+}
