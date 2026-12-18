@@ -12,6 +12,7 @@ final class EditingSession: ObservableObject {
     private var redoStack = [Markup]()
     private var starting: Markup?
     weak var window: NSWindow?
+    var hasMaskDraft = false
 
     @Published private(set) var markup: Markup
     @Published var selection: UUID?
@@ -134,10 +135,16 @@ final class EditingSession: ObservableObject {
     }
 
     func nextLayer(step: Int) {
-        let choices = markup.layers.filter(\.visible)
+        let choices = annotations
         guard !choices.isEmpty else { return }
         let current = choices.firstIndex { $0.id == selection } ?? (step > 0 ? -1 : 0)
         select(choices[(current + choices.count + step) % choices.count])
+    }
+
+    func toggleVisibility(_ layer: Layer) {
+        var next = layer
+        next.visible.toggle()
+        edit { $0.put(next) }
     }
 
     func add(at point: CGPoint) {
@@ -213,7 +220,9 @@ final class EditingSession: ObservableObject {
             do {
                 let rectangles = try await Redaction.suggestions(for: image)
                 guard !Task.isCancelled, let self else { return }
-                self.suggestions = rectangles.filter { rect in
+                // Automatic protection must survive a later crop expansion or deletion
+                // of a manually drawn mask. Manual suggestions concern the visible page.
+                self.suggestions = autoBlur ? rectangles : rectangles.filter { rect in
                     self.renderer.composition.crop.intersects(rect) &&
                     !self.markup.layers.contains { $0.visible && $0.tool == .conceal && $0.box.contains(rect) }
                 }
@@ -269,8 +278,26 @@ final class EditingSession: ObservableObject {
         }
     }
 
+    /// The canvas may still be showing a temporary mask or unresolved scan outlines.
+    /// All output paths, including save-and-share, must use the same committed image.
+    private func readyForOutput() -> Bool {
+        if hasMaskDraft {
+            notify(L("Finish drawing the mask first.", "请先完成当前遮挡。"))
+        } else if scanning {
+            notify(L("Wait for the privacy scan or cancel it first.", "请等待隐私识别完成，或先取消识别。"))
+        } else if !suggestions.isEmpty {
+            notify(L("Redact or dismiss the outlined areas first.", "请先遮盖或忽略虚线标记的区域。"))
+        } else if !markup.isValid(for: image.pixelSize) {
+            notify(L("Invalid annotation. Undo the last change and try again.", "标注无效，请撤销上次修改后重试。"))
+        } else {
+            return true
+        }
+        return false
+    }
+
     @discardableResult
     func save() -> Bool {
+        guard readyForOutput() else { return false }
         do {
             let rendered = try renderer.render()
             let layers = try JSONEncoder().encode(markup)
@@ -286,38 +313,53 @@ final class EditingSession: ObservableObject {
     }
 
     func copy() {
+        copy(to: .general)
+    }
+
+    @discardableResult
+    func copy(to pasteboard: NSPasteboard) -> Bool {
+        guard readyForOutput() else { return false }
         do {
             let data = try ImageFormat.png.encode(renderer.render())
-            let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
             guard pasteboard.setData(data, forType: .png) else { throw ImageError.failed }
             notify(L("Image copied", "已复制图片"))
+            return true
         } catch {
             notify(error.localizedDescription)
+            return false
         }
     }
 
     func export() {
-        guard let window, !exporting else { return }
+        guard let window, !exporting, readyForOutput() else { return }
         let panel = NSSavePanel()
         let format = format, scale = scale
         panel.allowedContentTypes = [format.contentType]
         panel.nameFieldStringValue = "Stash.\(format.rawValue)"
         panel.beginSheetModal(for: window) { [weak self] result in
             guard let self, result == .OK, let url = panel.url else { return }
-            self.exporting = true
             Task {
-                defer { self.exporting = false }
-                do {
-                    let image = try self.renderer.render(scale: scale)
-                    try await Task.detached(priority: .userInitiated) {
-                        try format.encode(image).write(to: url, options: .atomic)
-                    }.value
-                    self.notify(L("Exported", "已导出"))
-                } catch {
-                    self.notify(error.localizedDescription)
-                }
+                await self.export(to: url, format: format, scale: scale)
             }
+        }
+    }
+
+    @discardableResult
+    func export(to url: URL, format: ImageFormat, scale: Int) async -> Bool {
+        guard !exporting, readyForOutput() else { return false }
+        exporting = true
+        defer { exporting = false }
+        do {
+            let image = try renderer.render(scale: scale)
+            try await Task.detached(priority: .userInitiated) {
+                try format.encode(image).write(to: url, options: .atomic)
+            }.value
+            notify(L("Exported", "已导出"))
+            return true
+        } catch {
+            notify(error.localizedDescription)
+            return false
         }
     }
 }

@@ -204,6 +204,8 @@ struct EditorView: View {
             Text(session.tool.name).fontWeight(.medium)
             if session.tool == .arrow || session.tool.isStroke {
                 Text(L(" · hold ⇧ to snap", " · 按住 ⇧ 吸附")).foregroundStyle(Palette.secondary)
+            } else if session.tool == .select {
+                Text(L(" · ⌘[ / ⌘] layers", " · ⌘[ / ⌘] 切换图层")).foregroundStyle(Palette.secondary)
             }
         }
         .lineLimit(1).font(.system(size: 12.5))
@@ -297,6 +299,7 @@ struct EditorView: View {
                 Text(message).font(.callout).padding(10)
                     .background(.regularMaterial, in: Capsule()).padding(.top, 14)
                     .accessibilityLabel(message)
+                    .allowsHitTesting(false)
             }
         }
     }
@@ -318,13 +321,21 @@ private struct Inspector: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    backdrop
-                    privacy.padding(.top, 18)
-                    layerList.padding(.top, 17)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        backdrop
+                        privacy.padding(.top, 18).id("privacy")
+                        layerList.padding(.top, 17)
+                    }
+                    .padding(.horizontal, 20).padding(.top, 22).padding(.bottom, 12)
                 }
-                .padding(.horizontal, 20).padding(.top, 22).padding(.bottom, 12)
+                .onChange(of: session.selection) { _, id in
+                    if let id, session.tool == .select { proxy.scrollTo(id) }
+                }
+                .onChange(of: session.suggestions.isEmpty) { _, empty in
+                    if !empty { proxy.scrollTo("privacy") }
+                }
             }
             exportControls
         }
@@ -517,6 +528,7 @@ private struct Inspector: View {
         return VStack(alignment: .leading, spacing: 11) {
             HStack {
                 heading(L("Annotations", "标注图层"))
+                    .help(L("Previous / next layer", "上一图层 / 下一图层") + "  ⌘[ / ⌘]")
                 Spacer()
                 if session.selected != nil {
                     ToolButton(symbol: "trash", title: L("Delete layer", "删除图层"), size: 20, action: session.removeSelected)
@@ -543,6 +555,12 @@ private struct Inspector: View {
                     RoundedRectangle(cornerRadius: 3)
                         .fill(Color(nsColor: layer.ink.color))
                         .frame(width: 10, height: 10)
+                        .overlay {
+                            if selected {
+                                Image(systemName: "checkmark").font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(Color(nsColor: layer.ink.contrasting))
+                            }
+                        }
                     Text(layer.title).lineLimit(1)
                     Spacer(minLength: 0)
                 }
@@ -553,16 +571,13 @@ private struct Inspector: View {
             if selected && layer.tool == .text {
                 ToolButton(symbol: "pencil", title: L("Edit text", "编辑文字"), size: 20) { session.askText(layer) }
             }
-            Button {
-                var next = layer
-                next.visible.toggle()
-                session.edit { $0.put(next) }
-            } label: {
+            Button { session.toggleVisibility(layer) } label: {
                 Text(layer.visible ? L("Shown", "显示") : L("Hidden", "隐藏"))
                     .foregroundStyle(layer.visible ? Palette.secondary : Palette.accent)
                     .fixedSize().frame(maxHeight: .infinity).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).help(layer.visible ? L("Hide", "隐藏") : L("Show", "显示"))
+            .buttonStyle(.plain)
+            .help((layer.visible ? L("Hide", "隐藏") : L("Show", "显示")) + (selected ? "  ⇧⌘H" : ""))
         }
         .font(.system(size: 12)).frame(height: 30)
         .padding(.horizontal, 11)

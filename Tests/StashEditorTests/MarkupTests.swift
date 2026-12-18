@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Testing
 @testable import StashEditor
 
@@ -28,6 +29,22 @@ private func mark(_ tool: Tool = .rectangle) -> Layer {
     let bytes = try JSONEncoder().encode(Markup(layers: [bad]))
     #expect(throws: ImageError.self) { try Markup.restore(bytes) }
     #expect(throws: DecodingError.self) { try Markup.restore(Data()) }
+}
+
+@Test func reopeningRejectsIneffectiveMasksAndCrop() throws {
+    let size = CGSize(width: 256, height: 128)
+    for tool in [Tool.conceal, .blur, .mosaic, .crop] {
+        for points in [[CGPoint.zero, CGPoint(x: 42, y: 0)],
+                       [CGPoint(x: 256, y: 0), CGPoint(x: 350, y: 44)]] {
+            let doc = Markup(layers: [Layer(tool: tool, points: points)])
+            let bytes = try JSONEncoder().encode(doc)
+            #expect(throws: ImageError.self) { try Markup.restore(bytes, imageSize: size) }
+        }
+    }
+    var high = mark(.counter)
+    high.label = String(Int.max - 1)
+    let reopened = try Markup.restore(JSONEncoder().encode(Markup(layers: [high])))
+    #expect(reopened.nextNumber == 1)
 }
 
 @Test func viewportRoundTrip() {
@@ -170,6 +187,202 @@ private func mark(_ tool: Tool = .rectangle) -> Layer {
     let manual = try Renderer(image, Markup(layers: [mask])).render()
     let combined = try Renderer(image, Markup(layers: [mask, automatic])).render()
     #expect(try pixels(manual) == pixels(combined))
+}
+
+@Test func solidRedactionsDoNotFeedOverlappingEffects() throws {
+    let image = try fixture()
+    // The first row is brightly coloured, the next transparent. After a solid redaction
+    // neither those pixels nor the colour of neighboring blurred cells may depend on them.
+    let mask = Layer(tool: .conceal, points: [.zero, CGPoint(x: 71, y: 17)])
+    let sanitized = try Renderer(image, Markup(layers: [mask])).render()
+    for tool in [Tool.blur, .mosaic] {
+        let effect = Layer(tool: tool, points: [CGPoint(x: 12, y: 0), CGPoint(x: 128, y: 31)])
+        for scale in [1, 2] {
+            let expected = try Renderer(sanitized, Markup(layers: [effect, mask])).render(scale: scale)
+            for layers in [[effect, mask], [mask, effect]] {
+                let actual = try Renderer(image, Markup(layers: layers)).render(scale: scale)
+                #expect(try pixels(actual) == pixels(expected))
+            }
+        }
+    }
+}
+
+@Test func roundedCropDoesNotExposePixelsAtTheEdgeOfARedaction() throws {
+    let image = try fixture()
+    let mask = Layer(tool: .conceal, points: [CGPoint(x: 48, y: 70), CGPoint(x: 100, y: 111)])
+    let crop = Layer(tool: .crop, points: [CGPoint(x: 48, y: 70), CGPoint(x: 201, y: 111)])
+    let sanitized = try Renderer(image, Markup(layers: [mask])).render()
+    let markup = Markup(backdrop: Backdrop(radius: 18), layers: [crop, mask])
+    for scale in [1, 2] {
+        let expected = try Renderer(sanitized, markup).render(scale: scale)
+        let actual = try Renderer(image, markup).render(scale: scale)
+        #expect(try pixels(expected) == pixels(actual))
+    }
+}
+
+@MainActor
+@Test func scanInProgressCannotSaveUnsafePreview() throws {
+    var saved = false
+    let session = EditingSession(image: try fixture()) { _, _ in saved = true }
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    board.setString("synthetic", forType: .string)
+    session.scan(autoBlur: true)
+    defer { session.cancelScan() }
+    #expect(!session.save())
+    #expect(!session.copy(to: board))
+    #expect(board.string(forType: .string) == "synthetic")
+    #expect(!saved)
+}
+
+@MainActor
+@Test func copyExportAndReopenUseTheSameCommittedMasks() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("out.png")
+    let previous = Data("previous".utf8)
+    try previous.write(to: file)
+    let source = try fixture()
+    let original = try pixels(source)
+    var bytes: Data?
+    var flattened: CGImage?
+    let session = EditingSession(image: source) { image, layers in
+        flattened = image
+        bytes = layers
+    }
+    session.edit {
+        $0.put(Layer(tool: .crop, points: [CGPoint(x: 4, y: 2), CGPoint(x: 244, y: 116)]))
+    }
+    session.suggestions = [CGRect(x: 15, y: 63, width: 96, height: 50)]
+    #expect(!session.save())
+    #expect(bytes == nil)
+    #expect(!session.copy(to: board))
+    #expect(await !session.export(to: file, format: .png, scale: 1))
+    #expect(try Data(contentsOf: file) == previous)
+    session.coverSuggestions()
+    session.edit {
+        $0.put(Layer(tool: .mosaic, points: [CGPoint(x: 30, y: 61), CGPoint(x: 130, y: 113)]))
+    }
+    #expect(session.save())
+    let saved = try #require(flattened)
+    #expect(session.copy(to: board))
+    // AppKit may synthesize TIFF and legacy bitmap aliases for a PNG.
+    #expect(board.availableType(from: [.string, .fileURL, .URL, .init("public.json")]) == nil)
+    let png = try #require(board.data(forType: .png))
+    #expect(try pixels(decodeImage(png)) == pixels(saved))
+    let opened = try Markup.restore(bytes, imageSize: source.pixelSize)
+    #expect(opened == session.markup)
+    let reopened = EditingSession(image: source, markup: opened) { _, _ in }
+    #expect(try pixels(reopened.renderer.render()) == pixels(saved))
+    for format in ImageFormat.allCases {
+        for scale in [1, 2] {
+            let url = directory.appendingPathComponent("out.\(format.rawValue)")
+            #expect(await reopened.export(to: url, format: format, scale: scale))
+            let data = try Data(contentsOf: url)
+            let output = try decodeImage(data)
+            #expect(output.width == 240 * scale)
+            #expect(output.height == 114 * scale)
+            let center = try #require(output.cropping(to: CGRect(x: 52 * scale, y: 83 * scale, width: 1, height: 1)))
+            let pixel = try pixels(center)
+            #expect(pixel[3] == 255)
+            #expect(pixel.prefix(3).allSatisfy { $0 < 48 })
+            for layer in opened.layers {
+                #expect(data.range(of: Data(layer.id.uuidString.utf8)) == nil)
+            }
+        }
+    }
+    reopened.select(opened.layers.first { $0.tool == .mosaic })
+    reopened.removeSelected()
+    #expect(reopened.dirty)
+    reopened.undo()
+    #expect(!reopened.dirty)
+    #expect(try pixels(source) == original)
+}
+
+@MainActor
+@Test func automaticMasksAreNotEditableThroughLayerShortcuts() throws {
+    var auto = mark(.blur)
+    auto.automatic = true
+    let label = mark(.text)
+    let other = mark(.ellipse)
+    let session = EditingSession(image: try fixture(), markup: Markup(layers: [label, auto, other])) { _, _ in }
+    session.select(label)
+    session.nextLayer(step: 1)
+    #expect(session.selected == other)
+    session.nextLayer(step: -1)
+    #expect(session.selected == label)
+}
+
+@MainActor
+@Test func canvasDragsAndKeyboardCommandsKeepMasksSafe() throws {
+    _ = NSApplication.shared
+    var auto = mark(.blur)
+    auto.automatic = true
+    var label = mark(.text)
+    label.label = "Demo"
+    label = label.moved(by: CGSize(width: 110, height: 0))
+    let session = EditingSession(image: try fixture(), markup: Markup(layers: [label, auto])) { _, _ in
+        Issue.record("Unexpected save while drawing")
+    }
+    let window = EditorController.makeWindow(for: session, size: CGSize(width: 900, height: 540))
+    defer { window.contentView = nil; window.close() }
+    let host = try #require(window.contentView)
+    host.layoutSubtreeIfNeeded()
+    let canvas = try #require(canvasIn(host))
+    let view = Viewport(session.renderer.composition, in: canvas.bounds, zoom: 0, pan: .zero)
+    func mouse(_ type: NSEvent.EventType, _ pixel: CGPoint) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(view.point(pixel), to: nil),
+                                        modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+    func key(_ code: Int, _ text: String, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                                      timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                      characters: text, charactersIgnoringModifiers: text,
+                                      isARepeat: false, keyCode: UInt16(code)))
+    }
+    session.choose(.select)
+    canvas.mouseDown(with: try mouse(.leftMouseDown, CGPoint(x: 28, y: 21)))
+    canvas.mouseUp(with: try mouse(.leftMouseUp, CGPoint(x: 28, y: 21)))
+    #expect(session.selection == nil)
+    canvas.keyDown(with: try key(kVK_ANSI_X, "x"))
+    #expect(session.tool == .conceal)
+    canvas.mouseDown(with: try mouse(.leftMouseDown, CGPoint(x: 40, y: 60)))
+    canvas.mouseDragged(with: try mouse(.leftMouseDragged, CGPoint(x: 80, y: 80)))
+    #expect(!session.save())
+    canvas.mouseUp(with: try mouse(.leftMouseUp, CGPoint(x: 80, y: 80)))
+    #expect(!session.hasMaskDraft)
+    let mask = try #require(session.selected)
+    #expect(mask.tool == .conceal)
+
+    window.makeFirstResponder(nil)
+    let previous = try key(kVK_ANSI_LeftBracket, "[", .command)
+    let next = try key(kVK_ANSI_RightBracket, "]", .command)
+    #expect(window.performKeyEquivalent(with: previous))
+    #expect(session.selected == label)
+    #expect(window.firstResponder === canvas)
+    #expect(window.performKeyEquivalent(with: next))
+    #expect(session.selected == mask)
+    let hide = try key(kVK_ANSI_H, "H", [.command, .shift])
+    #expect(window.performKeyEquivalent(with: hide))
+    #expect(session.selected?.visible == false)
+    #expect(window.performKeyEquivalent(with: previous))
+    #expect(window.performKeyEquivalent(with: next))
+    #expect(session.selected?.id == mask.id)
+    #expect(window.performKeyEquivalent(with: hide))
+    #expect(session.selected == mask)
+    canvas.keyDown(with: try key(kVK_RightArrow, "\u{F703}", .option))
+    #expect(session.selected?.box.minX == mask.box.minX + 10)
+    canvas.keyDown(with: try key(kVK_DownArrow, "\u{F701}", .shift))
+    #expect(session.selected?.box.height == mask.box.height + 1)
+    canvas.keyDown(with: try key(kVK_Delete, "\u{7f}"))
+    #expect(session.annotations == [label])
+    session.undo()
+    #expect(session.annotations.count == 2)
+    #expect(session.markup.layers.contains(auto))
 }
 
 /// Render the live editor over a synthetic page. No screen, files, network or pasteboard input.

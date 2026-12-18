@@ -145,6 +145,15 @@ struct Layer: Identifiable, Codable, Equatable {
         return output
     }
 
+    func canPlace(in bounds: CGRect) -> Bool {
+        let rect = box
+        if tool.isMask || tool == .crop {
+            return !rect.isEmpty && !rect.intersection(bounds).isEmpty
+        }
+        // Horizontal and vertical strokes may have zero height or width.
+        return !rect.insetBy(dx: -1, dy: -1).intersection(bounds).isEmpty
+    }
+
     func resized(to rect: CGRect) -> Layer {
         var output = self
         let old = box
@@ -163,22 +172,36 @@ struct Markup: Codable, Equatable {
     var layers: [Layer] = []
 
     var nextNumber: Int {
-        1 + (layers.filter { $0.tool == .counter }.compactMap { Int($0.label) }.max() ?? 0)
+        let labels = layers.filter { $0.tool == .counter }.compactMap { Int($0.label) }
+        let highest = labels.max() ?? 0
+        if highest < Int.max - 1 { return highest + 1 }
+        let used = Set(labels)
+        var next = 1
+        while used.contains(next) { next += 1 }
+        return next
     }
 
-    static func restore(_ data: Data?) throws -> Markup {
+    static func restore(_ data: Data?, imageSize: CGSize? = nil) throws -> Markup {
         guard let data else { return Markup() }
         let doc = try JSONDecoder().decode(Markup.self, from: data)
-        guard Set(doc.layers.map(\.id)).count == doc.layers.count,
-              doc.layers.allSatisfy({ layer in
-                  layer.tool != .select && layer.points.count >= 2 && (1...96).contains(layer.width)
-                    && (layer.automatic != true || layer.tool == .blur)
-                    && (layer.tool != .counter || (0..<Int.max).contains(Int(layer.label) ?? -1))
-                    && layer.points.allSatisfy { abs($0.x) < 1_000_000 && abs($0.y) < 1_000_000 }
-              }),
-              (0...512).contains(doc.backdrop.padding), (0...512).contains(doc.backdrop.radius)
-        else { throw ImageError.failed }
+        guard doc.isValid(for: imageSize) else { throw ImageError.failed }
         return doc
+    }
+
+    func isValid(for imageSize: CGSize?) -> Bool {
+        let bounds = imageSize.map { CGRect(origin: .zero, size: $0) } ?? .infinite
+        guard Set(layers.map(\.id)).count == layers.count,
+              (0...512).contains(backdrop.padding), (0...512).contains(backdrop.radius)
+        else { return false }
+        return layers.allSatisfy { layer in
+            guard layer.tool != .select, layer.points.count >= 2, (1...96).contains(layer.width),
+                  layer.automatic != true || layer.tool == .blur,
+                  layer.tool != .counter || (0..<Int.max).contains(Int(layer.label) ?? -1),
+                  layer.points.allSatisfy({ abs($0.x) < 1_000_000 && abs($0.y) < 1_000_000 })
+            else { return false }
+            if layer.tool.isMask || layer.tool == .crop { return layer.canPlace(in: bounds) }
+            return true
+        }
     }
 
     mutating func put(_ layer: Layer) {

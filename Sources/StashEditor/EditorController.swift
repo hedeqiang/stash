@@ -11,7 +11,7 @@ public final class EditorController: NSObject, NSWindowDelegate {
     public func open(image: CGImage, layers: Data?, title: String? = nil,
                      onShare: (() -> Void)? = nil, onTranslate: (() -> Void)? = nil,
                      onSave: @escaping (CGImage, Data) throws -> Void) {
-        guard let markup = try? Markup.restore(layers) else {
+        guard let markup = try? Markup.restore(layers, imageSize: image.pixelSize) else {
             let alert = NSAlert()
             alert.messageText = L("Could not open these annotations.", "无法打开标注图层。")
             alert.informativeText = L("The original and layer data are unchanged.", "原图和已有图层均已保留。")
@@ -76,14 +76,20 @@ private final class EditorWindow: NSWindow {
     weak var session: EditingSession?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard let session, attachedSheet == nil,
+        guard let session, attachedSheet == nil, !session.editingText,
               event.modifierFlags.intersection([.command, .option, .control]) == .command else {
             return super.performKeyEquivalent(with: event)
         }
-        switch event.charactersIgnoringModifiers {
+        switch event.charactersIgnoringModifiers?.lowercased() {
         case "+", "=": session.zoom(1.25)
         case "-": session.zoom(0.8)
         case "0": session.fit()
+        case "[", "]":
+            session.nextLayer(step: event.charactersIgnoringModifiers == "[" ? -1 : 1)
+            if let canvas = initialFirstResponder as? MarkupCanvas { makeFirstResponder(canvas) }
+        case "h" where event.modifierFlags.contains(.shift):
+            guard let layer = session.selected else { return super.performKeyEquivalent(with: event) }
+            session.toggleVisibility(layer)
         default: return super.performKeyEquivalent(with: event)
         }
         return true

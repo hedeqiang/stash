@@ -20,6 +20,12 @@ struct Renderer {
         guard let context = Self.surface(w, h) else { throw ImageError.failed }
         context.translateBy(x: 0, y: CGFloat(h))
         context.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+        // At 2×, interpolation can mix pixels just inside masks or outside the crop
+        // into neighbouring exported pixels before the masks are drawn.
+        if scale > 1 && (composition.crop.size != original.pixelSize ||
+                         markup.layers.contains { $0.visible && $0.tool.isMask }) {
+            context.interpolationQuality = .none
+        }
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
@@ -51,14 +57,32 @@ struct Renderer {
         }
         context.addPath(shape)
         context.clip()
+        let masks = markup.layers.filter { $0.visible && $0.tool.isMask }
+        let solid = masks.filter { $0.tool == .conceal }.map { $0.box.integral }
+        context.saveGState()
+        if radius > 0 {
+            // A rounded clip partially covers its edge pixels. Never draw original
+            // pixels under a mask there: filling over them would leave a faint fringe.
+            context.setShouldAntialias(false)
+            for mask in masks {
+                let rect = mask.box.integral.intersection(crop)
+                guard !rect.isEmpty,
+                      min(rect.minX - crop.minX, crop.maxX - rect.maxX) < radius,
+                      min(rect.minY - crop.minY, crop.maxY - rect.maxY) < radius else { continue }
+                context.addRect(crop)
+                context.addRect(rect)
+                context.clip(using: .evenOdd)
+            }
+        }
         drawImage(original, in: CGRect(origin: .zero, size: original.pixelSize), context: context)
+        context.restoreGState()
         // Automatic detection runs on the source pixels. Keep its blur below handwritten
         // labels and manual opaque redactions, even when detection was the last action.
         for automatic in [true, false] {
             for layer in markup.layers where layer.visible && layer.tool != .crop
                     && (layer.automatic == true) == automatic {
                 context.saveGState()
-                drawLayer(layer, in: context)
+                drawLayer(layer, in: context, solid: solid)
                 context.restoreGState()
             }
         }
@@ -78,7 +102,7 @@ struct Renderer {
         context.restoreGState()
     }
 
-    private func drawLayer(_ layer: Layer, in c: CGContext) {
+    private func drawLayer(_ layer: Layer, in c: CGContext, solid: [CGRect]) {
         guard let a = layer.points.first, let b = layer.points.last else { return }
         let box = layer.box, color = layer.ink.color.cgColor
         c.setLineCap(.round)
@@ -115,7 +139,7 @@ struct Renderer {
             c.addLines(between: layer.points)
             c.strokePath()
         case .mosaic, .blur, .conceal:
-            redact(layer, in: c)
+            redact(layer, in: c, solid: solid)
         case .text, .counter:
             drawLabel(layer, in: c)
         }
@@ -154,15 +178,31 @@ struct Renderer {
                    withAttributes: attrs)
     }
 
-    private func redact(_ layer: Layer, in c: CGContext) {
-        let rect = layer.box.integral.intersection(CGRect(origin: .zero, size: original.pixelSize))
+    private func redact(_ layer: Layer, in c: CGContext, solid: [CGRect]) {
+        let rect = layer.box.integral.intersection(composition.crop)
         guard !rect.isEmpty else { return }
         // Always cover the source, even if sampling fails. Flatten a coarse raster before
         // interpolation so a blur is not just a reversible effect over original pixels.
         c.setShouldAntialias(false)
         c.setFillColor(CGColor(gray: 0.08, alpha: 1))
         c.fill(rect)
-        guard layer.tool != .conceal, let source = original.cropping(to: rect) else { return }
+        guard layer.tool != .conceal, var source = original.cropping(to: rect) else { return }
+        // Remove covered pixels *before* downsampling. Repainting only the overlap would
+        // leave the secret's colours in neighbouring cells, regardless of layer order.
+        let overlaps = solid.map { $0.intersection(rect) }.filter { !$0.isEmpty }
+        if !overlaps.isEmpty {
+            // Bound the temporary full-resolution buffer to 64 MiB. Keep the already
+            // painted opaque fallback for larger regions or allocation failures.
+            guard !overlaps.contains(rect), rect.width * rect.height <= 16_777_216,
+                  let safe = Self.surface(source.width, source.height) else { return }
+            safe.translateBy(x: -rect.minX, y: rect.maxY)
+            safe.scaleBy(x: 1, y: -1)
+            drawImage(source, in: rect, context: safe)
+            safe.setFillColor(CGColor(gray: 0.08, alpha: 1))
+            safe.fill(overlaps)
+            guard let obscured = safe.makeImage() else { return }
+            source = obscured
+        }
         let cell = max(8, Int(layer.width * 3))
         let w = max(1, source.width / cell), h = max(1, source.height / cell)
         guard let thumbnail = Self.surface(w, h) else { return }
@@ -171,5 +211,6 @@ struct Renderer {
         guard let tile = thumbnail.makeImage() else { return }
         c.interpolationQuality = layer.tool == .mosaic ? .none : .high
         drawImage(tile, in: rect, context: c)
+        if !overlaps.isEmpty { c.fill(overlaps) }
     }
 }

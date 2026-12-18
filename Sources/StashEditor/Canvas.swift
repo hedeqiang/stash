@@ -52,7 +52,9 @@ final class MarkupCanvas: NSView {
 
     let session: EditingSession
     private var drag: Drag?
-    private var draft: Layer?
+    private var draft: Layer? {
+        didSet { session.hasMaskDraft = draft?.tool.isMask == true }
+    }
     private var holdingSpace = false
     private var viewport: Viewport {
         Viewport(session.renderer.composition, in: bounds, zoom: session.magnification, pan: session.pan)
@@ -63,8 +65,8 @@ final class MarkupCanvas: NSView {
         super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel(L("Image canvas. Return inserts a layer. Arrow keys move, Shift resizes.",
-                               "标注画布。回车插入图层，方向键移动，按住 Shift 调整大小。"))
+        setAccessibilityLabel(L("Image canvas. Return inserts a layer. Command brackets switch layers. Arrow keys move, Shift resizes.",
+                               "标注画布。回车插入图层，⌘[ 和 ⌘] 切换图层，方向键移动，按住 Shift 调整大小。"))
     }
 
     @available(*, unavailable)
@@ -74,6 +76,7 @@ final class MarkupCanvas: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        window?.initialFirstResponder = self
         window?.makeFirstResponder(self)
     }
 
@@ -145,7 +148,7 @@ final class MarkupCanvas: NSView {
                 drag = .resize(layer, index)
                 return
             }
-            let hit = session.markup.layers.reversed().first {
+            let hit = session.annotations.reversed().first {
                 $0.visible && $0.tool != .crop && $0.box.insetBy(dx: -tolerance, dy: -tolerance).contains(p)
             }
             session.select(hit)
@@ -203,8 +206,7 @@ final class MarkupCanvas: NSView {
 
     override func mouseUp(with event: NSEvent) {
         if let layer = draft, layer.box.width + layer.box.height > 1,
-           !layer.box.insetBy(dx: -1, dy: -1).intersection(viewport.crop).isEmpty,
-           (!layer.tool.isMask && layer.tool != .crop || !layer.box.isEmpty) {
+           layer.canPlace(in: viewport.crop) {
             session.edit { $0.put(layer) }
             session.selection = layer.id
             if layer.tool == .crop { session.fit() }
@@ -255,7 +257,7 @@ final class MarkupCanvas: NSView {
                 rect.size.height = max(1, rect.height + dy)
                 next = layer.resized(to: rect)
             }
-            if !next.box.insetBy(dx: -1, dy: -1).intersection(viewport.crop).isEmpty {
+            if next.canPlace(in: viewport.crop) {
                 session.edit { $0.put(next) }
             }
         default:
