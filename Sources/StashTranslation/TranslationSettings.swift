@@ -90,11 +90,36 @@ struct TranslationSwitch: ToggleStyle {
     }
 }
 
+/// Hold the proposed destination until any in-memory edits have been resolved.
+/// API keys never leave the secure editor when navigating between services.
+struct ServiceSelection {
+    struct Destination: Identifiable {
+        let id: String
+        var draft: ModelService?
+    }
+    private(set) var current = Destination(id: "openai")
+    var pending: Destination?
+    var hasEdits = false
+
+    mutating func select(_ destination: Destination) {
+        guard destination.id != current.id else { return }
+        if hasEdits { pending = destination }
+        else { finish(destination) }
+    }
+
+    mutating func finish(_ destination: Destination) {
+        current = destination
+        pending = nil
+        hasEdits = false
+    }
+}
+
 struct TranslationSettings: View {
     @Bindable var preferences: TranslationPreferences
-    @ViewState private var selected = "openai"
+    @ViewState private var selection = ServiceSelection()
+    private var selected: String { selection.current.id }
+    private var draft: ModelService? { selection.current.draft }
     @ViewState private var pendingPlugin: TranslationPlugin?
-    @ViewState private var draft: ModelService?
     @ViewState private var prompt = Prompt.translate
     @ViewState private var promptsOpen = false
     private var options: Binding<TranslationOptions> { $preferences.options }
@@ -133,6 +158,15 @@ struct TranslationSettings: View {
         .background(Style.base)
         .toggleStyle(TranslationSwitch()).controlSize(.small)
         .tint(Style.accent)
+        .alert(localized("Discard unsaved changes?", "放弃未保存的修改？"), isPresented: Binding(
+            get: { selection.pending != nil }, set: { if !$0 { selection.pending = nil } }
+        ), presenting: selection.pending) { destination in
+            Button(localized("Keep editing", "继续编辑"), role: .cancel) {}
+            Button(localized("Discard and switch", "放弃并切换"), role: .destructive) { selection.finish(destination) }
+        } message: { _ in
+            Text(localized("To keep your changes, return to the editor and save before switching services.",
+                           "如要保留修改，请先返回编辑器保存，再切换服务。"))
+        }
         .alert(localized("Enable this plugin?", "启用此插件？"), isPresented: Binding(
             get: { pendingPlugin != nil }, set: { if !$0 { pendingPlugin = nil } }
         ), presenting: pendingPlugin) { plugin in
@@ -235,8 +269,7 @@ struct TranslationSettings: View {
             Style.divider.frame(height: 1)
             Button {
                 let service = ModelService(name: localized("Custom service", "自定义服务"), format: .openAI, baseURL: "")
-                draft = service
-                selected = service.id
+                selection.select(.init(id: service.id, draft: service))
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "plus").font(.system(size: 11, weight: .medium))
@@ -260,8 +293,7 @@ struct TranslationSettings: View {
 
     private func serviceRow(id: String, name: String, detail: String, active: Bool) -> some View {
         Button {
-            selected = id
-            if draft?.id != id { draft = nil }
+            selection.select(.init(id: id))
         } label: {
             HStack(spacing: 10) {
                 ServiceIcon(id: id, name: name).opacity(active || selected == id ? 1 : 0.66)
@@ -284,9 +316,10 @@ struct TranslationSettings: View {
 
     @ViewBuilder private var details: some View {
         if let service = preferences.options.services.first(where: { $0.id == selected }) ?? draft {
-            ServiceEditor(preferences: preferences, draft: service) { id in
-                draft = nil
-                selected = id
+            ServiceEditor(preferences: preferences, draft: service, editsChanged: { changed in
+                if service.id == selected { selection.hasEdits = changed }
+            }) { id in
+                selection.finish(.init(id: id))
             }.id(selected)
         } else if let plugin = preferences.plugins.first(where: { $0.id == selected }) {
             VStack(alignment: .leading, spacing: 14) {

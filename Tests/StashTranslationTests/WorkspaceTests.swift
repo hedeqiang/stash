@@ -76,7 +76,8 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     preferences.options.fallback = false
     preferences.options.ask = false
     engine.respond = false
-    let workspace = TranslationWorkspace(preferences: preferences, text: "Hello", isSelection: false) { _,_ in
+    let workspace = TranslationWorkspace(preferences: preferences, text: "Hello", isSelection: false,
+                                         local: SyntheticEngine()) { _,_ in
         Issue.record("Unexpected save")
     }
     workspace.source = "en"
@@ -85,10 +86,102 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     #expect(workspace.result.failure != nil)
     #expect(!workspace.result.complete)
     preferences.disable("first")
-    workspace.request()
     #expect(workspace.notice != nil)
+    #expect(workspace.provider == "apple")
+    #expect(!workspace.result.pending)
     #expect(engine.requests.count == 1)
     #expect(preferences.defaultID == "apple")
+}
+
+@MainActor @Test func serviceRevocationSurvivesReopeningWithoutSavingOtherEdits() throws {
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let prefs = TranslationPreferences(defaults: defaults)
+    let saved = ModelService(name: "Example", format: .openAI, baseURL: "https://example.invalid/v1",
+                             model: "original", enabled: true)
+    try prefs.update(saved, key: nil)
+    prefs.options.provider = saved.id
+    let choice = try #require(prefs.choices.first { $0.id == saved.id })
+    prefs.approve(choice)
+    let workspace = TranslationWorkspace(preferences: prefs, text: "sample", isSelection: true,
+                                         local: SyntheticEngine(), onSave: { _, _ in Issue.record("Unexpected save") })
+    var draft = saved
+    draft.model = "unsaved"
+    draft.baseURL = "unfinished"
+    prefs.disable(draft.id)
+    #expect(workspace.provider == "apple")
+    #expect(!workspace.result.pending)
+    #expect(!prefs.choices.contains(choice))
+    prefs.approve(choice) // A stale prompt cannot restore permission.
+    let reopened = TranslationPreferences(defaults: defaults)
+    #expect(reopened.options.provider == "apple")
+    #expect(reopened.options.approvedDestinations?[saved.id] == nil)
+    let service = try #require(reopened.options.services.first { $0.id == saved.id })
+    #expect(!service.enabled)
+    #expect(service.model == saved.model)
+    #expect(service.baseURL == saved.baseURL)
+    try reopened.update(saved, key: nil)
+    #expect(reopened.needsConsent(choice))
+}
+
+@MainActor @Test func disablingCancelsAnActiveRequestAndRejectsLateResults() async throws {
+    final class WaitingEngine: TranslationEngine {
+        var cancelled = false
+        func translate(_ request: TranslationRequest, receive: @escaping @MainActor (String) -> Void) async throws {
+            receive("early")
+            while !Task.isCancelled { await Task.yield() }
+            cancelled = true
+            receive("late")
+        }
+    }
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let prefs = TranslationPreferences(defaults: UserDefaults(suiteName: suite)!)
+    let plugin = WaitingEngine()
+    prefs.plugins = [TranslationPlugin(id: "sample", name: "Example", privacyNotice: "Local", engine: plugin)]
+    prefs.options.enabledPlugins = ["sample"]
+    let workspace = TranslationWorkspace(preferences: prefs, text: "sample", isSelection: true,
+                                         local: SyntheticEngine(), onSave: { _, _ in })
+    defer { workspace.reset() }
+    workspace.compareWith = "sample"
+    workspace.request()
+    let consent = try #require(workspace.consent)
+    workspace.allow(consent)
+    for _ in 0..<60 where workspace.comparison.text.isEmpty { await Task.yield() }
+    try #require(workspace.comparison.text == "early")
+    prefs.disable("sample")
+    for _ in 0..<60 where !plugin.cancelled { await Task.yield() }
+    #expect(plugin.cancelled)
+    #expect(workspace.compareWith == nil)
+    #expect(workspace.comparison.text.isEmpty)
+    #expect(!workspace.comparison.complete)
+    prefs.options.enabledPlugins = ["sample"]
+    workspace.allow(consent)
+    #expect(prefs.needsConsent(consent))
+}
+
+@Test func switchingServicesProtectsPendingEdits() {
+    var selection = ServiceSelection()
+    selection.hasEdits = true
+    selection.select(.init(id: "openai"))
+    #expect(selection.pending == nil)
+    selection.select(.init(id: "apple"))
+    #expect(selection.current.id == "openai")
+    #expect(selection.pending?.id == "apple")
+    selection.pending = nil // Keep editing
+    #expect(selection.hasEdits)
+    let custom = ModelService(name: "Draft", format: .openAI, baseURL: "")
+    selection.select(.init(id: custom.id, draft: custom))
+    #expect(selection.current.id == "openai")
+    #expect(selection.pending?.draft == custom)
+    if let destination = selection.pending { selection.finish(destination) }
+    #expect(selection.current.draft == custom)
+    #expect(!selection.hasEdits)
+    selection.finish(.init(id: custom.id)) // Explicit save
+    selection.select(.init(id: "anthropic"))
+    #expect(selection.current.id == "anthropic")
+    #expect(selection.pending == nil)
 }
 
 @MainActor @Test func panelStaysVisibleOnSecondaryDisplay() {

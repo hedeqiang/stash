@@ -118,6 +118,7 @@ final class TranslationWorkspace {
         self.isSelection = isSelection
         self.onSave = onSave
         provider = preferences.defaultID
+        preferences.track(self)
     }
 
     var detected: String { source.isEmpty ? automaticLanguage : source }
@@ -158,9 +159,17 @@ final class TranslationWorkspace {
     }
 
     func allow(_ choice: TranslationPreferences.Choice) {
-        guard preferences.choices.contains(where: { $0.id == choice.id && $0.destination == choice.destination }) else { return }
+        guard consent == choice, preferences.choices.contains(choice) else { return }
         preferences.approve(choice)
         request()
+    }
+
+    func serviceDisabled(_ id: String) {
+        guard provider == id || compareWith == id else { return }
+        reset()
+        if provider == id { provider = "apple" }
+        compareWith = nil
+        notice = localized("Service disabled. Translate again to continue.", "服务已关闭，请重新翻译。")
     }
 
     func choose(_ id: String) {

@@ -3,6 +3,7 @@ import SwiftUI
 struct ServiceEditor: View {
     let preferences: TranslationPreferences
     @ViewState var draft: ModelService
+    let editsChanged: (Bool) -> Void
     let didFinish: (String) -> Void
     @ViewState private var secret = ""
     @ViewState private var eraseKey = false
@@ -132,6 +133,7 @@ struct ServiceEditor: View {
             }.padding(.horizontal, 20).frame(height: 50)
         }
         .textFieldStyle(.plain)
+        .onChange(of: changed, initial: true) { editsChanged(changed) }
         .onChange(of: secret) { showSecret = false }
         .onChange(of: draft.keyAccount) {
             secret = ""
@@ -182,7 +184,14 @@ struct ServiceEditor: View {
                 Button(localized("Set as default", "设为默认")) { requestSave(asDefault: true) }
                     .buttonStyle(ServiceButton()).disabled(!valid || draft.model.isEmpty)
             }
-            Toggle(isOn: $draft.enabled) { EmptyView() }
+            Toggle(isOn: Binding(get: { draft.enabled }, set: { enabled in
+                draft.enabled = enabled
+                if !enabled, stored?.enabled == true {
+                    preferences.disable(draft.id)
+                    status = localized("Service disabled", "服务已关闭")
+                    failed = false
+                }
+            })) { EmptyView() }
                 .accessibilityLabel(localized("Enable", "启用"))
         }.padding(.horizontal, 20).frame(height: 66).disabled(operation != nil)
     }

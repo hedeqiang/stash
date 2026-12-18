@@ -51,6 +51,7 @@ final class TranslationPreferences {
 
     private static let storageKey = "Stash.Translation.Options.v1"
     private let defaults: UserDefaults
+    @ObservationIgnored private let workspaces = NSHashTable<TranslationWorkspace>.weakObjects()
     var options: TranslationOptions {
         didSet {
             if let data = try? JSONEncoder().encode(options) { defaults.set(data, forKey: Self.storageKey) }
@@ -86,7 +87,7 @@ final class TranslationPreferences {
     }
 
     func approve(_ choice: Choice) {
-        guard let destination = choice.destination else { return }
+        guard choices.contains(choice), let destination = choice.destination else { return }
         var approved = options.approvedDestinations ?? [:]
         approved[choice.id] = destination
         options.approvedDestinations = approved
@@ -123,10 +124,23 @@ final class TranslationPreferences {
         disable(service.id)
     }
 
+    func track(_ workspace: TranslationWorkspace) {
+        workspaces.add(workspace)
+    }
+
+    /// Revocation is independent of saving edits. Never persist a draft URL, key
+    /// or model just because the user switched off an existing service.
     func disable(_ id: String) {
-        options.approvedDestinations?.removeValue(forKey: id)
-        options.enabledPlugins.remove(id)
-        if options.provider == id { options.provider = "apple" }
+        guard id != "apple" else { return }
+        var updated = options
+        if let index = updated.services.firstIndex(where: { $0.id == id }) {
+            updated.services[index].enabled = false
+        }
+        updated.approvedDestinations?.removeValue(forKey: id)
+        updated.enabledPlugins.remove(id)
+        if updated.provider == id { updated.provider = "apple" }
+        options = updated
+        for workspace in workspaces.allObjects { workspace.serviceDisabled(id) }
     }
 
     static let languages = [
