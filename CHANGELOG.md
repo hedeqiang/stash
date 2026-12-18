@@ -1,5 +1,9 @@
 # 更新日志
 
+## 0.1.0-beta.10
+
+- 修复辅助功能授权入口、模型选择与密钥保存，优化搜索时的卡片刷新。[发布说明](https://github.com/hedeqiang/stash/releases/tag/v0.1.0-beta.10)
+
 ## 0.1.0-beta.9
 
 - OpenAI、Anthropic、DeepSeek 和 Ollama 使用本地品牌图标。预设通过服务接口获取模型，支持分页、搜索和键盘选择。切换密钥、地址或协议后会作废旧请求。更换端点失败时保留原配置。

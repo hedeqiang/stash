@@ -4,12 +4,12 @@
 
 ## 自签预览版
 
-[预览工作流](../.github/workflows/preview.yml) 在 GitHub 托管 Mac 上运行，只接受本仓库的 main 分支。GitHub Actions 的 preview 环境只允许 main 部署。两个加密 Secret 分别为 PREVIEW_P12_B64 和 PREVIEW_P12_PASSWORD。前者是加密 PKCS#12 的 Base64 编码，后者是独立生成的密码。仓库只包含 [公开证书](../Resources/PreviewSigning.pem)。更换证书时需同时更新两个 Secret、公钥证书和预览说明中的指纹。
+[预览工作流](../.github/workflows/preview.yml) 在 GitHub 托管 Mac 上运行，只接受本仓库的 main 分支。GitHub Actions 的 preview 环境只允许 main 部署。两个加密 Secret 分别为 PREVIEW_P12_B64 和 PREVIEW_P12_PASSWORD。前者是加密 PKCS#12 的 Base64 编码，后者是独立生成的密码。仓库只包含 [公开证书](../Resources/PreviewSigning.pem)。更换证书时需同时更新两个 Secret 和公开证书。
 
 先运行验证任务，确认测试、双架构构建、证书比对、签名、权限、压缩包和 Cask 校验均通过。发布时把 publish 改为 true。发布任务会确保 main 仍指向受测提交。已发布的标签不可复用。
 
 ```sh
-gh workflow run preview.yml --ref main -f tag=v0.1.0-beta.9 -f publish=false
+gh workflow run preview.yml --ref main -f tag=v0.1.0-beta.10 -f publish=false
 ```
 
 如果 GitHub 在分配 Apple 芯片托管机前就取消了任务，可在上述命令后加 `-f intel=true`，改用 GitHub 的 macOS 26 Intel 托管机。两种机器都先运行测试再构建 arm64 和 x86_64，签名与校验流程相同。重试发布前应确认原任务已结束且标签尚未创建。
