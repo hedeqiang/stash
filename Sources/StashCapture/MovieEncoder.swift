@@ -122,20 +122,27 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
                     as? [[SCStreamFrameInfo: Any]], let raw = attachments.first?[.status] as? Int,
                   SCFrameStatus(rawValue: raw) == .complete else { return }
             acceptScreen(frame, at: timestamp)
-        } else if let track = audio[type], track.isReadyForMoreMediaData, let position = timeline.position(timestamp) {
-            do {
-                var timing = try sample.sampleTimingInfos()
-                let adjusted = position - timestamp
-                for index in timing.indices {
-                    timing[index].presentationTimeStamp = timing[index].presentationTimeStamp + adjusted
-                    if timing[index].decodeTimeStamp.isNumeric {
-                        timing[index].decodeTimeStamp = timing[index].decodeTimeStamp + adjusted
-                    }
-                }
-                let copy = try CMSampleBuffer(copying: sample, withNewTiming: timing)
-                if !track.append(copy) { fail(writer.error ?? Self.encodingError) }
-            } catch { fail(error) }
+        } else {
+            acceptAudio(sample, of: type)
         }
+    }
+
+    func acceptAudio(_ sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        let timestamp = sample.presentationTimeStamp
+        guard !stopped, !timeline.isPaused, let track = audio[type], track.isReadyForMoreMediaData,
+              let position = timeline.position(timestamp) else { return }
+        do {
+            var timing = try sample.sampleTimingInfos()
+            let adjusted = position - timestamp
+            for index in timing.indices {
+                timing[index].presentationTimeStamp = timing[index].presentationTimeStamp + adjusted
+                if timing[index].decodeTimeStamp.isNumeric {
+                    timing[index].decodeTimeStamp = timing[index].decodeTimeStamp + adjusted
+                }
+            }
+            let copy = try CMSampleBuffer(copying: sample, withNewTiming: timing)
+            if !track.append(copy) { fail(writer.error ?? Self.encodingError) }
+        } catch { fail(error) }
     }
 
     func acceptScreen(_ frame: CVPixelBuffer, at timestamp: CMTime) {

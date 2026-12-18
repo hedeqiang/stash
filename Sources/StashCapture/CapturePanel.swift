@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension Color {
+    static let captureAccent = Color(red: 0.73, green: 0.265, blue: 0.105)
+}
+
 final class CapturePanel: NSPanel {
     override var canBecomeKey: Bool { true }
     var escape: (() -> Void)?
@@ -26,7 +30,7 @@ final class CapturePanel: NSPanel {
         let root = NSHostingView(rootView: content()
             .padding(10)
             .background(Color(red: 0.08, green: 0.084, blue: 0.1), in: RoundedRectangle(cornerRadius: 14))
-            .tint(.orange).preferredColorScheme(.dark))
+            .tint(.captureAccent).preferredColorScheme(.dark))
         contentView = root
         let size = root.fittingSize
         let bounds = (screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero).insetBy(dx: 8, dy: 8)

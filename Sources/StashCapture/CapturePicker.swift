@@ -102,7 +102,7 @@ struct CaptureTools: View {
                 Button { picker.choose(mode) } label: {
                     Image(systemName: mode.symbol)
                         .frame(width: 32, height: 32)
-                        .background(selected ? Color.orange : .clear, in: RoundedRectangle(cornerRadius: 7))
+                        .background(selected ? Color.captureAccent : .clear, in: RoundedRectangle(cornerRadius: 7))
                 }
                 .accessibilityLabel(mode.label)
                 .accessibilityAddTraits(selected ? .isSelected : [])

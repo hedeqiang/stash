@@ -3,32 +3,48 @@ import SwiftUI
 
 struct RecordingSetup: View {
     @ObservedObject var session: RecordingSession
+    private func setting(_ label: String, _ enabled: Binding<Bool>) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Toggle(label, isOn: enabled).labelsHidden()
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Label(local("Record screen", "录制屏幕"), systemImage: "record.circle")
                 .font(.headline)
-            Picker(local("Source", "来源"), selection: $session.options.mode) {
-                ForEach([CaptureMode.region, .window, .display], id: \.self) { mode in
-                    Label(mode.label, systemImage: mode.symbol).tag(mode)
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
+                GridRow {
+                    Text(local("Source", "来源"))
+                    Picker(local("Source", "来源"), selection: $session.options.mode) {
+                        ForEach([CaptureMode.region, .window, .display], id: \.self) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }.labelsHidden().pickerStyle(.segmented)
                 }
-            }.pickerStyle(.segmented)
-            Picker(local("Frame rate", "帧率"), selection: $session.options.fps) {
-                Text("30 fps").tag(30)
-                Text("60 fps").tag(60)
-            }.pickerStyle(.segmented)
+                GridRow {
+                    Text(local("Frame rate", "帧率"))
+                    Picker(local("Frame rate", "帧率"), selection: $session.options.fps) {
+                        Text("30 fps").tag(30)
+                        Text("60 fps").tag(60)
+                    }.labelsHidden().pickerStyle(.segmented)
+                }
+            }
             Divider()
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 14) {
                 GridRow {
-                    Toggle(local("System sound", "系统声音"), isOn: $session.options.systemAudio)
-                    Toggle(local("Microphone", "麦克风"), isOn: $session.options.microphone)
+                    setting(local("System sound", "系统声音"), $session.options.systemAudio)
+                    setting(local("Microphone", "麦克风"), $session.options.microphone)
                 }
                 GridRow {
-                    Toggle(local("Pointer", "光标"), isOn: $session.options.cursor)
-                    Toggle(local("Highlight clicks", "高亮点击"), isOn: $session.options.clicks)
+                    setting(local("Pointer", "光标"), $session.options.cursor)
+                    setting(local("Highlight clicks", "高亮点击"), $session.options.clicks)
                 }
                 GridRow {
-                    Toggle(local("Show shortcuts", "显示快捷键"), isOn: $session.options.shortcuts)
-                    Toggle(local("Camera overlay", "摄像头画中画"), isOn: $session.options.camera)
+                    setting(local("Show shortcuts", "显示快捷键"), $session.options.shortcuts)
+                    setting(local("Camera overlay", "摄像头画中画"), $session.options.camera)
                 }
             }.toggleStyle(.switch).controlSize(.small)
             if session.options.shortcuts {
@@ -40,7 +56,7 @@ struct RecordingSetup: View {
             HStack {
                 Text("MP4 · H.264").foregroundStyle(.secondary)
                 Spacer()
-                Button(local("Cancel", "取消")) { session.completion(nil) }.keyboardShortcut(.cancelAction)
+                Button(local("Cancel", "取消")) { session.completion(nil) }.keyboardShortcut(.cancelAction).tint(.secondary)
                 Button(session.options.mode == .display ? local("Record", "录制") : local("Select…", "选择…")) {
                     session.selectSource()
                 }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(session.busy)

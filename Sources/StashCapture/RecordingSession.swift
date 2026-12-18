@@ -20,7 +20,7 @@ final class RecordingSession: ObservableObject {
     private(set) var player: AVPlayer?
 
     var elapsed: String {
-        let seconds = Int(accrued + (paused ? 0 : ProcessInfo.processInfo.systemUptime - began))
+        let seconds = Int(accrued + (paused || began == 0 ? 0 : ProcessInfo.processInfo.systemUptime - began))
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
     }
 
