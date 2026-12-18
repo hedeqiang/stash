@@ -13,7 +13,18 @@ Stash 是一款开源的 macOS 菜单栏工具。截图、录屏、剪贴板历�
 
 Stash 支持 macOS 15 及以上版本，包括 Apple 芯片和 Intel Mac。预览版使用项目自签证书，未经 Apple 公证，不包含 iCloud 权限。首次打开可能被系统拦截，请先核对签名和校验和，并阅读 [Apple 的安全说明](https://support.apple.com/zh-cn/102445)。无需安装证书。
 
-[查看 GitHub Releases](https://github.com/hedeqiang/stash/releases) · [预览版说明](Docs/PREVIEW.md)
+[下载 0.1.0-beta.1 通用版 ZIP](https://github.com/hedeqiang/stash/releases/download/v0.1.0-beta.1/Stash-0.1.0-beta.1.zip) · [发布页与校验和](https://github.com/hedeqiang/stash/releases/tag/v0.1.0-beta.1) · [预览版说明](Docs/PREVIEW.md)
+
+### 使用 Homebrew
+
+安装前可查看 [Cask 内容](https://github.com/hedeqiang/homebrew-tap/blob/main/Casks/stash.rb)。如果 Homebrew 要求信任非官方包，请在确认内容后，运行 `brew trust --cask hedeqiang/tap/stash`，只授权这个 Cask。
+
+```sh
+brew tap hedeqiang/tap
+brew install --cask --require-sha hedeqiang/tap/stash
+```
+
+Homebrew 验证下载文件的 SHA-256。macOS 会另行检查应用的签名和公证状态。
 
 ### 从源码构建
 

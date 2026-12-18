@@ -45,11 +45,11 @@ CloudKit 版还需为 `com.hedeqiang.stash` 启用 iCloud 与 CloudKit，关联 
 
 ## Homebrew
 
-用户安装使用 [hedeqiang/homebrew-tap](https://github.com/hedeqiang/homebrew-tap)。将发布资产下载到单独目录，核对归档、证书与 Cask 的校验和，再将同一份 stash.rb 提交到该 Tap 的 Casks 目录。无需将跨仓库写入凭据交给构建任务。正式版工作流中的可选变量 PUBLISH_HOMEBREW 只控制本源码仓库内的 Cask 副本，不能替代独立 Tap 的更新。
+用户安装使用 [hedeqiang/homebrew-tap](https://github.com/hedeqiang/homebrew-tap)。将发布资产下载到单独目录，核对归档、证书与 Cask 的校验和，再将核验过的 stash.rb 提交到该 Tap 的 Casks 目录。首个预览版附件使用旧版最低系统要求语法，独立 Tap 已改用 Homebrew 当前语法，下载地址、系统下限及 SHA-256 相同。无需将跨仓库写入凭据交给构建任务。正式版工作流中的可选变量 PUBLISH_HOMEBREW 只控制本源码仓库内的 Cask 副本，不能替代独立 Tap 的更新。
 
 ```sh
 brew tap hedeqiang/tap
-brew install --cask hedeqiang/tap/stash
+brew install --cask --require-sha hedeqiang/tap/stash
 ```
 
 升级前先运行 `brew update`，然后执行 `brew upgrade --cask hedeqiang/tap/stash`。
