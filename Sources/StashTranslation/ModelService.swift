@@ -34,7 +34,7 @@ struct ModelService: Codable, Identifiable, Equatable, Sendable {
     }
 
     func request(for translation: TranslationRequest?, key: String) throws -> URLRequest {
-        guard !key.contains(where: { $0.isWhitespace || !$0.isASCII || $0.isNewline }) else {
+        guard key.utf8.allSatisfy({ (33...126).contains($0) }) else {
             throw TranslationFailure.invalidKey
         }
         let path = translation == nil ? "models" : (format == .openAI ? "chat/completions" : "messages")

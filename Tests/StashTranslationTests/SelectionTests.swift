@@ -56,3 +56,19 @@ import Testing
     #expect(TranslationRequest.destination(from: "en-US", preferred: "en", reverse: "fr", swap: true) == "fr")
     #expect(TranslationRequest.destination(from: "en", preferred: "en", reverse: "fr", swap: false) == "en")
 }
+
+@MainActor @Test func selectionHonorsIgnoredSourceMetadata() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let reader = SelectionReader(ignored: { $0 == "example.ignored" }, suspend: { _ in })
+    board.clearContents()
+    board.setString("original", forType: .string)
+    await #expect(throws: SelectionFailure.ignored) {
+        try await reader.copy(from: board, isActive: { true }) {
+            board.clearContents()
+            board.setString("private", forType: .string)
+            board.setString("example.ignored", forType: .init("org.nspasteboard.source"))
+        }
+    }
+    #expect(board.string(forType: .string) == "original")
+}

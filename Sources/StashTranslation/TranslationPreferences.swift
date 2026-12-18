@@ -30,7 +30,7 @@ struct TranslationOptions: Codable {
     var provider = "apple"
     var services = ModelService.presets
     var prompts: [String: String] = [:]
-    var accepted: Set<String> = []
+    var approvedDestinations: [String: String]?
     var enabledPlugins: Set<String> = []
 }
 
@@ -43,7 +43,7 @@ struct TranslationPlugin: Identifiable {
 
 @MainActor @Observable
 final class TranslationPreferences {
-    struct Choice: Identifiable {
+    struct Choice: Identifiable, Equatable {
         let id: String
         let name: String
         let destination: String?
@@ -80,6 +80,18 @@ final class TranslationPreferences {
 
     var defaultID: String { choices.contains { $0.id == options.provider } ? options.provider : "apple" }
 
+    func needsConsent(_ choice: Choice) -> Bool {
+        guard let destination = choice.destination else { return false }
+        return options.ask && options.approvedDestinations?[choice.id] != destination
+    }
+
+    func approve(_ choice: Choice) {
+        guard let destination = choice.destination else { return }
+        var approved = options.approvedDestinations ?? [:]
+        approved[choice.id] = destination
+        options.approvedDestinations = approved
+    }
+
     func engine(id: String, system: SystemEngine) throws -> TranslationEngine {
         guard choices.contains(where: { $0.id == id }) else { throw TranslationFailure.missingModel }
         if id == "apple" { return system }
@@ -94,7 +106,7 @@ final class TranslationPreferences {
         if let key { try ModelKeychain.write(key, for: service.keyAccount) }
         if let existing, existing.keyAccount != service.keyAccount {
             try ModelKeychain.write("", for: existing.keyAccount)
-            options.accepted.remove(service.id)
+            options.approvedDestinations?.removeValue(forKey: service.id)
         }
         if let index = options.services.firstIndex(where: { $0.id == service.id }) {
             options.services[index] = service
@@ -112,7 +124,7 @@ final class TranslationPreferences {
     }
 
     func disable(_ id: String) {
-        options.accepted.remove(id)
+        options.approvedDestinations?.removeValue(forKey: id)
         options.enabledPlugins.remove(id)
         if options.provider == id { options.provider = "apple" }
     }

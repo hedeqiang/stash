@@ -75,6 +75,7 @@ struct SelectionReader {
             return copy
         }
         guard initial == board.changeCount, isActive() else { throw SelectionFailure.unavailable }
+        try Task.checkCancellation()
         suspend(true)
         defer { suspend(false) }
         send()
@@ -105,6 +106,12 @@ struct SelectionReader {
         guard let items = board.pasteboardItems else { throw SelectionFailure.unavailable }
         guard !items.contains(where: { $0.types.contains { sensitive.contains($0.rawValue) } }) else {
             throw SelectionFailure.protected
+        }
+        let sourceType = NSPasteboard.PasteboardType("org.nspasteboard.source")
+        for item in items where item.types.contains(sourceType) {
+            guard let source = item.string(forType: sourceType), !ignored(source) else {
+                throw SelectionFailure.ignored
+            }
         }
         return items
     }

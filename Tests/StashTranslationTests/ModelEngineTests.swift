@@ -116,3 +116,8 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
         #expect(received == ["你", "好"])
     }
 }
+
+@Test func controlCharactersInServiceCredentialsAreRejected() {
+    let service = ModelService.presets[0]
+    #expect(throws: TranslationFailure.invalidKey) { try service.request(for: nil, key: "key\u{0}suffix") }
+}

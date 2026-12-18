@@ -98,3 +98,41 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
         #expect(display.contains(NSRect(origin: origin, size: size)))
     }
 }
+
+@MainActor @Test func cancelledAndReconfiguredRequestsDoNotReachPlugins() async {
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let engine = SyntheticEngine()
+    let preferences = configured(engine, suite: suite)
+    preferences.options.ask = false
+    let workspace = TranslationWorkspace(preferences: preferences, text: "Do not send", isSelection: true) { _, _ in }
+    workspace.source = "en"
+    workspace.request()
+    workspace.reset()
+    await Task.yield()
+    #expect(engine.requests.isEmpty)
+
+    // An endpoint can change while work is queued on the main actor.
+    workspace.request()
+    preferences.plugins[0] = TranslationPlugin(id: "first", name: "First", privacyNotice: "New endpoint", engine: engine)
+    for _ in 0..<40 where workspace.result.pending { await Task.yield() }
+    #expect(engine.requests.isEmpty)
+    #expect(!workspace.result.complete)
+}
+
+@MainActor @Test func changedPluginDestinationNeedsFreshConsent() async throws {
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let engine = SyntheticEngine()
+    let preferences = configured(engine, suite: suite)
+    let workspace = TranslationWorkspace(preferences: preferences, text: "Hello", isSelection: true) { _, _ in }
+    workspace.source = "en"
+    workspace.request()
+    let consent = try #require(workspace.consent)
+    workspace.allow(consent)
+    for _ in 0..<40 where workspace.result.pending { await Task.yield() }
+    preferences.plugins[0] = TranslationPlugin(id: "first", name: "First", privacyNotice: "New endpoint", engine: engine)
+    workspace.request()
+    #expect(workspace.consent?.destination == "New endpoint")
+    workspace.reset()
+}

@@ -19,8 +19,16 @@ final class TranslationResult {
         reset()
         pending = true
         let id = generation
+        let approved = preferences.choices.first { $0.id == provider }
         task = Task { [self] in
             defer { if id == generation { pending = false } }
+            // Another UI event may close the panel or change the configured service
+            // before this task first runs. Check again before reading the key or sending text.
+            guard !Task.isCancelled, generation == id else { return }
+            guard let approved, preferences.choices.contains(approved), !preferences.needsConsent(approved) else {
+                failure = localized("Service settings changed. Try again.", "服务配置已更改，请重试。")
+                return
+            }
             let append: @MainActor (String) -> Void = { [weak self] chunk in
                 guard let self, self.generation == id, self.pending, !Task.isCancelled else { return }
                 self.text += chunk
@@ -28,7 +36,9 @@ final class TranslationResult {
             do {
                 do {
                     let engine = try preferences.engine(id: provider, system: system)
-                    try await engine.translate(request, receive: append)
+                    try await engine.translate(request) { [weak self] chunk in
+                        if self?.fallback == false { append(chunk) }
+                    }
                     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationFailure.empty }
                 } catch {
                     try Task.checkCancellation()
@@ -117,7 +127,7 @@ final class TranslationWorkspace {
                 notice = localized("Service disabled. Choose another service.", "该服务已关闭，请切换服务。")
                 return
             }
-            if choice.destination != nil && options.ask && !options.accepted.contains(id) {
+            if preferences.needsConsent(choice) {
                 consent = choice
                 return
             }
@@ -134,7 +144,7 @@ final class TranslationWorkspace {
 
     func allow(_ choice: TranslationPreferences.Choice) {
         guard preferences.choices.contains(where: { $0.id == choice.id && $0.destination == choice.destination }) else { return }
-        preferences.options.accepted.insert(choice.id)
+        preferences.approve(choice)
         request()
     }
 
