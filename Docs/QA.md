@@ -1,6 +1,22 @@
 # Stash 验收矩阵
 
-应用源码核对至 `8602444`，覆盖[实施阶段](ROADMAP.md) M0 至 M7 和 1.1。2026-12-18 在 Apple 芯片、macOS 27.0.1、Swift 6.4 上完成模块测试与定向体验。下表标明证据范围，正式发布前仍需确认用户稳定性、实体设备行为与 Apple 公证。
+应用源码核对至 `509cde2`，覆盖[实施阶段](ROADMAP.md) M0 至 M7 和 1.1。2026-12-18 在 Apple 芯片、macOS 27.0.1、Swift 6.4 上完成模块测试与定向体验。下表标明证据范围，正式发布前仍需确认用户稳定性、实体设备行为与 Apple 公证。
+
+## 0.1.0-beta.7 窄屏卡片和检索
+
+- 202 项 Swift 测试全部运行通过，另有 3 项短链测试通过。中英文合成 OCR 为 309/310。1080p 合成画面以 30 fps 连续录制 180 秒，预定 5,400 帧，提交和解码读回均为 5,395 帧。定时器错过 5 帧，队列满和编码丢帧均为 0，总损耗 0.093%。未包含真实音视频设备。
+- 在 760 和 900 点宽的[未授权粘贴界面](Media/LinkCompact.png)中验证手动预览入口，离屏显示无网络请求。对比[同站点链接](Media/LinkRelated.png)的编号和仓库。验证辅助功能标签随标题、刷新失败和清除缓存更新。未实测 VoiceOver 朗读。
+- 系统语言可用性检查中，英语到简体中文及反向均返回需要下载。实际翻译引擎进入相应阶段，取消后清空任务。未下载语言包，未验证系统译文或首字时间。
+
+一万条混合历史使用 4,000 条文本、4,000 条网址和 2,000 张含预填 OCR 的合成截图。按视图分别串行运行，每个视图测 7 个词，每词 30 次。测量从设置搜索词至离屏布局完成，包含数据库、解码和模型更新，不包括首次建库和显示器呈现。下表的 p95 取各词第 95 百分位数中的最大值。
+
+| 视图 | 首屏上限 | 各词中位数范围 | 最高 p95 | 最慢单次 |
+| --- | ---: | ---: | ---: | ---: |
+| Shelf | 100 | 7.73–21.10 ms | 37.95 ms | 47.09 ms |
+| 资料库网格 | 500 | 20.20–40.05 ms | 51.15 ms | 65.91 ms |
+| 资料库列表 | 500 | 14.94–31.37 ms | 36.42 ms | 60.09 ms |
+
+以上 630 次均在 100 ms 内。早先伴随其他构建任务的一轮严格检查中，网格、列表、Shelf 的最长时间分别为 110.50、124.75 和 150.19 ms。不能保证重负载下每次达标。全库搜索只用最近 100 条选择查询方式，所有条目仍参与匹配。另测时间相同的记录、重复的网页预览命中、中文子串、重音、网址标点和早于采样范围的结果。
 
 ## 0.1.0-beta.6 键盘操作、链接和粘贴
 
@@ -78,6 +94,11 @@ Scripts/test.sh
 Scripts/preview.sh
 STASH_OCR_BENCHMARK=1 Scripts/test.sh --filter PrintedOCR
 STASH_RECORDING_STRESS=1 STASH_RECORDING_SECONDS=180 Scripts/test.sh --filter sustainedRecording
+STASH_TEST_SYSTEM_LANGUAGES=1 Scripts/test.sh --filter localSystemLanguageReadiness
+for view in shelf grid list; do
+  STASH_LIBRARY_BENCHMARK=1 STASH_LIBRARY_VIEW="$view" STASH_LIBRARY_SAMPLES=30 STASH_LIBRARY_STRICT=1 \
+    Scripts/test.sh --no-parallel --filter mixedLibraryPerformance
+done
 node --test Sources/StashShare/Worker/worker.test.mjs
 UNIVERSAL=1 Scripts/build.sh
 plutil -lint dist/Stash.app/Contents/Info.plist
@@ -86,7 +107,7 @@ lipo -archs dist/Stash.app/Contents/MacOS/Stash
 dist/Stash.app/Contents/MacOS/Stash --demo
 ```
 
-`--demo` 以临时资料库和示例条目启动，适合检查 Shelf 和资料库。真实粘贴和系统权限需用独立测试环境中的普通启动方式验证。日常 CI 跳过耗时的录制压力测试和分语言 OCR 评分。用上面的环境变量分别启用。两项测试均使用合成内容。
+`--demo` 以临时资料库和示例条目启动，适合检查 Shelf 和资料库。真实粘贴和系统权限需用独立测试环境中的普通启动方式验证。录制压力、分语言 OCR 评分、系统语言可用性和混合历史基准可用上面的环境变量分别启用。混合历史基准默认检查中位数，并打印每次超时的模型和布局耗时。设置 `STASH_LIBRARY_STRICT=1` 后任意一次超时都会失败。
 
 ## 功能与验收证据
 
