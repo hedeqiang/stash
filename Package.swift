@@ -11,6 +11,8 @@ let package = Package(
         .testTarget(name: "StashTranslationTests", dependencies: ["StashTranslation"]),
         .target(name: "StashCapture"),
         .testTarget(name: "StashCaptureTests", dependencies: ["StashCapture"]),
+        .target(name: "StashSync"),
+        .testTarget(name: "StashSyncTests", dependencies: ["StashSync"]),
         .executableTarget(name: "Stash", dependencies: ["StashCapture", "StashEditor", "StashTranslation"]),
         .testTarget(name: "StashTests", dependencies: ["Stash"]),
     ],
