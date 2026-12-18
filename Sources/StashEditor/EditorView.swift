@@ -684,8 +684,8 @@ private struct Inspector: View {
     }
 
     private var exportControls: some View {
-        let size = session.renderer.composition.size
-        let pixels = "\(Int(size.width) * session.scale) × \(Int(size.height) * session.scale)"
+        let size = session.outputSize(scale: session.scale)
+        let pixels = "\(Int(size.width)) × \(Int(size.height))"
         let label = "\(session.format.rawValue.uppercased()) · \(session.scale)× · \(pixels)"
         return VStack(spacing: 5) {
             Button { showExport.toggle() } label: {

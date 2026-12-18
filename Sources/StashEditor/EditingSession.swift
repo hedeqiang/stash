@@ -21,8 +21,11 @@ final class EditingSession: ObservableObject {
     @Published var width: CGFloat = 4
     @Published var magnification: CGFloat = 0
     @Published var pan = CGSize.zero
-    @Published var format = ImageFormat.png
-    @Published var scale = 1
+    @Published var format: ImageFormat
+    /// 2× keeps every captured pixel; 1× is the size in points, as in Settings.
+    @Published var scale: Int
+    /// Captured pixels per point. Captures from Retina displays hold two.
+    let pixelsPerPoint: CGFloat
     @Published var showingShortcuts = false
     @Published var editingText = false
     @Published var text = ""
@@ -35,9 +38,14 @@ final class EditingSession: ObservableObject {
     private var messageTimer: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
 
-    init(image: CGImage, markup: Markup = Markup(), title: String? = nil,
+    init(image: CGImage, markup: Markup = Markup(), title: String? = nil, pixelsPerPoint: CGFloat = 2,
+         defaults: UserDefaults = .standard,
          onShare: (() -> Void)? = nil, onTranslate: (() -> Void)? = nil,
          onSave: @escaping (CGImage, Data) throws -> Void) {
+        // Start from the image settings: the saved format and "Retain 2× resolution".
+        format = defaults.string(forKey: "format").flatMap(ImageFormat.init(rawValue:)) ?? .png
+        scale = defaults.object(forKey: "retina") as? Bool == false ? 1 : 2
+        self.pixelsPerPoint = max(1, pixelsPerPoint)
         self.title = title ?? L("Capture", "截图")
         self.onShare = onShare
         self.onTranslate = onTranslate
@@ -403,6 +411,23 @@ final class EditingSession: ObservableObject {
         }
     }
 
+    /// Pixel size of an export at `scale`.
+    func outputSize(scale: Int) -> CGSize {
+        let size = renderer.composition.size
+        guard scale < 2, pixelsPerPoint > 1 else { return size }
+        return CGSize(width: max(1, (size.width / pixelsPerPoint).rounded(.down)),
+                      height: max(1, (size.height / pixelsPerPoint).rounded(.down)))
+    }
+
+    /// 2× is the committed image at its captured pixels. 1× scales that flattened image
+    /// down, so pixels under a mask are already gone before any resampling.
+    func output(scale: Int) throws -> CGImage {
+        let native = try renderer.render()
+        let size = outputSize(scale: scale)
+        guard size != renderer.composition.size else { return native }
+        return try Renderer.resample(native, to: size)
+    }
+
     func copy() {
         copy(to: .general)
     }
@@ -442,7 +467,7 @@ final class EditingSession: ObservableObject {
         exporting = true
         defer { exporting = false }
         do {
-            let image = try renderer.render(scale: scale)
+            let image = try output(scale: scale)
             try await Task.detached(priority: .userInitiated) {
                 try format.encode(image).write(to: url, options: .atomic)
             }.value

@@ -8,7 +8,8 @@ public final class EditorController: NSObject, NSWindowDelegate {
 
     /// Re-open against the untouched original. The callback supplies a flattened preview
     /// and independent editable layer data. Retain the controller while its windows are open.
-    public func open(image: CGImage, layers: Data?, title: String? = nil,
+    /// `pixelsPerPoint` is the capture's display scale; a 1× export divides by it.
+    public func open(image: CGImage, layers: Data?, title: String? = nil, pixelsPerPoint: CGFloat = 2,
                      onShare: (() -> Void)? = nil, onTranslate: (() -> Void)? = nil,
                      onSave: @escaping (CGImage, Data) throws -> Void) {
         guard let markup = try? Markup.restore(layers, imageSize: image.pixelSize) else {
@@ -18,7 +19,7 @@ public final class EditorController: NSObject, NSWindowDelegate {
             alert.runModal()
             return
         }
-        let session = EditingSession(image: image, markup: markup, title: title,
+        let session = EditingSession(image: image, markup: markup, title: title, pixelsPerPoint: pixelsPerPoint,
                                      onShare: onShare, onTranslate: onTranslate, onSave: onSave)
         let desktop = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1440, height: 900)
         let size = CGSize(width: min(1380, desktop.width - 40), height: min(846, desktop.height - 32))

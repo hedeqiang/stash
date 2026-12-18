@@ -88,6 +88,14 @@ struct Renderer {
         }
     }
 
+    static func resample(_ image: CGImage, to size: CGSize) throws -> CGImage {
+        guard let context = surface(Int(size.width), Int(size.height)) else { throw ImageError.failed }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(origin: .zero, size: size))
+        guard let output = context.makeImage() else { throw ImageError.failed }
+        return output
+    }
+
     private static func surface(_ w: Int, _ h: Int) -> CGContext? {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,

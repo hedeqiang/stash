@@ -152,6 +152,40 @@ private func mark(_ tool: Tool = .rectangle) -> Layer {
     #expect(session.tool == .rectangle)
 }
 
+@MainActor
+@Test func exportScaleMatchesTheRetainResolutionSetting() async throws {
+    let suite = "stash-editor-tests-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let source = try fixture(width: 301, height: 128)
+    let plain = EditingSession(image: source, defaults: defaults) { _, _ in }
+    #expect(plain.format == .png)
+    #expect(plain.scale == 2)
+    defaults.set("jpeg", forKey: "format")
+    defaults.set(false, forKey: "retina")
+    let session = EditingSession(image: source, defaults: defaults) { _, _ in }
+    #expect(session.format == .jpeg)
+    #expect(session.scale == 1)
+    #expect(session.outputSize(scale: 2) == CGSize(width: 301, height: 128))
+    #expect(session.outputSize(scale: 1) == CGSize(width: 150, height: 64))
+    let standard = EditingSession(image: source, pixelsPerPoint: 1, defaults: defaults) { _, _ in }
+    #expect(standard.outputSize(scale: 1) == CGSize(width: 301, height: 128))
+
+    // A 1× export is made from the flattened image, so a redaction stays fully opaque.
+    session.edit { $0.put(Layer(tool: .conceal, points: [CGPoint(x: 0, y: 0), CGPoint(x: 64, y: 32)])) }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("out.png")
+    #expect(await session.export(to: url, format: .png, scale: 1))
+    let output = try decodeImage(Data(contentsOf: url))
+    #expect(output.width == 150 && output.height == 64)
+    let masked = try pixels(#require(output.cropping(to: CGRect(x: 0, y: 0, width: 31, height: 15))))
+    for i in stride(from: 0, to: masked.count, by: 4) {
+        #expect(masked[i] < 32 && masked[i + 3] == 255)
+    }
+}
+
 @Test func detectPrivateTextAndMapVisionCoordinates() {
     #expect(Redaction.containsSensitiveText("person@sample.example"))
     #expect(Redaction.containsSensitiveText("token = 123456abcdef"))
@@ -326,9 +360,10 @@ private func mark(_ tool: Tool = .rectangle) -> Layer {
             #expect(await reopened.export(to: url, format: format, scale: scale))
             let data = try Data(contentsOf: url)
             let output = try decodeImage(data)
-            #expect(output.width == 240 * scale)
-            #expect(output.height == 114 * scale)
-            let center = try #require(output.cropping(to: CGRect(x: 52 * scale, y: 83 * scale, width: 1, height: 1)))
+            // 2× keeps the captured pixels. 1× is half of them, in points.
+            #expect(output.width == 120 * scale)
+            #expect(output.height == 57 * scale)
+            let center = try #require(output.cropping(to: CGRect(x: 26 * scale, y: 41 * scale, width: 1, height: 1)))
             let pixel = try pixels(center)
             #expect(pixel[3] == 255)
             #expect(pixel.prefix(3).allSatisfy { $0 < 48 })
