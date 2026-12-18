@@ -18,7 +18,7 @@ GitHub 只在签名步骤将凭据传入临时钥匙串。自 beta.5 起，签�
 
 ## 正式发布前
 
-1. 用 `Scripts/test.sh` 和 `node --test Sources/StashShare/Worker/worker.test.mjs` 验证候选提交，再按 [路线图](ROADMAP.md) 检查对应阶段的真机、权限、性能和升级结果。
+1. 用 `Scripts/test.sh` 和 `node --test Sources/StashShare/Worker/worker.test.mjs` 验证候选提交，检查真机权限、性能和升级结果。
 2. 在 `Resources/Info.plist` 中设置三段数字形式的 `CFBundleShortVersionString`，递增 `CFBundleVersion`。标签包含前缀 `v`。预发布标签可以添加 `-alpha.1`、`-beta.1` 或 `-rc.1` 等后缀，数字部分须与应用版本匹配。
 3. 新建 GitHub Actions 的 `release` 环境，限制可发布的分支和标签，并为签名环境设置审核。证书和密钥只存环境 Secrets。参阅 [GitHub 的 Apple 签名指南](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications)。
 
@@ -47,7 +47,7 @@ CloudKit 版还需为 `com.hedeqiang.stash` 启用 iCloud 与 CloudKit，关联 
 
 ## Homebrew
 
-用户安装使用 [hedeqiang/homebrew-tap](https://github.com/hedeqiang/homebrew-tap)。将发布资产下载到单独目录，核对归档、证书与 Cask 的校验和，再将核验过的 stash.rb 提交到该 Tap 的 Casks 目录。首个预览版附件使用旧版最低系统要求语法，独立 Tap 已改用 Homebrew 当前语法，下载地址、系统下限及 SHA-256 相同。无需将跨仓库写入凭据交给构建任务。正式版工作流中的可选变量 PUBLISH_HOMEBREW 只控制本源码仓库内的 Cask 副本，不能替代独立 Tap 的更新。
+用户安装使用 [hedeqiang/homebrew-tap](https://github.com/hedeqiang/homebrew-tap)。将发布资产下载到单独目录，核对归档、证书与 Cask 的校验和，再将核验过的 stash.rb 提交到该 Tap 的 Casks 目录。无需将跨仓库写入凭据交给构建任务。正式版工作流中的可选变量 PUBLISH_HOMEBREW 只控制本源码仓库内的 Cask 副本，不能替代独立 Tap 的更新。
 
 ```sh
 brew tap hedeqiang/tap
