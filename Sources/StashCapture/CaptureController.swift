@@ -22,7 +22,7 @@ public enum CaptureMode: String, CaseIterable {
         case .region: "viewfinder"
         case .window: "macwindow"
         case .display: "display"
-        case .text: "text.viewfinder"
+        case .text: "textformat"
         case .translate: "character.bubble"
         case .scroll: "arrow.up.and.down.square"
         case .record: "record.circle"
@@ -49,6 +49,7 @@ public final class CaptureController {
     public var onText: (String) -> Void = { _ in }
     public var onTranslation: (String) -> Void = { _ in }
     public var onError: (String) -> Void = { _ in }
+    public var shortcutLabel: (CaptureMode) -> String? = { _ in nil }
 
     public var delay = 0
     public var includesCursor = false
@@ -147,6 +148,7 @@ public final class CaptureController {
 
     private func select(_ mode: CaptureMode, content: SCShareableContent) async throws {
         let picker = CapturePicker(mode: mode, cursor: includesCursor, shadow: includesShadow)
+        picker.shortcutLabel = shortcutLabel
         self.picker = picker
         picker.cancel = { [weak self] in self?.cancel() }
         picker.record = { [weak self] in self?.start(.record) }

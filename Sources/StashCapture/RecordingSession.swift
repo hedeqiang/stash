@@ -2,6 +2,20 @@ import AVKit
 import ScreenCaptureKit
 import SwiftUI
 
+enum RecordingControl: CaseIterable {
+    case microphone, sound, camera, shortcuts, clicks
+
+    var option: WritableKeyPath<RecordingOptions, Bool> {
+        switch self {
+        case .microphone: \.microphone
+        case .sound: \.systemAudio
+        case .camera: \.camera
+        case .shortcuts: \.shortcuts
+        case .clicks: \.clicks
+        }
+    }
+}
+
 @MainActor
 final class RecordingSession: ObservableObject {
     var completion: (URL?) -> Void = { _ in }
@@ -10,6 +24,9 @@ final class RecordingSession: ObservableObject {
     @Published var paused = false
     @Published var busy = false
     @Published var warning: String?
+    @Published private(set) var changing: RecordingControl?
+    private var initialOptions: RecordingOptions?
+    private var indicator: RecordingIndicator?
     private var session: LiveRecording?
     private var picker: CapturePicker?
     private var panel = CapturePanel()
@@ -98,8 +115,13 @@ final class RecordingSession: ObservableObject {
                 try Task.checkCancellation()
                 began = ProcessInfo.processInfo.systemUptime
                 busy = false
+                initialOptions = options
+                indicator = RecordingIndicator(source: source, pixels: live.dimensions, fps: options.fps)
                 panel.escape = nil
-                panel.show(at: source.controlPosition, screen: source.screen) { RecordingControls(session: self) }
+                let anchor = source.controlPosition
+                panel.show(at: .init(x: anchor.x, y: anchor.y - 30), screen: source.screen, bar: true) {
+                    RecordingControls(session: self)
+                }
             } catch {
                 if !Task.isCancelled { failed(error) }
             }
@@ -107,16 +129,42 @@ final class RecordingSession: ObservableObject {
     }
 
     func togglePause() {
-        guard !busy, let session else { return }
+        guard !busy, changing == nil, let session else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if paused { began = now } else { accrued += now - began }
         paused.toggle()
         session.pause(paused)
+        indicator?.paused = paused
+    }
+
+    func supports(_ control: RecordingControl) -> Bool {
+        control == .clicks || (initialOptions ?? options)[keyPath: control.option]
+    }
+
+    func toggle(_ control: RecordingControl) {
+        guard !busy, !paused, changing == nil, supports(control), let session else { return }
+        let enabled = !options[keyPath: control.option]
+        changing = control
+        Task {
+            defer { changing = nil }
+            do {
+                try await session.change(control, enabled: enabled)
+                if self.session === session { options[keyPath: control.option] = enabled }
+            } catch {
+                if self.session === session, !busy { self.error(error.localizedDescription) }
+            }
+        }
     }
 
     func stop() {
         guard !busy, let session else { return }
-        if !paused { togglePause() }
+        if !paused {
+            session.pause(true)
+            accrued += ProcessInfo.processInfo.systemUptime - began
+            paused = true
+        }
+        indicator?.dismiss()
+        indicator = nil
         busy = true
         job = Task { [self] in
             do {
@@ -189,6 +237,8 @@ final class RecordingSession: ObservableObject {
         job = nil
         picker?.dismiss()
         picker = nil
+        indicator?.dismiss()
+        indicator = nil
         panel.orderOut(nil)
         panel.contentView = nil
         session?.cancel()

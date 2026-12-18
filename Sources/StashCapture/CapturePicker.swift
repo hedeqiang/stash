@@ -11,7 +11,8 @@ final class CapturePicker: ObservableObject {
     var cancel: () -> Void = {}
     var record: (() -> Void)?
     var confirm: (CaptureChoice) -> Void = { _ in }
-    var modes = CaptureMode.allCases
+    var modes: [CaptureMode] = [.region, .window, .display, .scroll, .record, .text, .translate]
+    var shortcutLabel: (CaptureMode) -> String? = { _ in nil }
     var actionTitle = local("Capture", "截取")
     private var windows: [CapturePanel] = []
     private var observer: NSObjectProtocol?
@@ -95,54 +96,76 @@ final class CapturePicker: ObservableObject {
 struct CaptureTools: View {
     @ObservedObject var picker: CapturePicker
     var capture: () -> Void
+
+    private var separator: some View {
+        Rectangle().fill(.white.opacity(0.14)).frame(width: 1, height: 22).padding(.horizontal, 5)
+    }
+
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 2) {
             ForEach(picker.modes, id: \.self) { mode in
                 let selected = picker.mode == mode
                 Button { picker.choose(mode) } label: {
-                    Image(systemName: mode.symbol)
-                        .frame(width: 32, height: 32)
-                        .background(selected ? Color.captureAccent : .clear, in: RoundedRectangle(cornerRadius: 7))
+                    Group {
+                        if mode == .text { Text("T").font(.system(size: 16, weight: .medium)) }
+                        else { Image(systemName: mode.symbol).font(.system(size: 14)) }
+                    }
+                    .foregroundStyle(selected ? .white : .white.opacity(0.84))
+                    .frame(width: selected ? 36 : 33, height: 36)
+                    .contentShape(Rectangle())
+                    .background(selected ? Color.captureAccent : .clear, in: RoundedRectangle(cornerRadius: 9))
                 }
                 .accessibilityLabel(mode.label)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .help(mode.label)
             }
-            Text(picker.mode.label).font(.callout).padding(.horizontal, 6)
-            Divider().frame(height: 20)
+            HStack(spacing: 4) {
+                Text(picker.mode.label)
+                if let shortcut = picker.shortcutLabel(picker.mode) {
+                    Text(shortcut).foregroundStyle(Color.captureSecondary)
+                }
+            }.font(.system(size: 12)).padding(.horizontal, 5)
+            separator
             Menu {
                 ForEach([0, 3, 5, 10], id: \.self) { seconds in
                     Button(seconds == 0 ? local("No delay", "无延时") : "\(seconds)s") { picker.delay = seconds }
                 }
             } label: {
-                Label(picker.delay > 0 ? "\(picker.delay)s" : "", systemImage: "timer")
+                HStack(spacing: 2) {
+                    Image(systemName: "timer")
+                    if picker.delay > 0 { Text("\(picker.delay)s").font(.caption) }
+                }.frame(minWidth: 28, minHeight: 32)
             }
-            .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 5)
-            .accessibilityLabel(local("Delay", "延时"))
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel(local("Delay", "延时")).accessibilityValue("\(picker.delay)s")
+            .help(local("Delay", "延时"))
             if picker.mode != .scroll {
                 Button { picker.cursor.toggle() } label: {
                     Image(systemName: picker.cursor ? "cursorarrow.rays" : "cursorarrow")
-                        .frame(width: 24, height: 30)
-                        .foregroundStyle(picker.cursor ? Color.orange : .white)
+                        .frame(width: 34, height: 36).contentShape(Rectangle())
+                        .foregroundStyle(picker.cursor ? Color.orange : Color.captureSecondary)
                 }.help(local("Include pointer", "包含光标")).accessibilityLabel(local("Include pointer", "包含光标"))
                     .accessibilityValue(picker.cursor ? local("On", "开启") : local("Off", "关闭"))
             }
             if picker.mode == .window && picker.record != nil {
                 Toggle(local("Shadow", "阴影"), isOn: $picker.shadow)
             }
+            separator
             Button(action: capture) {
-                Text("\(picker.actionTitle)  ↩").fontWeight(.semibold)
-                    .padding(.horizontal, 12).frame(height: 30)
-                    .foregroundStyle(.black).background(.white, in: RoundedRectangle(cornerRadius: 7))
-            }
-            .padding(.leading, 8)
-            Button("Esc", action: picker.cancel).foregroundStyle(.secondary).padding(.horizontal, 6)
-        }
-        .buttonStyle(.plain)
-        .padding(6)
-        .foregroundStyle(.white)
-        .background(Color(red: 0.08, green: 0.084, blue: 0.1), in: RoundedRectangle(cornerRadius: 12))
-        .preferredColorScheme(.dark)
-        .fixedSize()
+                HStack(spacing: 8) {
+                    Text(picker.actionTitle).fontWeight(.semibold)
+                    Image(systemName: "return").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8).frame(minWidth: 90, minHeight: 32)
+                .foregroundStyle(Color.captureSurface).background(Color(white: 0.95), in: RoundedRectangle(cornerRadius: 8))
+            }.accessibilityLabel(picker.actionTitle)
+            Button(action: picker.cancel) {
+                HStack(spacing: 4) {
+                    Text("Esc")
+                    Text(local("cancel", "取消")).foregroundStyle(Color.captureSecondary)
+                }
+                .font(.system(size: 12)).padding(.horizontal, 8).frame(height: 36).contentShape(Rectangle())
+            }.accessibilityLabel(local("Cancel", "取消"))
+        }.captureBar()
     }
 }

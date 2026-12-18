@@ -1,7 +1,24 @@
 import SwiftUI
 
 extension Color {
-    static let captureAccent = Color(red: 0.73, green: 0.265, blue: 0.105)
+    static let captureAccent = Color(red: 0.835, green: 0.346, blue: 0.143)
+    static let captureSurface = Color(red: 0.078, green: 0.082, blue: 0.098)
+    static let captureSecondary = Color(red: 0.68, green: 0.69, blue: 0.73)
+    static let captureRed = Color(red: 0.78, green: 0.20, blue: 0.16)
+}
+
+extension View {
+    func captureBar() -> some View {
+        self.font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 6)
+            .frame(height: 48)
+            .background(Color.captureSurface, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.10), lineWidth: 1))
+            .buttonStyle(.plain)
+            .preferredColorScheme(.dark)
+            .fixedSize()
+    }
 }
 
 final class CapturePanel: NSPanel {
@@ -25,11 +42,11 @@ final class CapturePanel: NSPanel {
         isMovableByWindowBackground = true
     }
 
-    func show<Content: View>(at anchor: NSPoint, screen: NSScreen?, key: Bool = false,
+    func show<Content: View>(at anchor: NSPoint, screen: NSScreen?, key: Bool = false, bar: Bool = false,
                              @ViewBuilder content: () -> Content) {
         let root = NSHostingView(rootView: content()
-            .padding(10)
-            .background(Color(red: 0.08, green: 0.084, blue: 0.1), in: RoundedRectangle(cornerRadius: 14))
+            .padding(bar ? 0 : 10)
+            .background(bar ? Color.clear : Color.captureSurface, in: RoundedRectangle(cornerRadius: 14))
             .tint(.captureAccent).preferredColorScheme(.dark))
         contentView = root
         let size = root.fittingSize

@@ -295,6 +295,18 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
         }
     }
 
+    func clearOverlay(camera: Bool) {
+        queue.async {
+            guard !self.stopped, !self.timeline.isPaused else { return }
+            if camera { self.overlays.camera = nil } else { self.overlays.clearBadge() }
+            // A static desktop may not deliver another screen frame to clear the overlay.
+            if self.lastFrame != nil {
+                let result = self.draw(at: CMClockGetTime(CMClockGetHostTimeClock()))
+                self.quality.refresh.record(result)
+            }
+        }
+    }
+
     private func fail(_ error: Error) {
         guard !stopped else { return }
         stopped = true

@@ -29,6 +29,7 @@ struct VideoOverlays {
     }
 
     var hasBadge: Bool { badge != nil }
+    mutating func clearBadge() { badge = nil }
 
     mutating func render(frame: CVPixelBuffer, at time: CMTime) -> CIImage? {
         if time > expires { badge = nil }

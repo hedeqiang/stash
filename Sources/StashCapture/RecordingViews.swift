@@ -65,34 +65,79 @@ struct RecordingSetup: View {
     }
 }
 
+private extension RecordingControl {
+    var label: String {
+        switch self {
+        case .microphone: local("Microphone", "麦克风")
+        case .sound: local("System sound", "系统声音")
+        case .camera: local("Camera overlay", "摄像头画中画")
+        case .shortcuts: local("Show shortcuts", "显示快捷键")
+        case .clicks: local("Highlight clicks", "高亮点击")
+        }
+    }
+
+    func symbol(_ enabled: Bool) -> String {
+        switch self {
+        case .microphone: enabled ? "mic" : "mic.slash"
+        case .sound: enabled ? "speaker.wave.2" : "speaker.slash"
+        case .camera: enabled ? "video" : "video.slash"
+        case .shortcuts: "keyboard"
+        case .clicks: "cursorarrow.rays"
+        }
+    }
+}
+
 struct RecordingControls: View {
     @ObservedObject var session: RecordingSession
+
+    private func control(_ feature: RecordingControl) -> some View {
+        let enabled = session.options[keyPath: feature.option]
+        let available = session.supports(feature)
+        let hint = local("Enable before recording", "请在录制前开启")
+        return Button { session.toggle(feature) } label: {
+            Group {
+                if session.changing == feature { ProgressView().controlSize(.mini) }
+                else { Image(systemName: feature.symbol(enabled)) }
+            }
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(enabled ? .white : Color.captureSecondary)
+            .frame(width: 36, height: 36).contentShape(Rectangle())
+            .background(.white.opacity(enabled ? 0.095 : 0), in: RoundedRectangle(cornerRadius: 9))
+        }
+        .disabled(!available || session.paused || session.changing != nil)
+        .help(available ? feature.label : feature.label + " · " + hint)
+        .accessibilityLabel(feature.label)
+        .accessibilityValue(enabled ? local("On", "开启") : local("Off", "关闭"))
+    }
+
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 2) {
             Button { session.stop() } label: {
-                Image(systemName: "stop.fill").frame(width: 30, height: 30)
-                    .background(.red, in: RoundedRectangle(cornerRadius: 8))
+                Image(systemName: "stop.fill").font(.system(size: 12))
+                    .frame(width: 36, height: 36)
+                    .background(Color.captureRed, in: RoundedRectangle(cornerRadius: 9))
             }.help(local("Stop recording", "停止录制")).accessibilityLabel(local("Stop recording", "停止录制"))
-            Circle().fill(session.paused ? .orange : .red).frame(width: 8, height: 8)
+            Circle().fill(session.paused ? .orange : Color(red: 1, green: 0.33, blue: 0.28))
+                .frame(width: 8, height: 8).padding(.leading, 8).padding(.trailing, 5)
             TimelineView(.periodic(from: Date(), by: 0.5)) { _ in
-                Text(session.elapsed).font(.body.monospacedDigit().bold())
+                Text(session.elapsed).font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .frame(minWidth: 52, alignment: .leading)
             }
             if session.busy {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(.small).frame(width: 36)
             } else {
                 Button { session.togglePause() } label: {
-                    Image(systemName: session.paused ? "play.fill" : "pause.fill")
-                        .frame(width: 24, height: 30)
-                }
+                    Image(systemName: session.paused ? "play.fill" : "pause")
+                        .font(.system(size: 12)).frame(width: 36, height: 36).contentShape(Rectangle())
+                }.disabled(session.changing != nil)
                 .accessibilityLabel(session.paused ? local("Resume", "继续") : local("Pause", "暂停"))
                 .help(session.paused ? local("Resume", "继续") : local("Pause", "暂停"))
             }
-            Divider().frame(height: 22)
-            if session.options.microphone { Image(systemName: "mic.fill").accessibilityLabel(local("Microphone", "麦克风")) }
-            if session.options.systemAudio { Image(systemName: "speaker.wave.2.fill").accessibilityLabel(local("Sound", "声音")) }
-            if session.options.camera { Image(systemName: "video.fill").accessibilityLabel(local("Camera", "摄像头")) }
-            Text("\(session.options.fps) fps").foregroundStyle(.secondary)
-        }.buttonStyle(.plain).disabled(session.busy).padding(.trailing, 6)
+            Rectangle().fill(.white.opacity(0.14)).frame(width: 1, height: 22).padding(.horizontal, 5)
+            ForEach(RecordingControl.allCases, id: \.self) { feature in
+                if feature != .sound || session.supports(.sound) { control(feature) }
+            }
+        }.captureBar().disabled(session.busy)
     }
 }
 

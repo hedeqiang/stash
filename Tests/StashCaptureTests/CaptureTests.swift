@@ -1,5 +1,6 @@
 import AppKit
 import Testing
+import SwiftUI
 @testable import StashCapture
 
 struct CaptureTests {
@@ -195,5 +196,160 @@ struct PrintedOCR {
             totalLength += characters
         }
         report("all", edits: totalEdits, length: totalLength)
+    }
+}
+
+/// Isolated fixtures for the same drawing and toolbar views used by the capture panels.
+/// The window is never ordered on screen. No stream or device is initialized.
+@MainActor
+struct CapturePreview {
+    private let size = CGSize(width: 1440, height: 900)
+    private let selection = CGRect(x: 336, y: 156, width: 618, height: 352)
+    private let target = CGRect(x: 259, y: 119, width: 924, height: 564)
+
+    @Test func controlsFitAndRemainAccessible() throws {
+        _ = NSApplication.shared
+        let picker = CapturePicker(mode: .region, cursor: false, shadow: true)
+        picker.shortcutLabel = { _ in "⇧⌘4" }
+        let tools = NSHostingView(rootView: CaptureTools(picker: picker, capture: {}))
+        #expect(tools.fittingSize.height == 48)
+        #expect((500...680).contains(tools.fittingSize.width))
+        let session = RecordingSession()
+        session.options.microphone = true
+        session.options.shortcuts = true
+        #expect(session.supports(.microphone))
+        #expect(!session.supports(.camera))
+        #expect(session.supports(.clicks))
+        let bar = NSHostingView(rootView: RecordingControls(session: session))
+        #expect(bar.fittingSize.height == 48)
+        #expect((300...355).contains(bar.fittingSize.width))
+        guard let folder = ProcessInfo.processInfo.environment["STASH_SNAPSHOTS"], !folder.isEmpty else { return }
+        let root = URL(fileURLWithPath: folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var box = Selection(size: size, scale: 1)
+        box.rect = selection
+        let background = try desktop(recording: false)
+        try render(to: root.appendingPathComponent("Capture.png"), background: background, bar: tools, top: 800) {
+            CaptureDecoration.selection(bounds: $0, area: selection, handles: box.handles, image: background,
+                                        pointer: .init(x: selection.maxX, y: selection.maxY), action: picker.actionTitle)
+        }
+        try render(to: root.appendingPathComponent("Recording.png"), background: desktop(recording: true), bar: bar, top: 722) {
+            CaptureDecoration.recording(bounds: $0, area: target, pixels: CGSize(width: 1840, height: 1120), fps: 30, paused: false)
+        }
+    }
+
+    private func render(to file: URL, background: CGImage, bar: NSView, top: CGFloat,
+                        decoration: @escaping (CGRect) -> Void) throws {
+        let bounds = CGRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        defer { window.contentView = nil; window.close() }
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        let base = NSImageView(frame: bounds)
+        base.image = NSImage(size: size, flipped: true) { rect in
+            NSImage(cgImage: background, size: rect.size).draw(in: rect, from: .zero, operation: .copy,
+                                                              fraction: 1, respectFlipped: true, hints: nil)
+            decoration(rect)
+            return true
+        }
+        window.contentView = base
+        base.addSubview(bar)
+        let fit = bar.fittingSize
+        bar.frame = CGRect(x: (size.width - fit.width) / 2, y: base.isFlipped ? top : size.height - top - fit.height,
+                           width: fit.width, height: fit.height)
+        bar.wantsLayer = true
+        bar.layer?.masksToBounds = false
+        bar.layer?.shadowRadius = 18
+        bar.layer?.shadowOffset = CGSize(width: 0, height: -9)
+        bar.layer?.shadowOpacity = 0.32
+        base.layoutSubtreeIfNeeded()
+        #expect(!window.isVisible)
+        let bitmap = try #require(base.bitmapImageRepForCachingDisplay(in: bounds))
+        base.cacheDisplay(in: bounds, to: bitmap)
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        try png.write(to: file, options: .atomic)
+    }
+
+    private func desktop(recording: Bool) throws -> CGImage {
+        let canvas = NSImage(size: size, flipped: true) { rect in
+            func color(_ value: Int) -> NSColor {
+                NSColor(srgbRed: CGFloat(value >> 16) / 255, green: CGFloat((value >> 8) & 255) / 255,
+                        blue: CGFloat(value & 255) / 255, alpha: 1)
+            }
+            func box(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ fill: Int, _ r: CGFloat = 0) {
+                color(fill).setFill()
+                NSBezierPath(roundedRect: CGRect(x: x, y: y, width: w, height: h), xRadius: r, yRadius: r).fill()
+            }
+            func label(_ text: String, _ x: CGFloat, _ y: CGFloat, _ size: CGFloat, _ bold: Bool = false,
+                       _ ink: Int = 0x1d2232) {
+                text.draw(at: CGPoint(x: x, y: y), withAttributes: [
+                    .font: NSFont.systemFont(ofSize: size, weight: bold ? .bold : .regular),
+                    .foregroundColor: color(ink)
+                ])
+            }
+            box(0, 0, rect.width, rect.height, 0xcbd0d7)
+            if recording {
+                box(259, 119, 924, 564, 0xf3f4f6, 5)
+                box(260, 120, 922, 46, 0xffffff, 5)
+                box(278, 132, 22, 22, 0x1d2232, 6)
+                label("Onboarding · Simulator", 312, 133, 14, true)
+                box(288, 196, 260, 440, 0xffffff, 26)
+                label("Welcome back", 310, 226, 20, true)
+                box(310, 261, 175, 8, 0xe7e9ed, 4)
+                box(310, 280, 132, 8, 0xe7e9ed, 4)
+                box(310, 567, 218, 40, 0x1d2232, 10)
+                label("Continue", 390, 579, 13, false, 0xffffff)
+                box(450, 572, 34, 34, 0xdc653c, 17)
+                box(452, 574, 30, 30, 0x663f36, 15)
+                box(570, 196, 583, 146, 0xffffff, 12)
+                label("Get set up", 590, 215, 15, true)
+                for (index, name) in ["Create your account", "Connect a workspace", "Invite your team"].enumerated() {
+                    let y = CGFloat(245 + index * 30)
+                    box(590, y, 18, 18, index < 2 ? 0x1d7d4a : 0xe7e9ed, 9)
+                    if index < 2 { label("✓", 594, y + 1, 11, true, 0xffffff) }
+                    label(name, 618, y, 13)
+                }
+                box(570, 354, 583, 139, 0xffffff, 12)
+                label("Invite your team", 590, 374, 15, true)
+                box(590, 401, 542, 36, 0xdcdfe6, 9)
+                box(591, 402, 540, 34, 0xffffff, 9)
+                label("name@company.com", 602, 410, 13, false, 0x505667)
+                for (index, name) in ["Design", "Engineering", "Support"].enumerated() {
+                    let x = CGFloat(590 + 100 * index)
+                    box(x, 447, 92, 26, 0xedeff4, 6)
+                    label(name, x + 10, 452, 12)
+                }
+                box(666, 608, 110, 48, 0x333438, 12)
+                label("⌘ ⇧ R", 683, 619, 21, true, 0xffffff)
+            } else {
+                box(70, 40, 1262, 681, 0xf4f5f8, 12)
+                for i in 0..<3 { box(CGFloat(86 + 19 * i), 54, 11, 11, 0xd5d9de, 6) }
+                box(484, 48, 490, 22, 0xe6e8ed, 6)
+                box(90, 98, 136, 12, 0x282d39, 4)
+                for (i, width) in [156, 116, 146].enumerated() { box(90, CGFloat(122 + 19 * i), CGFloat(width), 7, 0xccced5, 4) }
+                for column in 0..<3 {
+                    for (y, h) in [(104, 92), (215, 251)] {
+                        let x = CGFloat(370 + column * 317)
+                        box(x, CGFloat(y), 300, CGFloat(h), 0xd8dbe3, 10)
+                        box(x + 1, CGFloat(y + 1), 298, CGFloat(h - 2), 0xf4f5f8, 9)
+                    }
+                }
+                box(370, 485, 934, 204, 0xd8dbe3, 10)
+                box(371, 486, 932, 202, 0xf4f5f8, 9)
+                box(336, 156, 618, 352, 0xffffff)
+                label("Weekly active users", 356, 179, 14, true)
+                label("Last 6 weeks", 504, 181, 12, false, 0x505667)
+                label("24.8k", 834, 172, 21, true)
+                label("+18%", 900, 180, 12, true, 0x1d7d4a)
+                box(336, 217, 618, 1, 0xe7e9ed)
+                for (i, value) in [86, 134, 104, 184, 152, 120].enumerated() {
+                    let x = CGFloat(350 + 102 * i)
+                    box(x, CGFloat(451 - value), 90, CGFloat(value), [0xf5d5c7, 0xf2b699, 0xf5d5c7, 0xed7446, 0xf2b699, 0xf5d5c7][i], 3)
+                    label(["Oct 27", "Nov 3", "Nov 10", "Nov 17", "Nov 24", "Dec 1"][i], x + 28, 468, 11)
+                }
+            }
+            return true
+        }
+        return try #require(canvas.cgImage(forProposedRect: nil, context: nil, hints: nil))
     }
 }

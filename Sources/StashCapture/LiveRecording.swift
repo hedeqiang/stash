@@ -7,6 +7,10 @@ private actor CameraFeed {
     private let session = AVCaptureSession()
 
     func start(_ encoder: MovieEncoder) throws {
+        if !session.inputs.isEmpty {
+            session.startRunning()
+            return
+        }
         guard let device = AVCaptureDevice.default(for: .video) else {
             throw CaptureFailure("No camera found.", "未找到摄像头。")
         }
@@ -33,7 +37,9 @@ private actor CameraFeed {
 final class LiveRecording {
     private let encoder: MovieEncoder
     private let stream: SCStream
-    private let options: RecordingOptions
+    private var options: RecordingOptions
+    private let configuration: SCStreamConfiguration
+    var dimensions: CGSize { .init(width: configuration.width, height: configuration.height) }
     private let camera: CameraFeed?
     private var monitor: Any?
     private var started = false
@@ -77,6 +83,7 @@ final class LiveRecording {
         config.sampleRate = 48_000
         config.channelCount = 2
         config.captureMicrophone = options.microphone
+        configuration = config
         encoder = try await MovieEncoder.prepare(size: .init(width: config.width, height: config.height),
                                                  options: options, failure: failure)
         stream = SCStream(filter: filter, configuration: config, delegate: encoder)
@@ -118,6 +125,41 @@ final class LiveRecording {
     private func endShortcutMonitor() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+    }
+
+    /// The bar can mute or resume only the sources included at setup. It never
+    /// requests a device, adds a track, or prompts for new permissions mid-take.
+    func change(_ control: RecordingControl, enabled: Bool) async throws {
+        guard started, !cancelled else { throw CancellationError() }
+        switch control {
+        case .camera:
+            if enabled { try await camera?.start(encoder) }
+            else {
+                await camera?.stop()
+                encoder.clearOverlay(camera: true)
+            }
+        case .shortcuts:
+            if enabled { beginShortcutMonitor() }
+            else {
+                endShortcutMonitor()
+                encoder.clearOverlay(camera: false)
+            }
+        case .microphone, .sound, .clicks:
+            let key: ReferenceWritableKeyPath<SCStreamConfiguration, Bool>
+            switch control {
+            case .microphone: key = \.captureMicrophone
+            case .sound: key = \.capturesAudio
+            default: key = \.showMouseClicks
+            }
+            let previous = configuration[keyPath: key]
+            configuration[keyPath: key] = enabled
+            do { try await stream.updateConfiguration(configuration) }
+            catch {
+                configuration[keyPath: key] = previous
+                throw error
+            }
+        }
+        options[keyPath: control.option] = enabled
     }
 
     func pause(_ paused: Bool) {
