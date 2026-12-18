@@ -82,6 +82,12 @@ final class History {
         try run("CREATE TABLE IF NOT EXISTS entries(id TEXT UNIQUE, stamp REAL, digest TEXT, data BLOB, pinned INTEGER)")
         try run("CREATE INDEX IF NOT EXISTS by_date ON entries(stamp DESC)")
         try run("CREATE INDEX IF NOT EXISTS by_digest ON entries(digest)")
+        // The JSON payload stays compatible with existing databases. SQLite can narrow the
+        // candidate set before Swift decodes even a single entry.
+        try run("CREATE INDEX IF NOT EXISTS by_kind ON entries(json_extract(CAST(data AS TEXT), '$.kind'), stamp DESC)")
+        try run("CREATE INDEX IF NOT EXISTS by_source ON entries(json_extract(CAST(data AS TEXT), '$.source'), stamp DESC)")
+        try run("CREATE INDEX IF NOT EXISTS by_favorite ON entries(stamp DESC) WHERE json_extract(CAST(data AS TEXT), '$.favorite')=1")
+        try run("CREATE INDEX IF NOT EXISTS by_ocr ON entries(stamp DESC) WHERE json_extract(CAST(data AS TEXT), '$.ocr')!=''")
         try run("CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(body, tokenize='unicode61')")
         try run("CREATE TABLE IF NOT EXISTS boards(id TEXT PRIMARY KEY, data BLOB)")
     }
@@ -142,18 +148,46 @@ final class History {
         try fetch("SELECT data FROM entries WHERE id=?", [id.uuidString]).first
     }
 
-    func list(_ query: String = "", limit: Int = 200) throws -> [Entry] {
+    func list(_ query: String = "", limit: Int = 200, filter: Filter = .all) throws -> [Entry] {
+        var predicates = [String]()
+        var args = [Any]()
+        func matchKinds(_ kinds: [Kind]) {
+            let parameters = Array(repeating: "?", count: kinds.count).joined(separator: ",")
+            predicates.append("json_extract(CAST(data AS TEXT), '$.kind') IN (\(parameters))")
+            args.append(contentsOf: kinds.map(\.rawValue))
+        }
+        switch filter {
+        case .all: break
+        case .captures: matchKinds(Kind.allCases.filter(\.isPicture))
+        case .clipboard: matchKinds(Kind.allCases.filter { !$0.isCapture && $0 != .translation })
+        case .text: matchKinds(Kind.allCases.filter(\.isText))
+        case .links: matchKinds([.link])
+        case .colors: matchKinds([.color])
+        case .files: matchKinds([.file])
+        case .recordings: matchKinds([.recording])
+        case .translations: matchKinds([.translation])
+        case .favorites: predicates.append("json_extract(CAST(data AS TEXT), '$.favorite')=1")
+        case .ocr: predicates.append("json_extract(CAST(data AS TEXT), '$.ocr')!=''")
+        case .source(let name):
+            predicates.append("json_extract(CAST(data AS TEXT), '$.source')=?")
+            args.append(name)
+        case .board(let id):
+            predicates.append("pinned=1 AND EXISTS (SELECT 1 FROM json_each(CAST(entries.data AS TEXT), '$.boards') WHERE value=?)")
+            args.append(id.uuidString)
+        }
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let order = " ORDER BY stamp DESC LIMIT ?"
-        if term.isEmpty { return try fetch("SELECT data FROM entries" + order, [limit]) }
-        // Token-prefix match plus literal infixes for CJK, URLs and punctuation.
-        let literal = "\"" + term.replacingOccurrences(of: "\"", with: "\"\"") + "\"*"
-        return try fetch("""
-          SELECT data FROM entries WHERE rowid IN (
-            SELECT rowid FROM search WHERE search MATCH ?
-            UNION SELECT rowid FROM search WHERE instr(body,?) > 0
-          )
-          """ + order, [literal, term, limit])
+        if !term.isEmpty {
+            // Match a token prefix first. Check literal infixes for CJK, URLs, and punctuation
+            // only on remaining candidate rows, and stop once the current page is full.
+            predicates.append("""
+              (rowid IN (SELECT rowid FROM search WHERE search MATCH ?)
+               OR EXISTS (SELECT 1 FROM search WHERE search.rowid=entries.rowid AND instr(body,?) > 0))
+              """)
+            let literal = "\"" + term.replacingOccurrences(of: "\"", with: "\"\"") + "\"*"
+            args += [literal, term]
+        }
+        let clause = predicates.isEmpty ? "" : " WHERE " + predicates.joined(separator: " AND ")
+        return try fetch("SELECT data FROM entries" + clause + " ORDER BY stamp DESC LIMIT ?", args + [limit])
     }
 
     func directory(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
@@ -172,9 +206,10 @@ final class History {
     }
 
     @discardableResult
-    func insert(_ entry: Entry, payload: Data? = nil, movie: URL? = nil, thumbnail: Data? = nil) throws -> Entry {
+    func insert(_ entry: Entry, payload: Data? = nil, movie: URL? = nil, thumbnail: Data? = nil,
+                deduplicate: Bool = true) throws -> Entry {
         let fingerprint = Self.digest(entry, payload: payload)
-        if !entry.kind.isCapture, var existing: Entry = try fetch(
+        if deduplicate, !entry.kind.isCapture, var existing: Entry = try fetch(
             "SELECT data FROM entries WHERE digest=? LIMIT 1", [fingerprint]).first {
             existing.date = entry.date
             existing.source = entry.source
@@ -183,6 +218,8 @@ final class History {
         }
         let dir = directory(entry.id)
         if payload != nil || movie != nil || thumbnail != nil {
+            // Never overwrite an existing item's files before a duplicate primary key is detected.
+            guard !files.fileExists(atPath: dir.path) else { throw CocoaError(.fileWriteFileExists) }
             try files.createDirectory(at: dir, withIntermediateDirectories: false)
         }
         do {

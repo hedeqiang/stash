@@ -76,23 +76,6 @@ enum Filter: Hashable {
         case .board: L("Pinboard", "固定板")
         }
     }
-    func includes(_ e: Entry) -> Bool {
-        switch self {
-        case .all: true
-        case .captures: e.kind.isPicture
-        case .clipboard: !e.kind.isCapture && e.kind != .translation
-        case .text: e.kind.isText
-        case .links: e.kind == .link
-        case .colors: e.kind == .color
-        case .files: e.kind == .file
-        case .recordings: e.kind == .recording
-        case .translations: e.kind == .translation
-        case .favorites: e.favorite
-        case .board(let id): e.boards.contains(id)
-        case .source(let name): e.source == name
-        case .ocr: !e.ocr.isEmpty
-        }
-    }
 }
 
 @MainActor
@@ -130,8 +113,7 @@ final class Browser: ObservableObject {
         do {
             boards = try store.boards()
             if reset { count = library ? 500 : 100; multi.removeAll() }
-            let all = try store.list(query, limit: filter == .all ? count + 1 : -1)
-            let filtered = all.filter(filter.includes)
+            let filtered = try store.list(query, limit: count + 1, filter: filter)
             hasMore = filtered.count > count
             items = Array(filtered.prefix(count))
             if reset || !items.contains(where: { $0.id == selection }) { selection = items.first?.id }
