@@ -46,12 +46,11 @@ struct Library: View {
     private var header: some View {
         HStack(spacing: 12) {
             Text(name(model.filter)).font(.system(size: 18, weight: .bold)).lineLimit(1)
-            if model.query.isEmpty {
-                let count = model.counts[model.filter, default: 0]
-                Text("\(count)" + L(count == 1 ? " item" : " items", " 项")).foregroundStyle(Ink.muted)
-            } else {
-                Text("\(model.items.count)" + (model.hasMore ? "+" : "")).foregroundStyle(Ink.muted)
-            }
+                .help(name(model.filter))
+            let count = model.counts[model.filter, default: 0]
+            let total = "\(count)" + L(count == 1 ? " item" : " items", " 项")
+            let matches = "\(model.items.count)" + (model.hasMore ? "+" : "")
+            Text(model.query.isEmpty ? total : matches).foregroundStyle(Ink.muted).fixedSize()
             Spacer(minLength: 0)
             SearchBar(model: model, inLibrary: true)
             HStack(spacing: 2) {
@@ -61,7 +60,8 @@ struct Library: View {
                             .foregroundStyle(mode == grid ? Ink.text : Ink.muted)
                             .frame(width: 26, height: 24).contentShape(Rectangle())
                             .background(mode == grid ? Ink.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
-                    }.buttonStyle(.plain).accessibilityLabel(mode ? L("Grid", "网格") : L("List", "列表"))
+                    }.buttonStyle(HoverButton()).accessibilityLabel(mode ? L("Grid", "网格") : L("List", "列表"))
+                        .help(mode ? L("Grid", "网格") : L("List", "列表"))
                         .accessibilityAddTraits(mode == grid ? .isSelected : [])
                 }
             }.padding(4).background(Ink.card, in: RoundedRectangle(cornerRadius: 8))
@@ -71,34 +71,48 @@ struct Library: View {
 
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    section(L("Library", "资料库")).padding(.bottom, 5)
-                    ForEach(primary, id: \.self) { filter in
-                        if filter != .translations || model.counts[filter, default: 0] > 0 || model.filter == filter { tab(filter) }
-                    }
-                    HStack {
-                        section(L("Pinboards", "固定板"))
-                        Spacer()
-                        Symbol("plus", L("New pinboard", "新建固定板")) { model.startBoard(inLibrary: true) }
-                    }.padding(.top, 6)
-                    ForEach(model.boards) { board in BoardChip(model: model, board: board, inLibrary: true) }
-                    section(L("Smart filters", "智能筛选")).padding(.top, 14).padding(.bottom, 5)
-                    ForEach(sources.split(separator: "\n").map(String.init), id: \.self) { source in
-                        tab(.source(source)).contextMenu {
-                            Button(L("Remove filter", "移除筛选")) {
-                                sources = sources.components(separatedBy: "\n").filter { $0 != source }.joined(separator: "\n")
-                                model.filter = .all
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        section(L("Library", "资料库")).padding(.bottom, 5)
+                        ForEach(primary, id: \.self) { filter in
+                            if filter != .translations || model.counts[filter, default: 0] > 0 || model.filter == filter { tab(filter) }
+                        }
+                        HStack {
+                            section(L("Pinboards", "固定板"))
+                            Spacer()
+                            Symbol("plus", L("New pinboard", "新建固定板")) { model.startBoard(inLibrary: true) }
+                        }.padding(.top, 6)
+                        ForEach(model.boards) { board in BoardChip(model: model, board: board, inLibrary: true).id(Filter.board(board.id)) }
+                        section(L("Smart filters", "智能筛选")).padding(.top, 14).padding(.bottom, 5)
+                        ForEach(sources.split(separator: "\n").map(String.init), id: \.self) { source in
+                            tab(.source(source)).contextMenu {
+                                Button(L("Remove filter", "移除筛选")) {
+                                    sources = sources.components(separatedBy: "\n").filter { $0 != source }.joined(separator: "\n")
+                                    model.filter = .all
+                                }
                             }
                         }
+                        tab(.ocr)
                     }
-                    tab(.ocr)
+                }
+                .task(id: model.filter) {
+                    await Task.yield()
+                    if !Task.isCancelled { proxy.scrollTo(model.filter) }
                 }
             }
             Button { model.launch(.settings) } label: {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text(daysKept == 0 ? L("Keep forever", "永久保留") : L("History kept for ", "历史保留 ") + "\(daysKept)" + L(" days", " 天"))
+                        if daysKept == 0 {
+                            Text(L("Keep forever", "永久保留"))
+                        } else {
+                            let period = "\(daysKept)" + L(daysKept == 1 ? " day" : " days", " 天")
+                            ViewThatFits(in: .horizontal) {
+                                Text(L("History kept for ", "历史保留 ") + period).fixedSize()
+                                Text(L("Keep for ", "保留 ") + period).lineLimit(1)
+                            }
+                        }
                         Spacer(minLength: 0)
                         Image(systemName: "gearshape")
                     }
@@ -116,12 +130,12 @@ struct Library: View {
     func tab(_ filter: Filter) -> some View {
         Button { model.filter = filter } label: {
             HStack {
-                Text(name(filter)).lineLimit(1)
+                Text(name(filter)).lineLimit(1).help(name(filter))
                 Spacer(minLength: 2)
-                Text("\(model.counts[filter, default: 0])").foregroundStyle(Ink.muted).font(.system(size: 12))
+                Text("\(model.counts[filter, default: 0])").foregroundStyle(Ink.muted).font(.system(size: 12)).fixedSize()
             }.padding(.trailing, 10).padding(.leading, 28).frame(height: 32).contentShape(Rectangle())
                 .background(model.filter == filter ? Ink.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
-        }.buttonStyle(.plain).accessibilityAddTraits(model.filter == filter ? .isSelected : [])
+        }.buttonStyle(HoverButton()).accessibilityAddTraits(model.filter == filter ? .isSelected : []).id(filter)
     }
 
     static func dayName(_ date: Date) -> String {
@@ -151,7 +165,8 @@ struct Library: View {
         }
     }
     func row(_ entry: Entry) -> some View {
-        HStack {
+        let selected = model.selection == entry.id || model.multi.contains(entry.id)
+        return HStack {
             Group {
                 if entry.kind.isPicture || entry.kind == .recording {
                     EntryPreview(item: entry, store: model.store, compact: true)
@@ -164,17 +179,21 @@ struct Library: View {
                 }
             }.frame(width: 60, height: 44).clipShape(RoundedRectangle(cornerRadius: 7))
             VStack(alignment: .leading, spacing: 4) {
-                Text(entry.displayTitle).lineLimit(1)
-                Text(entry.kind.title + " · " + entry.source).foregroundStyle(entry.kind.tint)
+                Text(entry.displayTitle).lineLimit(1).fontWeight(.medium)
+                    .truncationMode(entry.kind == .file ? .middle : .tail).help(entry.displayTitle)
+                HStack(spacing: 0) {
+                    Text(entry.kind.title).foregroundStyle(entry.kind.tint).fixedSize()
+                    Text(" · " + entry.source).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
+                }.font(.system(size: 12))
             }
-            Spacer()
+            Spacer(minLength: 2)
             if entry.favorite { Image(systemName: "star.fill").foregroundStyle(.yellow) }
-            Text(entry.date, style: .time).foregroundStyle(.secondary)
-        }.padding(8).background(Ink.card, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(model.selection == entry.id || model.multi.contains(entry.id) ? Ink.orange : Ink.line))
-            .contentShape(Rectangle()).onTapGesture { model.chooseInLibrary(entry) }
+            Text(entry.date, style: .time).monospacedDigit().foregroundStyle(Ink.muted).fixedSize()
+        }.padding(8)
+            .modifier(ItemSurface(selected: selected, radius: 9))
+            .onTapGesture { model.chooseInLibrary(entry) }
             .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(model.selection == entry.id || model.multi.contains(entry.id) ? [.isSelected, .isButton] : [.isButton])
+            .accessibilityAddTraits(selected ? [.isSelected, .isButton] : [.isButton])
             .accessibilityAction { model.chooseInLibrary(entry) }
             .entryDrag(entry, model: model).contextMenu { ItemMenu(model: model, item: entry) }
     }
@@ -206,10 +225,10 @@ struct Detail: View {
                                     Button { model.filter = .board(board.id) } label: {
                                         HStack(spacing: 6) {
                                             Circle().fill(Ink.dots[board.color % Ink.dots.count]).frame(width: 7)
-                                            Text(board.name).lineLimit(1)
+                                            Text(board.name).lineLimit(1).frame(maxWidth: 177)
                                         }.font(.system(size: 12)).padding(.horizontal, 10).frame(height: 26)
                                             .background(Ink.card, in: Capsule()).overlay(Capsule().strokeBorder(Ink.line))
-                                    }.buttonStyle(.plain)
+                                    }.buttonStyle(.plain).help(board.name)
                                 }
                             }
                         }.scrollIndicators(.hidden)
@@ -262,6 +281,6 @@ struct Detail: View {
         }.padding(20)
     }
     func line(_ title: String, _ value: String) -> some View {
-        GridRow { Text(title).foregroundStyle(Ink.muted).frame(minWidth: 70, alignment: .leading); Text(value).lineLimit(2).textSelection(.enabled) }
+        GridRow { Text(title).foregroundStyle(Ink.muted).frame(minWidth: 70, alignment: .leading); Text(value).lineLimit(2).textSelection(.enabled).help(value) }
     }
 }

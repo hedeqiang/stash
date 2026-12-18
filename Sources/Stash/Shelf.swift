@@ -61,6 +61,44 @@ extension Entry {
         return duration.contains(":") ? duration : nil
     }
 }
+// Pointer feedback is independent of keyboard selection and the current drop target.
+struct ItemSurface: ViewModifier {
+    let selected: Bool
+    let radius: CGFloat
+    @Local private var hovered = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        return content
+            .background(hovered ? Ink.selected : Ink.card, in: shape)
+            .overlay(shape.strokeBorder(selected ? Ink.orange : hovered ? Ink.muted.opacity(0.65) : Ink.line,
+                                        lineWidth: selected ? 2 : 1.5))
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+    }
+}
+
+struct HoverButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(Highlight(pressed: configuration.isPressed))
+    }
+
+    private struct Highlight: ViewModifier {
+        let pressed: Bool
+        @Local private var hovered = false
+
+        func body(content: Content) -> some View {
+            content.overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(.white.opacity(pressed ? 0.14 : hovered ? 0.07 : 0))
+                    .allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+        }
+    }
+}
+
 struct Symbol: View {
     let name: String
     let label: String
@@ -73,7 +111,8 @@ struct Symbol: View {
         Button(action: perform) {
             Image(systemName: name).font(.system(size: 13, weight: .regular)).frame(width: 30, height: 30).contentShape(Rectangle())
                 .background(active ? Ink.action : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-        }.buttonStyle(.plain).help(label).accessibilityLabel(label)
+        }.buttonStyle(HoverButton()).help(label).accessibilityLabel(label)
+            .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
@@ -93,9 +132,18 @@ struct SearchBar: View {
     var body: some View {
         HStack {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("", text: $model.query, prompt: Text(L("Search, even text in images", "搜索内容或图片中的文字")).foregroundColor(Ink.muted))
+            TextField("", text: $model.query)
                 .accessibilityLabel(L("Search", "搜索")).font(.system(size: 13, weight: .regular))
                 .textFieldStyle(.plain).focused($focused)
+                .background(alignment: .leading) {
+                    if model.query.isEmpty {
+                        ViewThatFits(in: .horizontal) {
+                            Text(L("Search, even text in images", "搜索内容或图片中的文字")).fixedSize()
+                            Text(L("Search", "搜索")).lineLimit(1)
+                        }.font(.system(size: 13)).foregroundStyle(Ink.muted)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
                 .onReceive(NotificationCenter.default.publisher(for: .init("FocusStashSearch"))) { notification in
                     if (notification.object as? Bool) == inLibrary { focused = true }
                 }
@@ -181,10 +229,15 @@ struct EntryPreview: View {
             case .recording:
                 bitmap
                 if compact {
-                    HStack(spacing: 6) {
-                        Image(systemName: "play.fill").font(.system(size: 10))
-                        Text(item.durationLabel ?? "MP4").font(.system(size: 14, weight: .semibold, design: .monospaced))
-                    }.shadow(radius: 3)
+                    let duration = item.durationLabel ?? "MP4"
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "play.fill").font(.system(size: 10))
+                            Text(duration).font(.system(size: 14, weight: .semibold, design: .monospaced))
+                        }.fixedSize()
+                        Text(duration).font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                    }.padding(.horizontal, 4).shadow(radius: 3)
                 } else {
                     Image(systemName: "play.circle.fill").font(.system(size: 40)).shadow(radius: 3)
                     if let duration = item.durationLabel {
@@ -255,21 +308,23 @@ struct Card: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity).layoutPriority(-1)
             if index == nil {
                 Text(item.displayTitle).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    .truncationMode(item.kind == .file ? .middle : .tail).help(item.displayTitle)
                     .padding(.top, 2)
             }
             HStack(spacing: 0) {
                 if index == nil {
-                    Text(item.kind.title).foregroundStyle(item.kind.tint)
-                    Text(" · " + item.source + " · " + item.date.formatted(date: .omitted, time: .shortened))
+                    Text(item.kind.title).foregroundStyle(item.kind.tint).fixedSize()
+                    Text(" · " + item.source).truncationMode(.middle)
+                    Text(" · " + item.date.formatted(date: .omitted, time: .shortened)).fixedSize().monospacedDigit()
                 } else {
                     Text(item.source + (item.subtitle.isEmpty ? "" : " · " + item.subtitle))
+                        .truncationMode(.middle)
                 }
                 Spacer(minLength: 3)
                 if let index, index < 9 { Text("⌘\(index + 1)").fixedSize() }
             }.font(.system(size: 11)).foregroundStyle(Ink.muted).lineLimit(1).frame(height: 14)
-        }.padding(index == nil ? 10 : 13).background(Ink.card, in: RoundedRectangle(cornerRadius: index == nil ? 12 : 14))
-            .overlay(RoundedRectangle(cornerRadius: index == nil ? 12 : 14).strokeBorder(selected ? Ink.orange : Ink.line, lineWidth: selected ? 2 : 1.5))
-            .contentShape(Rectangle())
+        }.padding(index == nil ? 10 : 13)
+            .modifier(ItemSurface(selected: selected, radius: index == nil ? 12 : 14))
             .onTapGesture(count: 2) { model.act(.paste, item) }
             .simultaneousGesture(TapGesture().onEnded { choose() })
             .entryDrag(item, model: model)
@@ -351,22 +406,26 @@ struct BoardChip: View {
     @ObservedObject var model: Browser
     let board: Board?
     var inLibrary = false
+    @Local private var targeted = false
     var filter: Filter { board.map { .board($0.id) } ?? .all }
     var body: some View {
         Button { model.filter = filter } label: {
             HStack(spacing: 6) {
                 if let board { Circle().fill(Ink.dots[board.color % Ink.dots.count]).frame(width: 7) }
                 Text(board?.name ?? L("Inbox", "收件箱")).lineLimit(1)
+                    .frame(maxWidth: inLibrary ? nil : 185, alignment: .leading)
                 if inLibrary {
                     Spacer(minLength: 0)
-                    Text("\(model.counts[filter, default: 0])").foregroundStyle(Ink.muted).font(.system(size: 12))
+                    Text("\(model.counts[filter, default: 0])").foregroundStyle(Ink.muted).font(.system(size: 12)).fixedSize()
                 } else if model.filter == filter && board != nil { Image(systemName: "checkmark").font(.caption) }
             }.padding(.horizontal, 10).frame(height: inLibrary ? 32 : 26).contentShape(Rectangle())
                 .background(model.filter == filter ? Color.white.opacity(0.11) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-        }.buttonStyle(.plain)
+                .overlay { if targeted { RoundedRectangle(cornerRadius: 6).strokeBorder(Ink.orange, lineWidth: 2) } }
+        }.buttonStyle(HoverButton())
+            .help(board?.name ?? L("Inbox", "收件箱"))
             .accessibilityAddTraits(model.filter == filter ? .isSelected : [])
             .contextMenu { if let board { Button(L("Edit pinboard…", "编辑固定板…")) { model.startBoard(board, inLibrary: inLibrary) } } }
-            .onDrop(of: [Browser.dragType], isTargeted: nil) { providers in
+            .onDrop(of: [Browser.dragType], isTargeted: $targeted) { providers in
                 guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(Browser.dragType) }) else { return false }
                 provider.loadDataRepresentation(forTypeIdentifier: Browser.dragType) { data, _ in
                     if let data { Task { @MainActor in model.acceptDrop(data, on: board) } }
@@ -378,6 +437,7 @@ struct BoardChip: View {
 
 struct Shelf: View {
     @ObservedObject var model: Browser
+    @Local private var queueHead: (id: UUID, label: String)?
     let primary: [Filter] = [.all, .captures, .text, .links, .colors, .files]
     var filters: [Filter] { primary + [.recordings, .translations, .favorites, .clipboard, .ocr] }
     var visible: [Filter] {
@@ -385,6 +445,33 @@ struct Shelf: View {
             return Array(primary.dropLast()) + [model.filter]
         }
         return primary
+    }
+
+    private var shortFilters: [Filter] {
+        let leading = Array(primary.prefix(3))
+        guard filters.contains(model.filter), !leading.contains(model.filter) else { return leading }
+        return [.all, .captures, model.filter]
+    }
+
+    private var activeType: Filter {
+        filters.contains(model.filter) ? model.filter : .all
+    }
+
+    private func filterStrip(_ choices: [Filter]) -> some View {
+        HStack(spacing: 0) {
+            ForEach(choices, id: \.self) { filter in
+                Button { model.filter = filter } label: {
+                    HStack(spacing: 6) {
+                        Text(filter.label)
+                        Text("\(model.counts[filter, default: 0])")
+                            .font(.system(size: 11, weight: .medium)).foregroundStyle(model.filter == filter ? Ink.orange : Ink.muted)
+                    }.padding(.horizontal, 10).frame(height: 26).contentShape(Rectangle())
+                        .background(model.filter == filter ? Ink.rgb(0x33343A) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                }.buttonStyle(HoverButton()).accessibilityAddTraits(model.filter == filter ? .isSelected : [])
+            }
+        }.font(.system(size: 12.5, weight: .medium))
+            .padding(4).background(Ink.card, in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Ink.line))
     }
 
     private var header: some View {
@@ -395,29 +482,20 @@ struct Shelf: View {
                 Text("Stash").font(.system(size: 18, weight: .bold))
             }.padding(.trailing, 5)
             SearchBar(model: model)
-            ScrollView(.horizontal) {
-                HStack(spacing: 0) {
-                    ForEach(visible, id: \.self) { filter in
-                        Button { model.filter = filter } label: {
-                            HStack(spacing: 6) {
-                                Text(filter.label)
-                                Text("\(model.counts[filter, default: 0])")
-                                    .font(.system(size: 11, weight: .medium)).foregroundStyle(model.filter == filter ? Ink.orange : Ink.muted)
-                            }.padding(.horizontal, 10).frame(height: 26).contentShape(Rectangle())
-                                .background(model.filter == filter ? Ink.rgb(0x33343A) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                        }.buttonStyle(.plain).accessibilityAddTraits(model.filter == filter ? .isSelected : [])
-                    }
-                }.font(.system(size: 12.5, weight: .medium))
-                    .padding(4).background(Ink.card, in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Ink.line))
-            }.scrollIndicators(.hidden).frame(height: 34)
+            ViewThatFits(in: .horizontal) {
+                filterStrip(visible).fixedSize()
+                filterStrip(shortFilters).fixedSize()
+                filterStrip([.all, activeType == .all ? .captures : activeType]).fixedSize()
+                filterStrip([activeType]).fixedSize()
+                Color.clear.frame(width: 0)
+            }.frame(maxWidth: .infinity, alignment: .leading)
             Menu {
                 ForEach(filters, id: \.self) { filter in
                     Button((model.filter == filter ? "✓ " : "") + filter.label) { model.filter = filter }
                 }
             } label: { Image(systemName: "line.3.horizontal.decrease") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20)
-                .accessibilityLabel(L("Filter by type", "按类型筛选"))
+                .accessibilityLabel(L("Filter by type", "按类型筛选")).help(L("Filter by type", "按类型筛选"))
             Symbol("list.bullet", L("Paste queue", "粘贴队列"), active: model.queuing) { model.queuing.toggle() }
             Symbol("square.grid.2x2", Action.library.label) { model.launch(.library) }
             Symbol(Action.settings.icon, Action.settings.label) { model.launch(.settings) }
@@ -434,7 +512,7 @@ struct Shelf: View {
                     Button { model.startBoard(inLibrary: false) } label: {
                         Image(systemName: "plus").font(.system(size: 11)).frame(width: 26, height: 26)
                             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Ink.muted.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-                    }.buttonStyle(.plain).accessibilityLabel(L("New pinboard", "新建固定板"))
+                    }.buttonStyle(HoverButton()).accessibilityLabel(L("New pinboard", "新建固定板"))
                 }
             }.scrollIndicators(.hidden)
             if model.queuing || !model.queue.isEmpty {
@@ -447,9 +525,23 @@ struct Shelf: View {
     @ViewBuilder private var cards: some View {
         if model.items.isEmpty {
             let empty = model.query.isEmpty && model.filter == .all
-            ContentUnavailableView(empty ? L("Your Shelf is empty", "Shelf 还是空的") : L("No matches", "未找到结果"),
-                                   systemImage: "square.stack", description: Text(empty ? L("Copy something or take a screenshot.", "复制内容或截取屏幕后会显示在这里。") : L("Try a different search or select All.", "试试其他关键词，或选择全部类型。")))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ContentUnavailableView {
+                Label(empty ? L("Your Shelf is empty", "Shelf 还是空的") : L("No matches", "未找到结果"),
+                      systemImage: empty ? "square.stack" : "magnifyingglass")
+            } description: {
+                Text(empty ? L("Copy something or take a screenshot.", "复制内容或截取屏幕后会显示在这里。")
+                     : model.query.isEmpty ? L("Choose a different filter.", "试试其他筛选条件。")
+                     : L("Try a different search.", "试试其他关键词。"))
+                    .foregroundStyle(Ink.muted)
+            } actions: {
+                if !model.query.isEmpty {
+                    Button(L("Clear search", "清除搜索")) { model.query = "" }
+                        .buttonStyle(.plain).foregroundStyle(Ink.orange)
+                } else if !empty {
+                    Button(L("Show all", "显示全部")) { model.filter = .all }
+                        .buttonStyle(.plain).foregroundStyle(Ink.orange)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
@@ -471,32 +563,55 @@ struct Shelf: View {
         }.fixedSize()
     }
 
+    private var pasteLabel: String? {
+        if let id = model.queue.first { return queueHead?.id == id ? queueHead?.label : nil }
+        return model.selected.map { $0.kind.title + " · " + $0.source }
+    }
+
+    private var pasteHint: some View {
+        hint("Return", model.queue.isEmpty ? L("paste", "粘贴") : L("paste next", "粘贴队首"))
+    }
+
     private var footer: some View {
         HStack(spacing: 14) {
-            hint("Return", L("paste", "粘贴"))
-            hint("⌥ Return", L("paste as plain text", "纯文本粘贴"))
-            hint("Space", L("Quick Look", "预览"))
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 14) {
-                    hint("⌘ 1–9", L("quick paste", "快速粘贴"))
-                    if model.selected?.kind.isPicture == true { hint("⌘ E", L("annotate capture", "标注截图")) }
-                }
-                Text("⌘ 1–9").fontWeight(.medium)
-            }
-            Spacer(minLength: 4)
-            if !model.message.isEmpty { Text(model.message).lineLimit(1).foregroundStyle(Ink.muted) }
-            if let selected = model.selected {
-                Text(selected.kind.title + " · " + selected.source).lineLimit(1)
-            }
             if model.selection != nil || !model.queue.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) {
+                        pasteHint
+                        hint("⌥ Return", L("paste as plain text", "纯文本粘贴"))
+                        if let selected = model.selected {
+                            hint("Space", L("Quick Look", "预览"))
+                            hint("⌘ 1–9", L("quick paste", "快速粘贴"))
+                            if selected.kind.isPicture { hint("⌘ E", L("annotate capture", "标注截图")) }
+                        }
+                    }.fixedSize()
+                    HStack(spacing: 14) {
+                        pasteHint
+                        if model.selection != nil { hint("Space", L("Quick Look", "预览")) }
+                    }.fixedSize()
+                    pasteHint
+                    Color.clear.frame(width: 0)
+                }
+                Spacer(minLength: 4)
+                if !model.message.isEmpty { Text(model.message).fixedSize().foregroundStyle(Ink.muted) }
+                if let pasteLabel {
+                    Text(pasteLabel).lineLimit(1).frame(maxWidth: 200, alignment: .trailing)
+                        .fixedSize(horizontal: true, vertical: false).help(pasteLabel)
+                }
                 Button { if let item = model.next { model.act(.paste, item) } } label: {
                     HStack(spacing: 8) {
                         Text(model.queue.isEmpty ? L("Paste", "粘贴") : L("Paste next", "粘贴队首"))
                         Image(systemName: "return").font(.system(size: 11, weight: .semibold))
                     }.fixedSize()
-                }.buttonStyle(Primary())
+                }.buttonStyle(Primary()).fixedSize()
             }
         }.font(.system(size: 12)).frame(height: 30)
+            // The queue head may be outside the current search. Resolve it when it
+            // changes, never from body, since Browser.next also prunes deleted items.
+            .task(id: model.queue.first) {
+                guard !model.queue.isEmpty, let next = model.next else { queueHead = nil; return }
+                queueHead = (next.id, next.kind.title + " · " + next.source)
+            }
     }
 
     var body: some View {
