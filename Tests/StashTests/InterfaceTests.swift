@@ -324,6 +324,28 @@ struct InterfaceTests {
         #expect(state.dropFeedback(.accessibility) == nil)
     }
 
+    @Test func draggingAndRecheckingRenewEachPermissionIndependently() throws {
+        let state = PermissionState(preview: nil)
+        state.finishedDrop(.screen, accepted: false)
+        state.finishedDrop(.accessibility, accepted: true)
+        let accepted = try #require(state.dropFeedback(.accessibility))
+        for _ in 0..<179 { state.pollPermissions() }
+        #expect(state.dropFeedback(.screen) != nil)
+        state.finishedDrop(.accessibility, accepted: false)
+        state.pollPermissions()
+        #expect(state.dropFeedback(.screen) == nil)
+        let rejected = try #require(state.dropFeedback(.accessibility))
+        #expect(rejected != accepted)
+        for _ in 0..<178 { state.pollPermissions() }
+        state.recheck(.accessibility)
+        state.pollPermissions()
+        let waiting = try #require(state.dropFeedback(.accessibility))
+        #expect(waiting != rejected)
+        for _ in 0..<179 { state.pollPermissions() }
+        #expect(state.dropFeedback(.accessibility) == nil)
+        #expect(state.allowed.isEmpty)
+    }
+
     @Test func permissionDragOnlyExportsTheApplicationURL() throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

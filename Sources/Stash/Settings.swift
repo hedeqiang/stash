@@ -101,7 +101,8 @@ final class PermissionState: ObservableObject {
     @Published private(set) var requested = Set<AppPermission>()
     @Published var failedToOpen = false
     private enum Outcome { case accepted, rejected, stillOff }
-    @Published private var feedback: (kind: AppPermission, outcome: Outcome)?
+    @Published private var feedback: [AppPermission: Outcome] = [:]
+    private var remainingChecks: [AppPermission: Int] = [:]
     private var guiding: AppPermission?
     let appURL: URL?
     private let live: Bool
@@ -145,31 +146,31 @@ final class PermissionState: ObservableObject {
             }
         }
         if grants != allowed { allowed = grants }
-        if let feedback, grants.contains(feedback.kind) { self.feedback = nil }
-        if let guiding, grants.contains(guiding) { dismiss() }
+        for kind in grants where remainingChecks[kind] != nil { stopWatching(kind) }
     }
 
     func finishedDrop(_ kind: AppPermission, accepted: Bool) {
         guard kind.supportsAppDrop else { return }
         check()
         guard !allowed.contains(kind) else { return }
-        feedback = (kind, accepted ? .accepted : .rejected)
-        // The settings row can be dragged without first opening our floating guide.
-        if live, panel == nil { watch(kind) }
+        feedback[kind] = accepted ? .accepted : .rejected
+        watch(kind)
     }
 
     func recheck(_ kind: AppPermission) {
         check()
-        if !allowed.contains(kind) { feedback = (kind, .stillOff) }
+        guard kind.supportsAppDrop, !allowed.contains(kind) else { return }
+        feedback[kind] = .stillOff
+        watch(kind)
     }
 
     func dropFeedback(_ kind: AppPermission) -> String? {
-        guard let feedback, feedback.kind == kind, !allowed.contains(kind) else { return nil }
-        if feedback.outcome == .stillOff {
+        guard let outcome = feedback[kind], !allowed.contains(kind) else { return nil }
+        if outcome == .stillOff {
             return L("Access is still off. Turn on Stash and reopen the app if macOS asks.",
                      "仍未授权。请打开 Stash 的开关，如系统提示，请退出并重新打开应用。")
         }
-        if feedback.outcome == .accepted {
+        if outcome == .accepted {
             return L("Drop received. Turn on Stash in the list. If it’s missing, use + to add it.",
                      "已接收拖放。请在列表中打开 Stash 的开关，找不到时点 ＋ 添加。")
         }
@@ -198,7 +199,7 @@ final class PermissionState: ObservableObject {
 
     func open(_ kind: AppPermission) {
         guard live else { return }
-        dismiss()
+        closeGuide()
         check()
         let screen = FloatingPanel.screen
         failedToOpen = !NSWorkspace.shared.open(kind.settingsURL)
@@ -212,30 +213,55 @@ final class PermissionState: ObservableObject {
         helper.title = kind.title
         helper.orderFrontRegardless()
         panel = helper
+        guiding = kind
         watch(kind)
     }
 
+    // One timer checks both rows. A drag or a retry gets its own full three
+    // minutes, even if the floating guide was about to time out.
     private func watch(_ kind: AppPermission) {
-        refresh?.cancel()
-        guiding = kind
+        if let guiding, guiding != kind { closeGuide() }
+        remainingChecks[kind] = 180
+        guard live, refresh == nil else { return }
         refresh = Task { [weak self] in
-            for _ in 0..<180 {
+            while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
-                self.check()
-                if self.allowed.contains(kind) { return }
+                self.pollPermissions()
             }
-            self?.dismiss()
         }
+    }
+
+    func pollPermissions() {
+        check()
+        for (kind, remaining) in remainingChecks {
+            if remaining <= 1 { stopWatching(kind) }
+            else { remainingChecks[kind] = remaining - 1 }
+        }
+    }
+
+    private func stopWatching(_ kind: AppPermission) {
+        remainingChecks[kind] = nil
+        feedback[kind] = nil
+        if guiding == kind { closeGuide() }
+        if remainingChecks.isEmpty {
+            refresh?.cancel()
+            refresh = nil
+        }
+    }
+
+    private func closeGuide() {
+        guiding = nil
+        panel?.orderOut(nil)
+        panel = nil
     }
 
     func dismiss() {
         refresh?.cancel()
         refresh = nil
-        guiding = nil
-        feedback = nil
-        panel?.orderOut(nil)
-        panel = nil
+        remainingChecks.removeAll()
+        feedback.removeAll()
+        closeGuide()
     }
 }
 
