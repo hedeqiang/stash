@@ -248,6 +248,30 @@ struct RecordingTests {
         #expect(clock.position(t(9)) == t(3))
     }
 
+    @Test func shortcutRefreshLeavesRoomForDelayedScreenDelivery() async throws {
+        let encoder = try await MovieEncoder.prepare(size: .init(width: 320, height: 180), options: .init()) {
+            Issue.record("Overlay timing test failed: \($0)")
+        }
+        defer { try? FileManager.default.removeItem(at: encoder.file) }
+        let image = try pixelBuffer(red: false)
+        func t(_ ms: Int64) -> CMTime { CMTime(value: ms, timescale: 1000) }
+        encoder.queue.sync { encoder.acceptScreen(image, at: t(1000), receivedAt: t(1010)) }
+        encoder.showShortcut("⌘ C", at: t(1020))
+        encoder.queue.sync {
+            encoder.refreshOverlays(at: t(1040))
+            encoder.acceptScreen(image, at: t(1034), receivedAt: t(1045))
+            encoder.refreshOverlays(at: t(1200))
+            // After a genuine idle gap a refresh may already be on disk. A new
+            // screen sample captured just before the refresh must still appear.
+            encoder.acceptScreen(image, at: t(1199), receivedAt: t(1210))
+            encoder.acceptScreen(image, at: t(1199), receivedAt: t(1220)) // Still a duplicate.
+        }
+        let recorded = try await encoder.finish(at: t(1300))
+        #expect(recorded.quality.screen.written == 3)
+        #expect(recorded.quality.screen.invalidTime == 1)
+        #expect(recorded.quality.refresh.written == 1)
+    }
+
     @Test func pauseUsesOneTimeline() {
         func t(_ value: Int64) -> CMTime { CMTime(value: value, timescale: 1) }
         var clock = RecordingClock()

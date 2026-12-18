@@ -117,7 +117,7 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
     private var overlays = VideoOverlays()
     private var lastFrame: CVPixelBuffer?
     private var previous: CMTime?
-    private var lastScreenTime: CMTime?
+    private var lastScreenActivity: CMTime?
     private var lastInputPosition: CMTime?
     private var requestedAt: CMTime?
     private var quality = RecordingQuality()
@@ -262,14 +262,26 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
             quality.longestInputGap = max(quality.longestInputGap ?? 0, (position - lastInputPosition).seconds)
         }
         lastInputPosition = position
-        lastScreenTime = timestamp
+        let delivered = arrival.flatMap { $0.isNumeric && $0 >= timestamp ? $0 : nil }
+        lastScreenActivity = delivered ?? timestamp
         lastFrame = frame
-        let result = draw(at: timestamp)
+        // A camera or shortcut update may already occupy the capture timestamp.
+        // This screen sample passed the independent source-order check above.
+        // Show it at delivery rather than dropping it or rewriting earlier video.
+        let presentation: CMTime
+        if let previous, position <= previous, let delivered {
+            presentation = delivered
+        } else {
+            presentation = timestamp
+        }
+        let result = draw(at: presentation)
         quality.screen.record(result)
     }
 
     func refreshOverlays(at now: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) {
-        guard !timeline.isPaused, !stopped, let lastScreenTime, now - lastScreenTime > interval,
+        // ScreenCaptureKit delivers complete frames after their presentation
+        // timestamps. Wait for two quiet frame intervals before refreshing a still.
+        guard !timeline.isPaused, !stopped, let lastScreenActivity, now - lastScreenActivity > interval + interval,
               overlays.hasBadge || overlays.camera != nil else { return }
         let result = draw(at: now)
         quality.refresh.record(result)
