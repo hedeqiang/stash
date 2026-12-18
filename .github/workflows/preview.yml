@@ -19,7 +19,7 @@ concurrency:
 jobs:
   preview:
     if: github.repository == 'hedeqiang/stash' && github.ref == 'refs/heads/main'
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 40
     environment: preview
     permissions:
