@@ -123,6 +123,88 @@ struct KeyboardTests {
         #expect(try !f.key(kVK_Return))
     }
 
+    @Test func pasteRechecksDestinationSelectionAndClipboardAtEveryHandoff() async {
+        var focus: PasteDelivery.Focus = .elsewhere
+        var activations = 0, sends = 0, checks = 0, ticks = 0
+        var trusted = true, unchanged = true
+        var selectionValid: () -> Bool = { true }
+        let delivery = PasteDelivery(
+            focus: { focus }, unchanged: { unchanged }, allowed: { trusted },
+            validate: { checks += 1; return selectionValid() },
+            activate: { activations += 1 },
+            send: { sends += 1; return true })
+        #expect(await delivery.perform(wait: {}) == .targetChanged)
+        #expect(activations == 0 && sends == 0 && checks == 0)
+        focus = .stash
+        selectionValid = { false }
+        #expect(await delivery.perform(wait: {}) == .targetChanged)
+        #expect(activations == 0)
+        selectionValid = { true }
+        #expect(await delivery.perform { ticks += 1 } == .targetChanged)
+        #expect(ticks == 16 && activations == 1 && sends == 0)
+        #expect(await delivery.perform { focus = .elsewhere } == .targetChanged)
+        focus = .destination
+        #expect(await delivery.perform { trusted = false } == .unavailable)
+        trusted = true
+        #expect(await delivery.perform { unchanged = false } == .contentChanged)
+        unchanged = true
+        #expect(await delivery.perform { focus = .stash } == .targetChanged)
+        #expect(activations == 2 && sends == 0)
+        focus = .destination
+        #expect(await delivery.perform { selectionValid = { false } } == .targetChanged)
+        checks = 0
+        selectionValid = { if checks == 2 { focus = .elsewhere }; return true }
+        #expect(await delivery.perform(wait: {}) == .targetChanged)
+        #expect(checks == 2 && sends == 0 && activations == 2)
+        selectionValid = { true }
+        focus = .stash
+        ticks = 0
+        #expect(await delivery.perform {
+            ticks += 1
+            if ticks == 3 { focus = .destination }
+        } == .sent)
+        #expect(sends == 1 && activations == 3 && ticks == 3)
+    }
+
+    @Test func delayedPastePreservesQueueAndNeverOverwritesTheNextCopy() async throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let app = f.app
+        let model = try #require(app.model)
+        let first = model.items[0], second = model.items[1]
+        model.enqueue(first)
+        model.enqueue(second)
+        let board = app.clipboard.board
+        #expect(board.name != .general)
+        var sends = 0
+        func request() -> PasteDelivery {
+            let stamp = board.changeCount
+            return PasteDelivery(focus: { .destination }, unchanged: { board.changeCount == stamp },
+                                 allowed: { true }, validate: { true }, activate: { Issue.record("Unexpected activation") },
+                                 send: { sends += 1; return true })
+        }
+        #expect(app.clipboard.write(first, url: app.store.url(first), plain: true))
+        app.deliver(request(), entry: first, consumeQueue: true)
+        app.handle(.paste, item: second)
+        #expect(board.string(forType: .string) == first.text)
+        board.clearContents()
+        board.setString("a new copy", forType: .string)
+        await app.pendingPaste?.value
+        #expect(sends == 0 && app.pendingPaste == nil)
+        #expect(model.queue == [first.id, second.id])
+        #expect(try app.store.item(first.id)?.pastes == 0)
+        #expect(board.string(forType: .string) == "a new copy")
+        #expect(app.clipboard.write(first, url: app.store.url(first), plain: true))
+        app.deliver(request(), entry: first, consumeQueue: true)
+        await app.pendingPaste?.value
+        #expect(sends == 1 && model.queue == [second.id])
+        #expect(try app.store.item(first.id)?.pastes == 1)
+        #expect(app.clipboard.write(second, url: app.store.url(second), plain: true))
+        app.deliver(request(), entry: second, consumeQueue: false)
+        await app.pendingPaste?.value
+        #expect(sends == 2 && model.queue == [second.id])
+    }
+
     @Test func libraryGridMovesByRowAndShiftExtendsFromTheAnchor() throws {
         let f = try Fixture()
         defer { f.close() }

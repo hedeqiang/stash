@@ -22,6 +22,7 @@ final class TranslationResult {
     @ObservationIgnored private var generation = UUID()
 
     func run(_ request: TranslationRequest, preferences: TranslationPreferences, provider: String,
+             sourceAllowed: @escaping @MainActor () -> Bool = { true },
              onSuccess: @escaping (String, String) -> Void) {
         reset()
         pending = true
@@ -31,18 +32,19 @@ final class TranslationResult {
             defer { if id == generation { pending = false } }
             // Another UI event may close the panel or change the configured service
             // before this task first runs. Check again before reading the key or sending text.
-            guard !Task.isCancelled, generation == id else { return }
+            guard !Task.isCancelled, generation == id, sourceAllowed() else { return }
             guard let approved, preferences.choices.contains(approved), !preferences.needsConsent(approved) else {
                 failure = localized("Service settings changed. Try again.", "服务配置已更改，请重试。")
                 return
             }
             let append: @MainActor (String) -> Void = { [weak self] chunk in
-                guard let self, self.generation == id, self.pending, !Task.isCancelled else { return }
+                guard let self, self.generation == id, self.pending, !Task.isCancelled, sourceAllowed() else { return }
                 self.text += chunk
             }
             do {
                 do {
                     let engine = try preferences.engine(id: provider, system: local)
+                    guard id == generation, !Task.isCancelled, sourceAllowed() else { return }
                     requestedDestination = approved.destination
                     try await engine.translate(request) { [weak self] chunk in
                         if self?.fallback == false { append(chunk) }
@@ -50,17 +52,18 @@ final class TranslationResult {
                     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationFailure.empty }
                 } catch {
                     try Task.checkCancellation()
+                    guard id == generation, sourceAllowed() else { return }
                     guard provider != "apple", preferences.options.fallback else { throw error }
                     fallback = true
                     text = ""
                     try await local.translate(request, receive: append)
                 }
                 try Task.checkCancellation()
-                guard id == generation else { return }
+                guard id == generation, sourceAllowed() else { return }
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationFailure.empty }
                 complete = true
                 onTranslated()
-                if preferences.options.save { onSuccess(request.text, text) }
+                if id == generation, preferences.options.save, sourceAllowed() { onSuccess(request.text, text) }
             } catch {
                 guard id == generation, !Task.isCancelled else { return }
                 text = ""
@@ -111,6 +114,7 @@ final class TranslationWorkspace {
     var consent: TranslationPreferences.Choice?
     private(set) var usedOtherService = false
     private let onSave: (String, String) -> Void
+    @ObservationIgnored var sourceAllowed: () -> Bool = { true }
     @ObservationIgnored private var speech: AVSpeechSynthesizer?
 
     init(preferences: TranslationPreferences, text: String, isSelection: Bool, local: TranslationEngine? = nil,
@@ -128,6 +132,18 @@ final class TranslationWorkspace {
 
     var detected: String { source.isEmpty ? automaticLanguage : source }
     var pending: Bool { result.pending || comparison.pending }
+
+    /// The original application may have been added to the ignore list while
+    /// the panel was waiting for consent, a service response or a language pack.
+    func checkSource() -> Bool {
+        guard !sourceAllowed() else { return true }
+        reset()
+        sourceText = ""
+        editing = true
+        notice = SelectionFailure.ignored.localizedDescription
+        sourceAllowed = { true } // A new, explicitly typed draft carries no selection.
+        return false
+    }
 
     var localStatus: String {
         if usedOtherService {
@@ -148,7 +164,7 @@ final class TranslationWorkspace {
     /// The first Return submits the draft. Only a later, deliberate Return
     /// can paste a completed result. Never let Return approve a destination.
     func submit(paste: (String) -> Void) {
-        guard !pending, consent == nil else { return }
+        guard checkSource(), !pending, consent == nil else { return }
         if result.complete, !editing {
             paste(result.text)
         } else if !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -157,6 +173,7 @@ final class TranslationWorkspace {
     }
 
     func request() {
+        guard checkSource() else { return }
         reset()
         guard !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             editing = true
@@ -179,14 +196,15 @@ final class TranslationWorkspace {
         let custom = options.prompts[mode.rawValue] ?? ""
         let instruction = custom.isEmpty ? mode.instruction : custom
         let request = TranslationRequest(text: sourceText, source: detected, target: destination, prompt: instruction)
-        result.run(request, preferences: preferences, provider: provider, onSuccess: onSave)
+        let allowed = { @MainActor [weak self] in self?.checkSource() == true }
+        result.run(request, preferences: preferences, provider: provider, sourceAllowed: allowed, onSuccess: onSave)
         if let compareWith {
-            comparison.run(request, preferences: preferences, provider: compareWith, onSuccess: onSave)
+            comparison.run(request, preferences: preferences, provider: compareWith, sourceAllowed: allowed, onSuccess: onSave)
         }
     }
 
     func allow(_ choice: TranslationPreferences.Choice) {
-        guard consent == choice, preferences.choices.contains(choice) else { return }
+        guard checkSource(), consent == choice, preferences.choices.contains(choice) else { return }
         preferences.approve(choice)
         request()
     }
@@ -213,11 +231,13 @@ final class TranslationWorkspace {
     }
 
     func save(_ text: String) {
+        guard checkSource() else { return }
         onSave(sourceText, text)
         notice = localized("Saved to Shelf", "已存入 Shelf")
     }
 
     func speak(_ text: String, language: String) {
+        guard checkSource() else { return }
         if let speech, speech.isSpeaking {
             speech.stopSpeaking(at: .immediate)
             return

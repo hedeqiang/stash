@@ -130,7 +130,11 @@ struct TranslationCard: View {
 
     @ViewBuilder private var actions: some View {
         if !workspace.editing {
-            Button(localized("Edit text", "编辑原文")) { workspace.reset(); workspace.editing = true }
+            Button(localized("Edit text", "编辑原文")) {
+                guard workspace.checkSource() else { return }
+                workspace.reset()
+                workspace.editing = true
+            }
             Button(localized("Read original or stop", "朗读原文或停止")) {
                 workspace.speak(workspace.sourceText, language: workspace.detected)
             }
@@ -251,7 +255,9 @@ struct TranslationCard: View {
                                        "需要先下载语言包，才能在本机翻译。"))
                             .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        Button(localized("Download…", "下载语言包…")) { system.requestDownload(job.id) }
+                        Button(localized("Download…", "下载语言包…")) {
+                            if workspace.checkSource() { system.requestDownload(job.id) }
+                        }
                             .buttonStyle(ServiceButton(prominent: true)).fixedSize()
                     }
                 } else if lane.pending && lane.text.isEmpty {
@@ -337,6 +343,7 @@ struct TranslationCard: View {
     private func name(_ id: String) -> String { choices.first { $0.id == id }?.name ?? id }
 
     private func copyResult(_ lane: TranslationResult) {
+        guard workspace.checkSource(), lane.complete else { return }
         copy(lane.text)
         workspace.notice = localized("Copied", "已复制")
     }

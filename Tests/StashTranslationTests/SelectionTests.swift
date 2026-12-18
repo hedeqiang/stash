@@ -134,3 +134,156 @@ import Testing
     #expect(board.string(forType: .string) == "original")
     #expect(suspended == [true, false, true, false])
 }
+
+@Test func selectionCopyRequiresAnActualSelectionAndCompatibleUTF16Length() {
+    let caret = TranslationFocus(field: 1, window: 2, range: NSRange(location: 5, length: 0), selectedText: nil)
+    #expect(!caret.permitsCopy)
+    #expect(!caret.matchesCopy("entire line"))
+    let selection = TranslationFocus(field: 1, window: 2, range: NSRange(location: 5, length: 3), selectedText: nil)
+    #expect(selection.permitsCopy)
+    #expect(selection.matchesCopy("中😀"))
+    #expect(!selection.matchesCopy("someone else's copy"))
+    #expect(!selection.canPaste(at: selection, replacing: "中😀"))
+    let unreported = TranslationFocus(field: 1, window: 2, range: nil, selectedText: nil)
+    #expect(unreported.permitsCopy)
+    #expect(!unreported.canPaste(at: unreported, replacing: "selection"))
+}
+
+@MainActor @Test func delayedReplacementRequiresTheOriginalSelectionAndLiveRequest() {
+    func position(_ field: Int = 1, _ window: Int = 2, _ start: Int = 8, _ text: String = "Hello") -> TranslationFocus<Int> {
+        TranslationFocus(field: field, window: window, range: NSRange(location: start, length: 5), selectedText: text)
+    }
+    let requests = TranslationRequests()
+    let original = position()
+    var current: TranslationFocus<Int>? = original
+    var ignored = false
+    var attempts = 0
+    let validate = requests.validator(focus: original, replacing: "Hello") {
+        attempts += 1
+        if ignored { throw SelectionFailure.ignored }
+        return current
+    }
+    #expect(validate())
+    for change in [position(7), position(1, 7), position(1, 2, 12), position(1, 2, 8, "World")] {
+        current = change
+        #expect(!validate())
+    }
+    current = nil
+    #expect(!validate())
+    current = original
+    ignored = true
+    #expect(!validate())
+    ignored = false
+    #expect(validate())
+    requests.invalidate()
+    let before = attempts
+    #expect(!validate())
+    #expect(attempts == before)
+}
+
+@MainActor @Test func inputPasteTracksTheCaretWithoutReadingSelectedText() {
+    let original = TranslationFocus(field: 1, window: 2, range: NSRange(location: 5, length: 0), selectedText: nil)
+    var current = original
+    let requests = TranslationRequests()
+    let valid = requests.validator(focus: original, replacing: nil) { current }
+    #expect(valid())
+    current = TranslationFocus(field: 1, window: 2, range: NSRange(location: 6, length: 0), selectedText: nil)
+    #expect(!valid())
+    let stale = requests.validator(focus: original, replacing: nil) {
+        requests.invalidate()
+        return original
+    }
+    #expect(!stale())
+}
+
+@MainActor @Test func selectionWaitsForClipboardDataAndRejectsMultipleChanges() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    board.clearContents()
+    board.setString("snapshot", forType: .string)
+    var states = [Bool]()
+    let reader = SelectionReader(ignored: { _ in false }, suspend: { states.append($0) })
+    let result = try await reader.copy(from: board, isActive: { true }) {
+        board.clearContents()
+        Task { @MainActor in board.setString("published after clear", forType: .string) }
+    }
+    #expect(result == "published after clear")
+    #expect(board.string(forType: .string) == "snapshot")
+    await #expect(throws: SelectionFailure.unavailable) {
+        try await reader.copy(from: board, isActive: { true }) {
+            board.clearContents()
+            board.setString("selection", forType: .string)
+            board.clearContents()
+            board.setString("newer unrelated copy", forType: .string)
+        }
+    }
+    #expect(board.string(forType: .string) == "newer unrelated copy")
+    #expect(states == [true, false, true, false])
+}
+
+@MainActor @Test func selectionRejectsFocusChangesBeforeAndAfterTemporaryCopy() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    board.clearContents()
+    board.setString("snapshot", forType: .string)
+    let reader = SelectionReader(ignored: { _ in false }, suspend: { _ in })
+    await #expect(throws: SelectionFailure.unavailable) {
+        try await reader.copy(from: board, isActive: { true }, validate: { false }) {
+            Issue.record("Focus changed before the copy")
+        }
+    }
+    var valid = true
+    await #expect(throws: SelectionFailure.unavailable) {
+        try await reader.copy(from: board, isActive: { true }, validate: { valid }) {
+            board.clearContents()
+            board.setString("late", forType: .string)
+            valid = false
+        }
+    }
+    #expect(board.string(forType: .string) == "snapshot")
+}
+
+@MainActor @Test func supersededSelectionRestoresBeforeTheNewestShortcutReads() async throws {
+    let requests = TranslationRequests()
+    var resume: CheckedContinuation<Void, Never>?
+    var events = [String]()
+    requests.read { current in
+        events.append("start")
+        await withCheckedContinuation { resume = $0 }
+        events.append("restored")
+        if current() { events.append("stale") }
+    }
+    for _ in 0..<80 where resume == nil { await Task.yield() }
+    let release = try #require(resume)
+    requests.read { _ in events.append("superseded") }
+    requests.read { current in
+        if current() { events.append("new") }
+    }
+    await Task.yield()
+    #expect(events == ["start"])
+    release.resume()
+    for _ in 0..<80 where events.last != "new" { await Task.yield() }
+    #expect(events == ["start", "restored", "new"])
+}
+
+@MainActor @Test func switchingAwayAndBackDuringCopyInvalidatesTheSelection() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    board.clearContents()
+    board.setString("snapshot", forType: .string)
+    let reader = SelectionReader(ignored: { _ in false }, suspend: { _ in })
+    var active = true
+    await #expect(throws: SelectionFailure.unavailable) {
+        try await reader.copy(from: board, expectedSource: "example.target", isActive: { active }) {
+            active = false
+            Task { @MainActor in
+                board.clearContents()
+                board.setString("stale", forType: .string)
+                board.setString("example.target", forType: .init("org.nspasteboard.source"))
+                active = true
+            }
+        }
+    }
+    #expect(active)
+    #expect(board.string(forType: .string) == "snapshot")
+}

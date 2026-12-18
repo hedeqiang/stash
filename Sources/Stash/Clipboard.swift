@@ -2,6 +2,50 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
+/// A Library window may have to yield focus back to the invoking application.
+/// A nonactivating Shelf must never reclaim focus from a third application.
+@MainActor
+struct PasteDelivery {
+    enum Focus { case stash, destination, elsewhere }
+    enum Outcome { case sent, contentChanged, targetChanged, unavailable }
+
+    let focus: () -> Focus
+    let unchanged: () -> Bool
+    let allowed: () -> Bool
+    let validate: @MainActor () -> Bool
+    let activate: () -> Void
+    let send: () -> Bool
+
+    func perform(wait: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(25)) }) async -> Outcome {
+        guard unchanged() else { return .contentChanged }
+        guard !Task.isCancelled, allowed() else { return .unavailable }
+        let origin = focus()
+        guard origin != .elsewhere, validate() else { return .targetChanged }
+        // Accessibility validation can take time. Check again before changing focus.
+        guard unchanged() else { return .contentChanged }
+        guard allowed(), !Task.isCancelled else { return .unavailable }
+        guard focus() == origin else { return .targetChanged }
+        if origin == .stash { activate() }
+        for _ in 0..<16 {
+            await wait()
+            guard unchanged() else { return .contentChanged }
+            guard !Task.isCancelled, allowed() else { return .unavailable }
+            switch focus() {
+            case .stash where origin == .stash: continue
+            case .stash: return .targetChanged
+            case .elsewhere: return .targetChanged
+            case .destination:
+                guard validate() else { return .targetChanged }
+                guard unchanged() else { return .contentChanged }
+                guard allowed(), !Task.isCancelled else { return .unavailable }
+                guard focus() == .destination else { return .targetChanged }
+                return send() ? .sent : .unavailable
+            }
+        }
+        return .targetChanged
+    }
+}
+
 private enum CopiedLink {
     static let name = NSPasteboard.PasteboardType("public.url-name")
     private static let webTitles = NSPasteboard.PasteboardType("WebURLsWithTitlesPboardType")

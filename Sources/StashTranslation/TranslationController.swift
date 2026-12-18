@@ -1,13 +1,45 @@
 import AppKit
 import SwiftUI
 
+/// A second shortcut supersedes the first, but its temporary copy must wait
+/// until the previous clipboard snapshot has been restored.
+@MainActor
+final class TranslationRequests {
+    private var generation = UUID()
+    private var selection: Task<Void, Never>?
+
+    func invalidate() { generation = UUID() }
+
+    func read(_ action: @escaping (@escaping () -> Bool) async -> Void) {
+        invalidate()
+        let id = generation
+        let previous = selection
+        selection = Task { [weak self] in
+            await previous?.value
+            let current = { [weak self] in self?.generation == id }
+            guard current() else { return }
+            await action(current)
+        }
+    }
+
+    func validator<Field>(focus: TranslationFocus<Field>?, replacing source: String?,
+                          inspect: @escaping () throws -> TranslationFocus<Field>?) -> @MainActor () -> Bool {
+        let id = generation
+        return { [weak self] in
+            guard let self, generation == id, let focus, let current = try? inspect() else { return false }
+            return generation == id && focus.canPaste(at: current, replacing: source)
+        }
+    }
+}
+
 @MainActor
 public final class TranslationController: NSObject, NSWindowDelegate {
     public var isIgnored: (String) -> Bool = { _ in false }
     public var setCopySuspended: (Bool) -> Void = { _ in }
     public var onTranslated: () -> Void = {}
     public var onSave: (String, String) -> Void = { _, _ in }
-    public var onPaste: (String, NSRunningApplication?) -> Void = { _, _ in }
+    /// Recheck the destination before activation and immediately before posting ⌘V.
+    public var onPaste: (String, NSRunningApplication?, @escaping @MainActor () -> Bool) -> Void = { _, _, _ in }
     public var onCopy: (String) -> Void = { _ in }
     public var onManageServices: (() -> Void)?
     public var onTranslateScreen: (() -> Void)?
@@ -22,8 +54,10 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     private var engineMenu: EngineMenuState?
     private var dismissalMonitor: Any?
     private var workspace: TranslationWorkspace?
-    private var reading = false
-    private var presentation = UUID()
+    private let requests = TranslationRequests()
+    private var reader: SelectionReader {
+        SelectionReader(ignored: { [weak self] in self?.isIgnored($0) != false }, suspend: setCopySuspended)
+    }
 
     public override convenience init() { self.init(demo: false) }
 
@@ -60,29 +94,32 @@ public final class TranslationController: NSObject, NSWindowDelegate {
             present(SampleTranslation.source, target: nil, selection: true)
             return
         }
-        guard !reading, let app = NSWorkspace.shared.frontmostApplication else { return }
-        reading = true
-        let started = presentation
-        let reader = SelectionReader(ignored: isIgnored, suspend: setCopySuspended)
-        Task {
-            defer { reading = false }
-            guard presentation == started else { return }
+        close()
+        guard let app = NSWorkspace.shared.frontmostApplication else { requests.invalidate(); return }
+        requests.read { [weak self] current in
+            guard let self else { return }
             do {
-                let text = try await reader.read(from: app)
-                guard presentation == started, app.isActive, let id = app.bundleIdentifier, !isIgnored(id) else { return }
-                present(text, target: app, selection: true)
+                let selection = try await reader.read(from: app, current: current)
+                guard current(), app.isActive, let id = app.bundleIdentifier, !isIgnored(id) else { return }
+                present(selection.text, target: app, selection: true, focus: selection.focus)
             } catch {
-                guard presentation == started, app.isActive else { return }
+                guard current(), app.isActive else { return }
                 present("", target: app, selection: false, error: error.localizedDescription)
             }
         }
     }
 
     private func present(_ text: String, target: NSRunningApplication?, selection: Bool,
-                         screenshot: Bool = false, error: String? = nil) {
+                         screenshot: Bool = false, error: String? = nil, focus: SelectionReader.Focus? = nil) {
         close()
-        presentation = UUID()
+        requests.invalidate()
+        let originalFocus = selection || sample != nil ? focus : target.flatMap {
+            try? reader.focus(in: $0, includeSelection: false)
+        }
         let workspace = TranslationWorkspace(preferences: preferences, text: text, isSelection: selection, local: sample, onSave: onSave)
+        if selection, let id = target?.bundleIdentifier {
+            workspace.sourceAllowed = { [weak self] in self?.isIgnored(id) == false }
+        }
         workspace.result.onTranslated = onTranslated
         self.workspace = workspace
         workspace.notice = error
@@ -101,9 +138,15 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         panel.title = localized("Translation", "翻译")
         panel.handleKey = { [weak self] event in self?.handleKey(event) == true }
         let paste: (String) -> Void = { [weak self, weak workspace] output in
-            guard let self, let workspace, self.workspace === workspace else { return }
+            guard let self, let workspace, self.workspace === workspace, workspace.checkSource() else { return }
             self.close()
-            self.onPaste(output, target)
+            // Window teardown invalidates old work. Issue the paste token only
+            // afterwards, independent of the closed window and its workspace.
+            let validate = self.requests.validator(focus: originalFocus, replacing: selection ? text : nil) { [weak self] in
+                guard let self, let target else { return nil }
+                return try self.reader.focus(in: target, includeSelection: selection, expected: originalFocus)
+            }
+            self.onPaste(output, target, validate)
         }
         panel.submit = { [weak workspace] in workspace?.submit(paste: paste) }
         let host = NSHostingView(rootView: TranslationCard(
@@ -268,7 +311,8 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     }
 
     public func windowWillClose(_ notification: Notification) {
-        presentation = UUID()
+        guard let current = panel, notification.object as? NSWindow === current else { return }
+        requests.invalidate()
         dismissEngines()
         modeBar?.close()
         modeBar = nil

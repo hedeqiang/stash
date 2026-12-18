@@ -557,3 +557,58 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     try await task.value
     #expect(output == "Bonjour")
 }
+
+@MainActor @Test func ignoringASelectionOriginInvalidatesPendingConsentAndQueuedRequests() async throws {
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let plugin = SyntheticEngine()
+    let preferences = configured(plugin, suite: suite)
+    var allowed = true
+    let workspace = TranslationWorkspace(preferences: preferences, text: "Selection", isSelection: true) { _, _ in
+        Issue.record("Ignored selection should not be saved")
+    }
+    workspace.sourceAllowed = { allowed }
+    workspace.request()
+    let pending = try #require(workspace.consent)
+    allowed = false
+    workspace.allow(pending)
+    #expect(preferences.needsConsent(pending))
+    #expect(workspace.consent == nil)
+    #expect(workspace.editing && workspace.sourceText.isEmpty)
+    #expect(workspace.notice == SelectionFailure.ignored.localizedDescription)
+    allowed = true
+    preferences.options.ask = false
+    workspace.sourceText = "Second selection"
+    workspace.sourceAllowed = { allowed }
+    workspace.request()
+    allowed = false
+    for _ in 0..<80 where workspace.pending { await Task.yield() }
+    #expect(plugin.requests.isEmpty)
+    #expect(workspace.sourceText.isEmpty)
+    #expect(!workspace.pending)
+}
+
+@MainActor @Test func revocationDuringAStreamDropsBothTheTextAndAnyAutomaticSave() async throws {
+    final class RevokingEngine: TranslationEngine {
+        var allowed = true
+        func translate(_ request: TranslationRequest, receive: @escaping @MainActor (String) -> Void) async throws {
+            receive("early")
+            allowed = false
+            receive("late")
+        }
+    }
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let preferences = TranslationPreferences(defaults: UserDefaults(suiteName: suite)!)
+    let engine = RevokingEngine()
+    let workspace = TranslationWorkspace(preferences: preferences, text: "Selection", isSelection: true, local: engine) {
+        _, _ in Issue.record("Revoked selection should not be saved")
+    }
+    workspace.sourceAllowed = { engine.allowed }
+    workspace.request()
+    for _ in 0..<80 where workspace.pending { await Task.yield() }
+    #expect(!engine.allowed)
+    #expect(workspace.result.text.isEmpty && workspace.sourceText.isEmpty)
+    #expect(!workspace.result.complete)
+    workspace.submit { _ in Issue.record("Revoked selection should not be pasted") }
+}

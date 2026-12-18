@@ -55,9 +55,10 @@ extension App {
             if self?.demo == false { Diagnostics.record(.translation) }
         }
         translation.onCopy = { [weak self] in self?.writeText($0) }
-        translation.onPaste = { [weak self] text, target in
+        translation.onPaste = { [weak self] text, target, validate in
             guard let self else { return }
-            if self.writeText(text) { self.paste(to: target) }
+            guard self.pendingPaste == nil else { self.notifyPasteBusy(); return }
+            if self.writeText(text) { self.paste(to: target, validate: validate) }
         }
         if !demo { translation.onManageServices = { [weak self] in self?.showSettings(.translate) } }
     }
@@ -167,6 +168,10 @@ extension App {
     }
 
     func handle(_ action: ItemAction, item: Entry, consumeQueue: Bool = true) {
+        if (action == .paste || action == .plain) && pendingPaste != nil {
+            notifyPasteBusy()
+            return
+        }
         if action != .preview { panels.dismiss() }
         switch action {
         case .paste, .plain, .copy:
@@ -184,11 +189,11 @@ extension App {
                 return
             }
             if action == .copy { panels.notify(L("Copied", "已复制")); return }
-            if consumeQueue { model.queue.removeAll { $0 == item.id } }
             if model.transfer == .copy {
+                if consumeQueue { model.queue.removeAll { $0 == item.id } }
                 panels.notify(L("Copied · press ⌘V to paste", "已复制，按 ⌘V 粘贴"))
             } else {
-                paste(to: previous, entry: item)
+                paste(to: previous, entry: item, consumeQueue: consumeQueue)
             }
         case .edit: edit(item)
         case .save: savePicture(item, automatic: false)
@@ -223,28 +228,63 @@ extension App {
         }
     }
 
-    func paste(to target: NSRunningApplication?, entry: Entry? = nil) {
+    private func notifyPasteBusy() {
+        panels.notify(L("Still pasting the previous item", "正在粘贴上一条，请稍候"))
+    }
+
+    func paste(to target: NSRunningApplication?, entry: Entry? = nil, consumeQueue: Bool = false,
+               validate: @escaping @MainActor () -> Bool = { true }) {
         let fallback = L("Copied · press ⌘V to paste. Check Accessibility in Settings → Privacy.", "已复制，按 ⌘V 粘贴。可在设置 → 隐私中检查辅助功能权限。")
         guard !demo, AXIsProcessTrusted(), let target, !target.isTerminated,
-              target.processIdentifier != ProcessInfo.processInfo.processIdentifier else { panels.notify(fallback); return }
-        let stamp = clipboard.board.changeCount
-        if !target.isActive { _ = target.activate() }
-        Task {
-            for _ in 0..<16 {
-                try? await Task.sleep(for: .milliseconds(25))
-                if target.isActive { break }
+              target.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+            if consumeQueue, let entry { model.queue.removeAll { $0 == entry.id } }
+            panels.notify(fallback)
+            return
+        }
+        let board = clipboard.board
+        let stamp = board.changeCount
+        let delivery = PasteDelivery(
+            focus: {
+                guard let front = NSWorkspace.shared.frontmostApplication else { return .elsewhere }
+                if front.processIdentifier == ProcessInfo.processInfo.processIdentifier { return .stash }
+                return front.processIdentifier == target.processIdentifier && target.isActive ? .destination : .elsewhere
+            },
+            unchanged: { board.changeCount == stamp },
+            allowed: { !target.isTerminated && AXIsProcessTrusted() },
+            validate: validate,
+            activate: { _ = target.activate() },
+            send: {
+                guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
+                      let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false) else { return false }
+                down.flags = .maskCommand
+                up.flags = .maskCommand
+                down.postToPid(target.processIdentifier)
+                up.postToPid(target.processIdentifier)
+                return true
+            })
+        deliver(delivery, entry: entry, consumeQueue: consumeQueue)
+    }
+
+    func deliver(_ delivery: PasteDelivery, entry: Entry?, consumeQueue: Bool) {
+        guard pendingPaste == nil else { notifyPasteBusy(); return }
+        pendingPaste = Task { [weak self] in
+            let outcome = await delivery.perform()
+            guard let self else { return }
+            defer { pendingPaste = nil }
+            guard !Task.isCancelled else { return }
+            switch outcome {
+            case .sent:
+                if consumeQueue, let entry { model.queue.removeAll { $0 == entry.id } }
+                if !demo { Diagnostics.record(.paste) }
+                if let entry { model.modify(entry) { $0.pastes += 1 } }
+            case .targetChanged:
+                panels.notify(L("Input target changed. Check the destination before pressing ⌘V.",
+                                "原输入位置已变化或无法核对，请确认后按 ⌘V 粘贴。"))
+            case .contentChanged:
+                panels.notify(L("Clipboard changed. Paste cancelled.", "剪贴板已变化，已取消粘贴。"))
+            case .unavailable:
+                panels.notify(L("Automatic paste unavailable. Press ⌘V to paste.", "无法自动粘贴，请按 ⌘V 粘贴。"))
             }
-            guard target.isActive, foreground?.processIdentifier == target.processIdentifier,
-                  stamp == clipboard.board.changeCount,
-                  let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false)
-            else { panels.notify(fallback); return }
-            down.flags = .maskCommand
-            up.flags = .maskCommand
-            down.postToPid(target.processIdentifier)
-            up.postToPid(target.processIdentifier)
-            Diagnostics.record(.paste)
-            if let entry { model.modify(entry) { $0.pastes += 1 } }
         }
     }
 

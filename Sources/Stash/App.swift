@@ -30,6 +30,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let defaults = UserDefaults.standard
     var demo = CommandLine.arguments.contains("--demo")
     lazy var clipboard = Clipboard(board: demo ? .withUniqueName() : .general)
+    var pendingPaste: Task<Void, Never>?
     var store: History!
     var model: Browser!
     var previous: NSRunningApplication?
@@ -99,6 +100,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        pendingPaste?.cancel()
         timer?.invalidate()
         if let localEvents { NSEvent.removeMonitor(localEvents) }
         if let demoRoot { clipboard.board.releaseGlobally(); try? FileManager.default.removeItem(at: demoRoot) }

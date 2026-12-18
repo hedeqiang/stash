@@ -17,33 +17,102 @@ enum SelectionFailure: LocalizedError {
     }
 }
 
+/// Only selection translation reads text. Input and screenshot commands
+/// remember an insertion point without inspecting the field's contents.
+struct TranslationFocus<Element: Equatable> {
+    let field: Element
+    let window: Element?
+    let range: NSRange?
+    let selectedText: String?
+
+    func samePosition(as current: Self?) -> Bool {
+        guard let current else { return false }
+        return field == current.field && window == current.window && range == current.range
+    }
+
+    func canPaste(at current: Self?, replacing original: String?) -> Bool {
+        guard samePosition(as: current) else { return false }
+        guard let original else { return true }
+        // A copied selection the app cannot subsequently confirm is useful for
+        // translation, but not sufficient authority for a destructive replacement.
+        guard range?.length != 0, let selected = current?.selectedText else { return false }
+        return selected == original
+    }
+
+    var permitsCopy: Bool {
+        // Some editors implement ⌘C without a selection as "copy entire line".
+        range?.length != 0
+    }
+
+    func matchesCopy(_ text: String) -> Bool {
+        guard let range else { return true }
+        return range.length > 0 && range.length == text.utf16.count
+    }
+}
+
 @MainActor
 struct SelectionReader {
+    typealias Focus = TranslationFocus<AXUIElement>
+    struct Selection {
+        let text: String
+        let focus: Focus?
+    }
+
     let ignored: (String) -> Bool
     let suspend: (Bool) -> Void
 
-    func read(from app: NSRunningApplication) async throws -> String {
+    private func isFrontmost(_ app: NSRunningApplication) -> Bool {
+        !app.isTerminated && app.isActive &&
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
+    }
+
+    func focus(in app: NSRunningApplication, includeSelection: Bool, expected: Focus? = nil) throws -> Focus? {
         guard let id = app.bundleIdentifier, !ignored(id) else { throw SelectionFailure.ignored }
+        let pid = app.processIdentifier
+        guard !app.isTerminated, pid != ProcessInfo.processInfo.processIdentifier,
+              let active = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              active == pid || active == ProcessInfo.processInfo.processIdentifier else {
+            throw SelectionFailure.unavailable
+        }
         guard AXIsProcessTrusted() else { throw SelectionFailure.inaccessible }
-        guard app.isActive else { throw SelectionFailure.unavailable }
-        let element = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(element, 0.25)
-        if let focused = attribute(kAXFocusedUIElementAttribute, of: element),
-           CFGetTypeID(focused) == AXUIElementGetTypeID() {
-            let field = focused as! AXUIElement
-            AXUIElementSetMessagingTimeout(field, 0.25)
-            guard (attribute(kAXSubroleAttribute, of: field) as? String) != kAXSecureTextFieldSubrole else {
-                throw SelectionFailure.protected
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.12)
+        guard let field = element(kAXFocusedUIElementAttribute, of: root) else { return nil }
+        AXUIElementSetMessagingTimeout(field, 0.12)
+        guard (attribute(kAXSubroleAttribute, of: field) as? String) != kAXSecureTextFieldSubrole else {
+            throw SelectionFailure.protected
+        }
+        let window = element(kAXWindowAttribute, of: field) ?? element(kAXFocusedWindowAttribute, of: root)
+        var range: NSRange?
+        if let raw = attribute(kAXSelectedTextRangeAttribute, of: field), CFGetTypeID(raw) == AXValueGetTypeID() {
+            var value = CFRange()
+            if AXValueGetValue(raw as! AXValue, .cfRange, &value), value.location >= 0, value.length >= 0 {
+                range = NSRange(location: value.location, length: value.length)
             }
-            if let value = attribute(kAXSelectedTextAttribute, of: field) as? String,
-               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return value
-            }
+        }
+        let position = Focus(field: field, window: window, range: range, selectedText: nil)
+        guard expected?.samePosition(as: position) != false, !ignored(id) else { throw SelectionFailure.unavailable }
+        guard includeSelection, position.permitsCopy else { return position }
+        let selected = attribute(kAXSelectedTextAttribute, of: field) as? String
+        return Focus(field: field, window: window, range: range, selectedText: selected)
+    }
+
+    func read(from app: NSRunningApplication, current: () -> Bool) async throws -> Selection {
+        guard let id = app.bundleIdentifier, !ignored(id) else { throw SelectionFailure.ignored }
+        func active() -> Bool { isFrontmost(app) && !ignored(id) }
+        guard current(), active() else { throw SelectionFailure.unavailable }
+        let original = try focus(in: app, includeSelection: true)
+        guard current(), active(), original?.permitsCopy != false else { throw SelectionFailure.unavailable }
+        if let value = original?.selectedText, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return Selection(text: value, focus: original)
         }
 
         // Keep the application's selection intact until ⌘C is processed.
-        guard app.isActive, !ignored(id) else { throw SelectionFailure.ignored }
-        return try await copy(from: .general, expectedSource: id, isActive: { app.isActive && !ignored(id) }) {
+        let result = try await copy(from: .general, expectedSource: id, isActive: active, validate: {
+            guard current(), active() else { return false }
+            let now = try focus(in: app, includeSelection: false)
+            return original?.samePosition(as: now) ?? (now == nil)
+        }) {
             guard let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_C), keyDown: true),
                   let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_C), keyDown: false)
             else { return }
@@ -52,6 +121,13 @@ struct SelectionReader {
             down.postToPid(app.processIdentifier)
             up.postToPid(app.processIdentifier)
         }
+        guard current(), active(), original?.matchesCopy(result) != false else { throw SelectionFailure.unavailable }
+        return Selection(text: result, focus: original)
+    }
+
+    private func element(_ name: String, of parent: AXUIElement) -> AXUIElement? {
+        guard let value = attribute(name, of: parent), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
     }
 
     private func attribute(_ name: String, of element: AXUIElement) -> CFTypeRef? {
@@ -63,7 +139,8 @@ struct SelectionReader {
     /// Snapshot every representation of every item; skip the temporary copy entirely
     /// if an app marks the clipboard private or a promised value can't be materialized.
     func copy(from board: NSPasteboard, expectedSource: String? = nil,
-              isActive: () -> Bool, send: () -> Void) async throws -> String {
+              isActive: () -> Bool, validate: () throws -> Bool = { true }, send: () -> Void) async throws -> String {
+        guard isActive() else { throw SelectionFailure.unavailable }
         let initial = board.changeCount
         let items = try safeItems(on: board)
         let original = try items.map { item -> NSPasteboardItem in
@@ -75,17 +152,21 @@ struct SelectionReader {
             }
             return copy
         }
-        guard initial == board.changeCount, isActive() else { throw SelectionFailure.unavailable }
+        guard isActive(), try validate(), initial == board.changeCount, isActive() else { throw SelectionFailure.unavailable }
         try Task.checkCancellation()
         suspend(true)
         defer { suspend(false) }
         send()
+        var uninterrupted = true
         for _ in 0..<30 {
-            if initial != board.changeCount || Task.isCancelled { break }
+            if !isActive() { uninterrupted = false }
+            if Task.isCancelled { break }
+            // A writer can clear the pasteboard before publishing its items.
+            if initial != board.changeCount, board.pasteboardItems?.isEmpty == false { break }
             try? await Task.sleep(for: .milliseconds(20))
         }
         let copied = board.changeCount
-        guard initial != copied, let items = board.pasteboardItems else {
+        guard copied == initial &+ 1, let items = board.pasteboardItems else {
             try Task.checkCancellation()
             throw SelectionFailure.unavailable
         }
@@ -97,7 +178,7 @@ struct SelectionReader {
                 $0.string(forType: Self.sourceType)?.caseInsensitiveCompare(expectedSource) == .orderedSame
             }) else { throw SelectionFailure.unavailable }
         }
-        let active = isActive()
+        let active = uninterrupted && isActive()
         guard active || (expectedSource != nil && !attributed.isEmpty) else { throw SelectionFailure.unavailable }
         defer {
             if board.changeCount == copied {
@@ -106,7 +187,7 @@ struct SelectionReader {
             }
         }
         try Task.checkCancellation()
-        guard active, board.changeCount == copied,
+        guard active, items.count == 1, try validate(), board.changeCount == copied,
               let result = try safeItems(on: board).first?.string(forType: .string),
               !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               board.changeCount == copied, isActive() else { throw SelectionFailure.unavailable }
