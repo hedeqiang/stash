@@ -415,7 +415,8 @@ final class StatusChoices: ObservableObject {
             if !event.isARepeat { choose(.action(pair.key)) }
             return true
         }
-        if event.modifierFlags.intersection([.control, .option, .shift, .command]) == .command {
+        let modifiers = event.modifierFlags.intersection([.control, .option, .shift, .command])
+        if modifiers == .command {
             if let n = Int(event.charactersIgnoringModifiers ?? ""), (1...4).contains(n), n <= recent.count {
                 if !event.isARepeat { choose(.recent(recent[n - 1].id)) }
             } else if code == 43 { choose(.action(.settings)) }
@@ -427,9 +428,10 @@ final class StatusChoices: ObservableObject {
         let commands = main + tiles + history + footer
         switch code {
         case 36, 49, 76:
-            guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
+            guard modifiers.isEmpty else { return false }
             if !event.isARepeat, let highlight { choose(highlight) }
         case 48, 123...126:
+            guard modifiers.isEmpty || (code == 48 && modifiers == .shift) else { return false }
             let forward = code == 124 || code == 125 || (code == 48 && !event.modifierFlags.contains(.shift))
             if let highlight, var index = commands.firstIndex(of: highlight) {
                 if case .recent = highlight, code == 125 { index = main.count + tiles.count - 1 }
@@ -564,7 +566,7 @@ struct StatusSheet: View {
 
     private func tile(_ entry: Entry) -> some View {
         let command = StatusChoices.Command.recent(entry.id)
-        let selected = choices.highlight == command || (choices.highlight == nil && entry.id == choices.recent.first?.id)
+        let selected = choices.highlight == command
         return Button { choices.choose(command) } label: {
             Group {
                 if let image = images[entry.id] {
@@ -590,6 +592,7 @@ struct StatusSheet: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? Ink.orange : .clear, lineWidth: 1.5))
         }.onHover { hover(command, $0) }
             .help(entry.displayTitle).accessibilityLabel(choices.transfer.title() + " " + entry.displayTitle)
+            .accessibilityAddTraits(selected ? .isSelected : [])
             .id(command)
     }
 

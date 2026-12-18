@@ -104,6 +104,9 @@ struct KeyboardTests {
         defer { f.close() }
         let model = try #require(f.app.model)
         #expect(!f.window.isVisible)
+        #expect(try !f.key(kVK_RightArrow, [.control, .option]))
+        #expect(try !f.key(kVK_DownArrow, .option))
+        #expect(model.selected?.text == "One")
         #expect(try f.key(kVK_RightArrow))
         #expect(model.selected?.text == "Two")
         #expect(try f.key(kVK_LeftArrow))
@@ -329,6 +332,13 @@ struct KeyboardTests {
         inspector.isSelectable = true
         f.window.contentView = inspector
         try #require(f.window.makeFirstResponder(inspector))
+        inspector.string = "One\nTwo"
+        inspector.setSelectedRange(NSRange(location: 0, length: 3))
+        #expect(try !f.key(kVK_DownArrow, .shift))
+        #expect(try !f.key(kVK_UpArrow))
+        #expect(try !f.key(kVK_Return))
+        #expect(f.window.firstResponder === inspector)
+        #expect(inspector.selectedRange().length == 3)
         #expect(try !f.key(kVK_ANSI_R, .command, text: "r"))
         let search = NSHostingView(rootView: SearchBar(model: model, inLibrary: true))
         f.window.contentView = search
@@ -345,6 +355,9 @@ struct KeyboardTests {
         field.selectText(nil)
         let editor = try #require(f.window.firstResponder as? NSTextView)
         try #require(editor.isFieldEditor)
+        #expect(try !f.key(kVK_DownArrow, .option))
+        #expect(try !f.key(kVK_UpArrow, .shift))
+        #expect(f.window.firstResponder === editor)
         editor.setMarkedText("thr", selectedRange: NSRange(location: 3, length: 0),
                              replacementRange: NSRange(location: NSNotFound, length: 0))
         try #require(editor.hasMarkedText())

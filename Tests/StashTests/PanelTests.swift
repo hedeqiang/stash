@@ -233,6 +233,15 @@ struct PanelTests {
                                                      charactersIgnoringModifiers: text, isARepeat: repeated, keyCode: code))
             #expect(model.key(event))
         }
+        for code: UInt16 in [123, 124, 125, 126, 48] {
+            let voiceOver = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.control, .option],
+                timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: code))
+            #expect(!model.key(voiceOver))
+        }
+        #expect(model.highlight == nil)
+        try send(48, .shift)
+        #expect(model.highlight == .quit)
         try send(125)
         #expect(model.highlight == .action(.region))
         for command in model.main.dropFirst() {

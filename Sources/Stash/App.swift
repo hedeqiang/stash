@@ -448,6 +448,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if code == 12 { quit(); return true }
             return false
         }
+        // A selectable inspector is a text view too. Leave its selection
+        // and navigation with AppKit instead of moving the library cursor.
+        if let editor, !editor.isFieldEditor { return false }
         if code == 36 || code == 76 {
             guard modifiers.isEmpty || modifiers == .option else { return false }
             guard !event.isARepeat else { return true }
@@ -457,7 +460,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return true
         }
-        if editing && (code == 125 || code == 126) {
+        if editing && modifiers.isEmpty && (code == 125 || code == 126) {
             event.window?.makeFirstResponder(nil)
             model.move(code == 125 ? 1 : -1, vertical: library)
             return true
@@ -472,6 +475,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return true
         }
         if (123...126).contains(code) {
+            guard modifiers.isEmpty || (library && modifiers == .shift) else { return false }
             model.move(code == 123 || code == 126 ? -1 : 1, vertical: library && code >= 125,
                        extending: library && flags.contains(.shift))
             return true
