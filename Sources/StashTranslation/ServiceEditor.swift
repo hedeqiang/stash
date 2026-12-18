@@ -8,6 +8,8 @@ struct ServiceEditor: View {
     var modelLoader: ModelCatalog.Loader = { service, key in
         try await ModelEngine(service: service, key: key).models()
     }
+    /// A new, unsaved service as it was first shown. Untouched, it has no edits to lose.
+    var pristine: ModelService?
     let didFinish: (String) -> Void
     @ViewState private var secret = ""
     @ViewState private var eraseKey = false
@@ -37,7 +39,8 @@ struct ServiceEditor: View {
     @ViewState private var makeDefault = false
     @ViewState private var failed = false
     private typealias Style = TranslationStyle
-    private var changed: Bool { draft != stored || newKey != nil }
+    private var isNew: Bool { stored == nil }
+    private var changed: Bool { draft != (stored ?? pristine) || newKey != nil }
     private var valid: Bool {
         !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         catalog.canSave(draft, newKey: newKey) && (try? draft.endpoint()) != nil
@@ -52,8 +55,7 @@ struct ServiceEditor: View {
             Style.divider.frame(height: 1)
             ScrollView {
                 VStack(alignment: .leading, spacing: 13) {
-                    formRow(localized("Base URL", "接口地址"), hint: localized(
-                        "Change it to use a proxy or a regional endpoint.", "可改用代理或区域接口。")) {
+                    formRow(localized("Base URL", "接口地址"), hint: baseURLHint) {
                         TextField("https://example.com/v1", text: $draft.baseURL,
                                   prompt: Style.placeholder("https://example.com/v1")).textContentType(.URL)
                     } accessory: {
@@ -61,9 +63,9 @@ struct ServiceEditor: View {
                             icon("arrow.counterclockwise", localized("Reset URL", "重置地址")) { draft.baseURL = preset.baseURL }
                         }
                     }
-                    formRow(localized("API key", "密钥"), hint: localized(
+                    formRow(localized("API key", "密钥"), hint: keyHint ?? localized(
                         "Stored in your Mac’s Keychain. Never written to Stash’s database or logs.",
-                        "密钥保存在 Mac 钥匙串中，不写入 Stash 的数据库或日志。")) {
+                        "密钥保存在 Mac 钥匙串中，不写入 Stash 的数据库或日志。"), warning: keyHint != nil) {
                         HStack(spacing: 5) {
                             let placeholder = keyPlaceholder
                             if eraseKey {
@@ -106,9 +108,10 @@ struct ServiceEditor: View {
                     formRow(localized("Sends to", "发送至"), hint: localized(
                         "Model discovery sends no text. Translation sends the text, language pair and prompt.",
                         "获取模型不会发送原文。翻译时会发送原文、语言对和提示词。"), readOnly: true) {
-                        Text((try? draft.endpoint().host) ?? localized("Enter a valid URL", "请输入有效地址"))
+                        Text(sendsTo)
                             .font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
                             .help(draft.baseURL).textSelection(.enabled)
+                            .accessibilityValue(sendsTo)
                     } accessory: { EmptyView() }
                 }.padding(.horizontal, 20).padding(.vertical, 14)
             }
@@ -120,7 +123,7 @@ struct ServiceEditor: View {
                     Circle().fill(status.isEmpty ? Style.dim.opacity(0.55) : failed ? Style.warning : Style.ready)
                         .frame(width: 7, height: 7)
                 }
-                Text(status.isEmpty ? localized("Test sends “Hello” to check the key and model.", "测试会发送 “Hello” 检查密钥和模型。") : status)
+                Text(status.isEmpty ? idleStatus : status)
                     .font(.system(size: 12)).foregroundStyle(failed ? Style.warning : Style.muted)
                     .lineLimit(2).help(status)
                 Spacer(minLength: 0)
@@ -130,11 +133,18 @@ struct ServiceEditor: View {
                 if operation != nil {
                     Button(localized("Cancel", "取消")) { operation?.cancel() }.buttonStyle(ServiceButton())
                 } else {
-                    Button(localized("Test", "测试")) { testConnection() }.buttonStyle(ServiceButton())
-                        .disabled(!hasModel || catalog.loading || (try? draft.endpoint()) == nil)
-                    if changed {
-                        Button(localized("Save", "保存")) { requestSave(asDefault: false) }
-                            .buttonStyle(ServiceButton(prominent: true)).disabled(!valid)
+                    if isNew {
+                        // A new service is added only once it answers.
+                        Button(localized("Test and add", "测试并添加")) { testAndAdd() }
+                            .buttonStyle(ServiceButton(prominent: true))
+                            .disabled(catalog.loading || !canTestNew)
+                    } else {
+                        Button(localized("Test", "测试")) { testConnection() }.buttonStyle(ServiceButton())
+                            .disabled(!hasModel || catalog.loading || (try? draft.endpoint()) == nil)
+                        if changed {
+                            Button(localized("Save", "保存")) { requestSave(asDefault: false) }
+                                .buttonStyle(ServiceButton(prominent: true)).disabled(!valid)
+                        }
                     }
                 }
             }.padding(.horizontal, 20).frame(height: 50)
@@ -143,12 +153,19 @@ struct ServiceEditor: View {
         .tint(Style.emphasis)
         .onChange(of: changed, initial: true) { editsChanged(changed) }
         .onChange(of: draft.keyAccount) {
+            // Only a saved key is bound to an address. A key typed in this session
+            // stays in the field, and is saved for the address shown on save.
             eraseKey = false
-            editSecret("")
+            catalog.reset()
+            choosing = false
+            allowAlias = false
+            status = ""
+            failed = false
+            draft.model = unchanged && newKey == nil ? stored?.model ?? "" : ""
         }
         .onDisappear { operation?.cancel(); catalog.reset() }
         .alert(localized("Enable model translation?", "启用模型翻译？"), isPresented: $confirm) {
-            Button(localized("Enable and save", "启用并保存")) { save() }
+            Button(localized("Enable and save", "启用并保存")) { save(consented: true) }
             Button(localized("Cancel", "取消"), role: .cancel) {}
         } message: {
             Text(localized("When you translate with this service, your text, language pair and prompt are sent to ",
@@ -173,9 +190,16 @@ struct ServiceEditor: View {
                     let hint = localized("Name", "名称")
                     TextField(hint, text: $draft.name, prompt: Style.placeholder(hint))
                         .font(.system(size: 15, weight: .semibold))
-                    Picker(localized("Format", "格式"), selection: $draft.format) {
-                        ForEach(ModelService.Format.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.labelsHidden().fixedSize()
+                    if isNew {
+                        Picker(localized("Format", "格式"), selection: $draft.format) {
+                            ForEach(ModelService.Format.allCases, id: \.self) {
+                                Text(localized("\($0.rawValue)-compatible", "兼容 \($0.rawValue)")).tag($0)
+                            }
+                        }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                    } else {
+                        Text(localized("\(draft.format.rawValue)-compatible · added by you", "兼容 \(draft.format.rawValue) · 手动添加"))
+                            .font(.system(size: 12)).foregroundStyle(Style.muted)
+                    }
                 } else {
                     Text(draft.name).font(.system(size: 16, weight: .semibold))
                     Text(localized("\(draft.format.rawValue) format · preset", "\(draft.format.rawValue) 格式 · 预设"))
@@ -183,19 +207,25 @@ struct ServiceEditor: View {
                 }
             }.lineLimit(1)
             Spacer(minLength: 0)
-            if preferences.defaultID != draft.id {
+            if preferences.defaultID == draft.id {
+                Text(localized("Default service", "默认服务")).font(.system(size: 12)).foregroundStyle(Style.emphasis)
+            } else if !isNew {
                 Button(localized("Set as default", "设为默认")) { requestSave(asDefault: true) }
                     .buttonStyle(ServiceButton()).disabled(!valid || !hasModel)
             }
+            let show = localized("Show \(draft.name) in the translate window", "在翻译窗口中显示 \(draft.name)")
             Toggle(isOn: Binding(get: { draft.enabled }, set: { enabled in
                 draft.enabled = enabled
                 if !enabled, stored?.enabled == true {
                     preferences.disable(draft.id)
                     status = localized("Service disabled", "服务已关闭")
                     failed = false
+                } else if enabled, onlyEnabling {
+                    // Turning on a configured service is the whole edit. Ask once, then apply.
+                    requestSave(asDefault: false)
                 }
             })) { EmptyView() }
-                .accessibilityLabel(localized("Enable", "启用"))
+                .accessibilityLabel(show).help(show)
         }.padding(.horizontal, 20).frame(height: 66).disabled(operation != nil)
     }
 
@@ -226,13 +256,64 @@ struct ServiceEditor: View {
         }.buttonStyle(.plain).help(title).accessibilityLabel(title)
     }
 
+    /// The saved service differs from the draft only in being switched on.
+    private var onlyEnabling: Bool {
+        guard var current = stored, !current.model.isEmpty, newKey == nil else { return false }
+        current.enabled = true
+        return current == draft
+    }
+
+    private var baseURLHint: String {
+        guard let preset = draft.preset else {
+            return localized("The address of the compatible API, usually ending in /v1.", "兼容接口的地址，通常以 /v1 结尾。")
+        }
+        if preset.id == "ollama" && draft.isLocal {
+            return localized("The local Ollama server. Nothing leaves this Mac.", "本机的 Ollama 服务，内容不会离开这台 Mac。")
+        }
+        return localized("Change it to use a proxy or a regional endpoint.", "可改用代理或区域接口。")
+    }
+
+    /// A saved key belongs to the address it was saved for. Say so before it disappears.
+    private var keyHint: String? {
+        guard let stored, stored.keyAccount != draft.keyAccount, newKey == nil,
+              preferences.hasSavedKey(for: stored) != false else { return nil }
+        return localized("Changing the address removes the saved key. Enter the key for this address.",
+                         "更改地址会移除已保存的密钥。请输入此地址对应的密钥。")
+    }
+
+    private var sendsTo: String {
+        guard let host = try? draft.endpoint().host else { return localized("Enter a valid URL", "请输入有效地址") }
+        return draft.isLocal ? localized("Stays on this Mac", "仅在此 Mac 上") : host
+    }
+
+    private var idleStatus: String {
+        if isNew {
+            return localized("Test and add sends “Hello” to check the address, key and model.",
+                             "“测试并添加”会发送 “Hello” 检查地址、密钥和模型。")
+        }
+        return localized("Test sends “Hello” to check the key and model.", "测试会发送 “Hello” 检查密钥和模型。")
+    }
+
+    private var canTestNew: Bool {
+        !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (try? draft.endpoint()) != nil
+    }
+
+    /// Load the model list first when none is chosen. Once a model answers, add the service.
+    private func testAndAdd() {
+        guard hasModel else {
+            loadModels(open: true)
+            return
+        }
+        testConnection { requestSave(asDefault: false) }
+    }
+
     private func requestSave(asDefault: Bool) {
         makeDefault = asDefault
         if !(eraseKey && (!hasModel || ModelCatalog.requiresKey(draft))) && (draft.enabled || asDefault) && (!unchanged || stored?.enabled != true) { confirm = true }
         else { save() }
     }
 
-    private func save() {
+    private func save(consented: Bool = false) {
         guard valid else { return }
         do {
             var service = draft
@@ -242,6 +323,10 @@ struct ServiceEditor: View {
             service.model = service.model.trimmingCharacters(in: .whitespacesAndNewlines)
             try preferences.update(service, key: newKey)
             if makeDefault { preferences.options.provider = service.id }
+            // The user just agreed to send text here. Don't ask again in the translate window.
+            if consented, let choice = preferences.choices.first(where: { $0.id == service.id }) {
+                preferences.approve(choice)
+            }
             draft = service
             secret = ""
             showSecret = false
@@ -259,9 +344,14 @@ struct ServiceEditor: View {
         if preferences.hasSavedKey(for: draft) == nil {
             return localized("Leave blank to keep any saved key", "留空保留已有密钥")
         }
-        return ModelCatalog.requiresKey(draft)
-            ? localized("Paste an API key to load models", "粘贴 API 密钥，自动获取模型")
-            : localized("Optional for local or open endpoints", "本机或免密接口可留空")
+        if ModelCatalog.requiresKey(draft) {
+            return localized("Paste an API key to load models", "粘贴 API 密钥，自动获取模型")
+        }
+        // A proxy for a cloud preset usually still expects that provider's key.
+        if let preset = draft.preset, preset.id != "ollama", !draft.isLocal {
+            return localized("Enter the API key for this address", "输入此地址使用的 API 密钥")
+        }
+        return localized("Optional for local or open endpoints", "本机或免密接口可留空")
     }
 
     private var modelHint: String {
@@ -322,6 +412,8 @@ struct ServiceEditor: View {
                 .help(draft.model.isEmpty ? modelHint : draft.model)
                 .popover(isPresented: $choosing, arrowEdge: .bottom) {
                     ModelChoices(models: catalog.names, selected: draft.model, select: { name in
+                        // Picking the first model is the moment a service becomes usable.
+                        if (stored?.model ?? "").isEmpty && draft.model.isEmpty { draft.enabled = true }
                         draft.model = name
                         choosing = false
                         status = ""
@@ -366,7 +458,13 @@ struct ServiceEditor: View {
         }
     }
 
-    private func testConnection() {
+    static func connectedStatus(milliseconds: Int, output: String) -> String {
+        var line = output.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ")
+        if line.count > 40 { line = String(line.prefix(40)) + "…" }
+        return localized("Connected · \(milliseconds) ms · “Hello” → “\(line)”", "连接成功 · \(milliseconds) 毫秒 · “Hello” → “\(line)”")
+    }
+
+    private func testConnection(then succeeded: @escaping () -> Void = {}) {
         status = ""
         failed = false
         operation = Task {
@@ -375,10 +473,16 @@ struct ServiceEditor: View {
                 try Task.checkCancellation()
                 let key = try newKey ?? preferences.savedKey(for: draft)
                 let engine = ModelEngine(service: draft, key: key)
-                try await engine.translate(TranslationRequest(text: "Hello", source: "en", target: "zh-Hans")) { _ in }
+                var output = ""
+                let clock = ContinuousClock()
+                let start = clock.now
+                try await engine.translate(TranslationRequest(text: "Hello", source: "en", target: "zh-Hans")) { output += $0 }
+                let elapsed = start.duration(to: clock.now).components
                 try Task.checkCancellation()
                 catalog.recordTest(error: nil)
-                status = localized("Connected", "连接成功")
+                let milliseconds = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
+                status = Self.connectedStatus(milliseconds: milliseconds, output: output)
+                succeeded()
             } catch {
                 guard !Task.isCancelled else { return }
                 catalog.recordTest(error: error)

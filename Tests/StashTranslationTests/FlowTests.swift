@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import StashTranslation
 
@@ -191,4 +192,38 @@ private func preferences(_ engine: ScriptedEngine, suite: String) -> Translation
     #expect(pairs?.map(\.1) == ["一", "二"])
     #expect(TranslationCard.linePairs(source: "One\nTwo", result: "一二") == nil)
     #expect(TranslationCard.linePairs(source: "One", result: "一") == nil)
+}
+
+@MainActor @Test func anUntouchedNewServiceHasNoEditsToLose() async throws {
+    _ = NSApplication.shared
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let prefs = TranslationPreferences(defaults: UserDefaults(suiteName: suite)!,
+                                       keys: ServiceKeys(read: { _ in "" }, write: { _, _ in }))
+    let draft = ModelService(name: "Custom service", format: .openAI, baseURL: "", enabled: true)
+    var changes = [Bool]()
+    for pristine in [draft, nil] {
+        let view = ServiceEditor(preferences: prefs, draft: draft, editsChanged: { changes.append($0) },
+                                 pristine: pristine, didFinish: { _ in })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 520),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(30))
+        window.contentView = nil
+        window.close()
+        #expect(changes.last == (pristine == nil))
+    }
+}
+
+@Test func connectionTestReportsTimeAndOutput() {
+    let status = ServiceEditor.connectedStatus(milliseconds: 340, output: "你好\n")
+    #expect(status == "Connected · 340 ms · “Hello” → “你好”" || status == "连接成功 · 340 毫秒 · “Hello” → “你好”")
+    #expect(ServiceEditor.connectedStatus(milliseconds: 1, output: String(repeating: "a", count: 90)).contains("…"))
+}
+
+@Test func applePackListStartsWithTheConfiguredLanguages() {
+    #expect(TranslationSettings.packLanguages(preferred: "zh-Hans", reverse: "en") == ["zh-Hans", "en", "ja", "ko"])
+    #expect(TranslationSettings.packLanguages(preferred: "fr", reverse: "de").prefix(2) == ["fr", "de"])
 }
