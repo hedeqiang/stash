@@ -19,7 +19,8 @@ struct Viewport {
 
     init(_ composition: Composition, in bounds: CGRect, zoom: CGFloat, pan: CGSize) {
         let canvas = composition.size
-        let fit = max(0.001, min((bounds.width - 72) / canvas.width, (bounds.height - 80) / canvas.height))
+        let fit = max(0.001, min((bounds.width - min(172, bounds.width * 0.16)) / canvas.width,
+                                 (bounds.height - min(132, bounds.height * 0.18)) / canvas.height))
         scale = fit * (zoom > 0 ? zoom : 1)
         origin = CGPoint(x: bounds.midX - canvas.width * scale / 2 + pan.width,
                          y: bounds.midY - canvas.height * scale / 2 + pan.height)
@@ -89,7 +90,14 @@ final class MarkupCanvas: NSView {
         c.saveGState()
         c.translateBy(x: view.origin.x, y: view.origin.y)
         c.scaleBy(x: view.scale, y: view.scale)
-        Renderer(session.image, current).draw(in: c)
+        let render = Renderer(session.image, current)
+        if current.backdrop.paper != nil && current.backdrop.padding > 0 {
+            let radius = min(16 / view.scale, current.backdrop.padding)
+            c.addPath(CGPath(roundedRect: CGRect(origin: .zero, size: render.composition.size),
+                             cornerWidth: radius, cornerHeight: radius, transform: nil))
+            c.clip()
+        }
+        render.draw(in: c)
         c.restoreGState()
         if !session.suggestions.isEmpty {
             c.saveGState()
@@ -182,6 +190,10 @@ final class MarkupCanvas: NSView {
             }
             if layer.tool.isStroke && !snap, let previous = draft {
                 layer.points = previous.points
+            }
+            if layer.tool == .arrow, event.modifierFlags.contains(.control), !snap {
+                layer.points.append(CGPoint(x: (first.x + p.x) / 2 + dy * 0.23,
+                                            y: (first.y + p.y) / 2 - dx * 0.23))
             }
             layer.points.append(p)
             draft = layer

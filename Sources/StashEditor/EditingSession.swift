@@ -3,6 +3,9 @@ import SwiftUI
 @MainActor
 final class EditingSession: ObservableObject {
     let image: CGImage
+    let title: String
+    let onShare: (() -> Void)?
+    let onTranslate: (() -> Void)?
     private let onSave: (CGImage, Data) throws -> Void
     private var saved: Markup
     private var undoStack = [Markup]()
@@ -29,7 +32,12 @@ final class EditingSession: ObservableObject {
     private var messageTimer: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
 
-    init(image: CGImage, markup: Markup = Markup(), onSave: @escaping (CGImage, Data) throws -> Void) {
+    init(image: CGImage, markup: Markup = Markup(), title: String? = nil,
+         onShare: (() -> Void)? = nil, onTranslate: (() -> Void)? = nil,
+         onSave: @escaping (CGImage, Data) throws -> Void) {
+        self.title = title ?? L("Capture", "截图")
+        self.onShare = onShare
+        self.onTranslate = onTranslate
         self.image = image
         self.markup = markup
         self.saved = markup
@@ -180,7 +188,19 @@ final class EditingSession: ObservableObject {
         textLayer = nil
     }
 
-    func scan() {
+    var annotations: [Layer] { markup.layers.filter { $0.automatic != true } }
+    var autoBlurred: Bool { markup.layers.contains { $0.automatic == true && $0.visible } }
+
+    func toggleBlur() {
+        if autoBlurred {
+            if selected?.automatic == true { selection = nil }
+            edit { $0.layers.removeAll { $0.automatic == true } }
+        } else {
+            scan(autoBlur: true)
+        }
+    }
+
+    func scan(autoBlur: Bool = false) {
         guard !scanning else { return }
         scanning = true
         scanTask = Task { [weak self, image] in
@@ -197,7 +217,9 @@ final class EditingSession: ObservableObject {
                     self.renderer.composition.crop.intersects(rect) &&
                     !self.markup.layers.contains { $0.visible && $0.tool == .conceal && $0.box.contains(rect) }
                 }
-                if self.suggestions.isEmpty {
+                if autoBlur && !self.suggestions.isEmpty {
+                    self.coverSuggestions(blur: true)
+                } else if self.suggestions.isEmpty {
                     self.notify(L("No new matches. Check the image before sharing.", "未发现新匹配，分享前请人工复核。"))
                 }
             } catch {
@@ -213,12 +235,13 @@ final class EditingSession: ObservableObject {
         scanning = false
     }
 
-    func coverSuggestions() {
+    func coverSuggestions(blur: Bool = false) {
         let boxes = suggestions
         edit { doc in
             for rect in boxes {
                 let end = CGPoint(x: rect.maxX, y: rect.maxY)
-                doc.put(Layer(tool: .conceal, points: [rect.origin, end], ink: Ink(0x141414)))
+                doc.put(Layer(tool: blur ? .blur : .conceal, points: [rect.origin, end],
+                              ink: Ink(0x141414), automatic: blur ? true : nil))
             }
         }
         suggestions.removeAll()

@@ -52,10 +52,15 @@ struct Renderer {
         context.addPath(shape)
         context.clip()
         drawImage(original, in: CGRect(origin: .zero, size: original.pixelSize), context: context)
-        for layer in markup.layers where layer.visible && layer.tool != .crop {
-            context.saveGState()
-            drawLayer(layer, in: context)
-            context.restoreGState()
+        // Automatic detection runs on the source pixels. Keep its blur below handwritten
+        // labels and manual opaque redactions, even when detection was the last action.
+        for automatic in [true, false] {
+            for layer in markup.layers where layer.visible && layer.tool != .crop
+                    && (layer.automatic == true) == automatic {
+                context.saveGState()
+                drawLayer(layer, in: context)
+                context.restoreGState()
+            }
         }
     }
 
@@ -90,10 +95,12 @@ struct Renderer {
         case .ellipse:
             c.strokeEllipse(in: box)
         case .arrow:
-            let angle = atan2(b.y - a.y, b.x - a.x)
+            let tangent = layer.points.count == 3 ? layer.points[1] : a
+            let angle = atan2(b.y - tangent.y, b.x - tangent.x)
             let length = min(hypot(b.x - a.x, b.y - a.y) * 0.55, 10 + 3 * layer.width)
             c.move(to: a)
-            c.addLine(to: b)
+            if layer.points.count == 3 { c.addQuadCurve(to: b, control: tangent) }
+            else { c.addLine(to: b) }
             for delta in [-0.5, 0.5] {
                 c.move(to: b)
                 c.addLine(to: CGPoint(x: b.x - cos(angle + delta) * length, y: b.y - sin(angle + delta) * length))
@@ -135,7 +142,12 @@ struct Renderer {
         let natural = title.size(withAttributes: attributes(24))
         let factor = min(box.height * (numeric ? 0.62 : 0.75) / max(1, natural.height),
                          box.width * (numeric ? 0.72 : 0.9) / max(1, natural.width))
-        let attrs = attributes(max(1, 24 * factor))
+        // System fonts adjust their tracking at small sizes. Measure again at the
+        // intended point size so text keeps its padding after resizing the label.
+        let pointSize = max(1, 24 * factor)
+        let measured = title.size(withAttributes: attributes(pointSize))
+        let fit = min(1, box.width * (numeric ? 0.72 : 0.87) / max(1, measured.width))
+        let attrs = attributes(max(1, pointSize * fit))
         let size = title.size(withAttributes: attrs)
         c.clip(to: box)
         title.draw(at: CGPoint(x: box.midX - size.width / 2, y: box.midY - size.height / 2),

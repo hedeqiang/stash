@@ -27,10 +27,10 @@ enum Tool: String, Codable, CaseIterable, Identifiable {
         case .select: return "cursorarrow"
         case .arrow: return "arrow.up.right"
         case .rectangle: return "rectangle"
-        case .ellipse: return "circle"
-        case .text: return "textformat"
+        case .ellipse: return "oval"
+        case .text: return "textformat.size"
         case .pen: return "pencil.tip"
-        case .mosaic: return "square.grid.3x3.fill"
+        case .mosaic: return "square.grid.2x2"
         case .blur: return "drop"
         case .conceal: return "rectangle.fill"
         case .counter: return "1.circle"
@@ -76,8 +76,8 @@ struct Ink: Equatable, Codable, Hashable {
         let c = source.usingColorSpace(.sRGB) ?? .black
         rgb = Int(c.redComponent * 255) << 16 | Int(c.greenComponent * 255) << 8 | Int(c.blueComponent * 255)
     }
-    static let paints = [0xE95728, 0xFFBE21, 0x3D85FF, 0x29B581, 0xFFFFFF, 0x15161B].map(Ink.init)
-    static let papers = [0x383F4D, 0xE9E1D2, 0xCDE6DA, 0xEE916C, 0x1B1C21].map(Ink.init)
+    static let paints = [0xED632F, 0xFFBE21, 0x3D85FF, 0x29B581, 0xFFFFFF, 0x15161B].map(Ink.init)
+    static let papers = [0x3B4251, 0xE9E1D2, 0xCDE6DA, 0xEE916C, 0x1B1C21].map(Ink.init)
 }
 
 enum Shadow: String, Codable, CaseIterable {
@@ -120,8 +120,12 @@ struct Layer: Identifiable, Codable, Equatable {
     var width: CGFloat = 4
     var label: String = ""
     var visible = true
+    var automatic: Bool?
 
-    var title: String { label.isEmpty ? tool.name : tool.name + " · " + label }
+    var title: String {
+        if tool == .counter { return tool.name + " " + label }
+        return label.isEmpty ? tool.name : tool.name + " · " + label
+    }
 
     var box: CGRect {
         guard let first = points.first else { return .zero }
@@ -168,6 +172,7 @@ struct Markup: Codable, Equatable {
         guard Set(doc.layers.map(\.id)).count == doc.layers.count,
               doc.layers.allSatisfy({ layer in
                   layer.tool != .select && layer.points.count >= 2 && (1...96).contains(layer.width)
+                    && (layer.automatic != true || layer.tool == .blur)
                     && (layer.tool != .counter || (0..<Int.max).contains(Int(layer.label) ?? -1))
                     && layer.points.allSatisfy { abs($0.x) < 1_000_000 && abs($0.y) < 1_000_000 }
               }),
