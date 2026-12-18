@@ -1,8 +1,20 @@
 # Stash 发布手册
 
-本地运行 `Scripts/build.sh` 默认使用临时签名。这个产物用于开发验证。公开下载版由 [release.yml](../.github/workflows/release.yml) 在 macOS 上生成。缺少签名或公证凭据时，流程会停止，不会发布开发版本。
+本地运行 `Scripts/build.sh` 默认使用临时签名。这个产物用于开发验证。正式版由 [release.yml](../.github/workflows/release.yml) 在 macOS 上生成。缺少签名或公证凭据时，流程会停止，不会发布开发版本。
 
-## 发布前
+## 自签预览版
+
+[预览工作流](../.github/workflows/preview.yml) 在 GitHub 托管 Mac 上运行，只接受本仓库的 main 分支。GitHub Actions 的 preview 环境只允许 main 部署。两个加密 Secret 分别为 PREVIEW_P12_B64 和 PREVIEW_P12_PASSWORD。前者是加密 PKCS#12 的 Base64 编码，后者是独立生成的密码。仓库只包含 [公开证书](../Resources/PreviewSigning.pem)。更换证书时需同时更新两个 Secret、公钥证书和预览说明中的指纹。
+
+先运行验证任务，确认测试、双架构构建、证书比对、签名、权限、压缩包和 Cask 校验均通过。发布时把 publish 改为 true。发布任务会确保 main 仍指向受测提交。已发布的标签不可复用。
+
+```sh
+gh workflow run preview.yml --ref main -f tag=v0.1.0-beta.1 -f publish=false
+```
+
+GitHub 只在签名步骤将凭据传入临时钥匙串。预览包会标记为 prerelease，不占用 Latest。预览包没有 Apple 公证票据，不能用于确认 Developer ID、CloudKit、签名升级或 Gatekeeper 放行。分发说明见[预览版说明](PREVIEW.md)。
+
+## 正式发布前
 
 1. 用 `Scripts/test.sh` 和 `node --test Sources/StashShare/Worker/worker.test.mjs` 验证候选提交，再按 [路线图](ROADMAP.md) 检查对应阶段的真机、权限、性能和升级结果。
 2. 在 `Resources/Info.plist` 中设置三段数字形式的 `CFBundleShortVersionString`，递增 `CFBundleVersion`。标签包含前缀 `v`。预发布标签可以添加 `-alpha.1`、`-beta.1` 或 `-rc.1` 等后缀，数字部分须与应用版本匹配。
@@ -33,13 +45,11 @@ CloudKit 版还需为 `com.hedeqiang.stash` 启用 iCloud 与 CloudKit，关联 
 
 ## Homebrew
 
-所有版本都会生成带 SHA-256 的 [Homebrew Cask](https://docs.brew.sh/Cask-Cookbook)。默认只附在 Release 上，适合经审核后合入 `Casks/stash.rb`。若启用 `PUBLISH_HOMEBREW`，仓库需允许 Actions 在默认分支创建提交。保护规则阻止写入时，已发布的 Release 保留，可单独将其 `stash.rb` 作为变更提交审阅。
-
-首个稳定版 Cask 合入后，可将本仓库用作 [自定义 Tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap)。
+用户安装使用 [hedeqiang/homebrew-tap](https://github.com/hedeqiang/homebrew-tap)。将发布资产下载到单独目录，核对归档、证书与 Cask 的校验和，再将同一份 stash.rb 提交到该 Tap 的 Casks 目录。无需将跨仓库写入凭据交给构建任务。正式版工作流中的可选变量 PUBLISH_HOMEBREW 只控制本源码仓库内的 Cask 副本，不能替代独立 Tap 的更新。
 
 ```sh
-brew tap hedeqiang/stash https://github.com/hedeqiang/stash.git
-brew install --cask hedeqiang/stash/stash
+brew tap hedeqiang/tap
+brew install --cask hedeqiang/tap/stash
 ```
 
-升级时使用 `brew update` 和 `brew upgrade --cask hedeqiang/stash/stash`。
+升级前先运行 `brew update`，然后执行 `brew upgrade --cask hedeqiang/tap/stash`。

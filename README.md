@@ -11,7 +11,11 @@ Stash 是一款开源的 macOS 菜单栏工具。截图、录屏、剪贴板历�
 
 ## 开始使用
 
-当前为 **0.1.0 开发版**，面向 macOS 15 及以上版本。可以从源码构建。通过 Developer ID 签名和 Apple 公证的安装包将在 [GitHub Releases](https://github.com/hedeqiang/stash/releases) 提供。当前未发布 1.0 或 Homebrew 安装包。
+Stash 支持 macOS 15 及以上版本，包括 Apple 芯片和 Intel Mac。预览版使用项目自签证书，未经 Apple 公证，不包含 iCloud 权限。首次打开可能被系统拦截，请先核对签名和校验和，并阅读 [Apple 的安全说明](https://support.apple.com/zh-cn/102445)。无需安装证书。
+
+[查看 GitHub Releases](https://github.com/hedeqiang/stash/releases) · [预览版说明](Docs/PREVIEW.md)
+
+### 从源码构建
 
 在装有 Swift 6 和 macOS 15 或更新 SDK 的 Mac 上运行以下命令。
 
@@ -24,11 +28,11 @@ open dist/Stash.app
 
 也可以用 Xcode 打开 `Stash.xcodeproj`，选择 Stash 方案。构建脚本默认生成当前架构的本机临时签名应用，使用 `UNIVERSAL=1 Scripts/build.sh` 可生成同时含 arm64 和 x86_64 的版本。
 
-想先看示例，可在普通启动前运行 `dist/Stash.app/Contents/MacOS/Stash --demo`。演示使用临时资料库和示例条目，不监听系统剪贴板。退出后正常打开应用即可进入首次引导。
+想先看示例，可在普通启动前运行 `dist/Stash.app/Contents/MacOS/Stash --demo`。演示使用临时资料库、独立剪贴板和内置翻译样例。取词、截图、录屏及服务设置在演示模式中停用。退出后正常打开应用即可进入首次引导。
 
 ## 从截屏到粘贴
 
-1. 在右上角菜单栏点击取景框，选择「区域截图」。拖出选区，用方向键微调，按 Return 确认。常用截图组合键可能已由 macOS 占用，可在「设置 → 快捷键」更换。
+1. 在右上角菜单栏点击取景框，选择「区域截图」。右键点击可打开完整操作列表。拖出选区，用方向键微调，按 Return 确认。常用截图组合键可能已由 macOS 占用，可在「设置 → 快捷键」更换。
 2. 在截图快捷面板点铅笔标注。图层可重开修改。要分享包含敏感信息的截图，可用实色遮盖并检查最终导出图。
 3. 返回目标窗口，按 ⇧⌘V 选中图片，再按 Return 粘贴。未授权辅助功能时，Stash 会复制内容，回到目标应用按 ⌘V 即可。
 4. 多次复用的内容可以拖到固定板。要连续填写多个字段，可在 Shelf 打开队列，按顺序点选，再用 ⌥⌘V 逐条粘贴。
@@ -43,7 +47,11 @@ open dist/Stash.app
 
 ![Stash 图层标注编辑器](Docs/Media/Editor.png)
 
-[查看资料库](Docs/Media/Library.png) · [查看翻译浮窗](Docs/Media/Translation.png) · 演示图片和视频使用合成数据。
+![划词翻译浮窗](Docs/Media/Translation.png)
+
+[菜单栏](Docs/Media/Menu.png) · [区域截图](Docs/Media/Capture.png) · [截图快捷面板](Docs/Media/QuickActions.png) · [悬浮固定](Docs/Media/Pin.png) · [录屏](Docs/Media/Recording.png) · [资料库](Docs/Media/Library.png) · [翻译设置](Docs/Media/Settings-translate.png) · [双引擎对比](Docs/Media/TranslationCompare.png)
+
+图片和视频来自原生界面的离屏渲染。示例内容、翻译结果和屏幕背景均为合成数据。
 
 ## 隐私与权限
 
