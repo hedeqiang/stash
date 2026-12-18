@@ -21,14 +21,33 @@ class FloatingPanel: NSPanel {
         appearance = NSAppearance(named: .darkAqua)
     }
 
+    static var currentDisplay: NSScreen? {
+        NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+    }
+
     static var screen: CGRect {
-        (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)?.visibleFrame
-            ?? CGRect(x: 0, y: 0, width: 1280, height: 720)
+        currentDisplay?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1280, height: 720)
     }
 }
 
 @MainActor
 final class Panels {
+    struct ShelfPlacement {
+        let target: CGRect
+        let initial: CGRect
+        let animate: Bool
+
+        init(screen: CGRect, top: Bool, reduceMotion: Bool, asleep: Bool) {
+            let height = min(screen.height, 440)
+            target = CGRect(x: screen.minX, y: top ? screen.maxY - height : screen.minY,
+                            width: screen.width, height: height)
+            // AppKit may suspend the animation indefinitely on a sleeping
+            // display. Start fully opaque and in place when there is no motion.
+            animate = !reduceMotion && !asleep
+            initial = animate ? target.offsetBy(dx: 0, dy: top ? 34 : -34) : target
+        }
+    }
+
     let statusMenu = StatusPopup()
     var shortcutLabel: (Action) -> String? = { _ in nil }
     private var shelf: FloatingPanel?
@@ -60,20 +79,21 @@ final class Panels {
     func show(_ model: Browser) {
         statusMenu.dismiss()
         if showing { dismiss(); return }
-        let screen = FloatingPanel.screen
-        let shelf = prepareShelf(model, width: screen.width)
-        let top = UserDefaults.standard.bool(forKey: "shelfTop")
-        let height = min(screen.height, 440)
-        let target = CGRect(x: screen.minX, y: top ? screen.maxY - height : screen.minY, width: screen.width, height: height)
-        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        shelf.setFrame(animate ? target.offsetBy(dx: 0, dy: top ? 34 : -34) : target, display: false)
-        shelf.alphaValue = animate ? 0.3 : 1
+        let display = FloatingPanel.currentDisplay
+        let id = (display?.deviceDescription[.init("NSScreenNumber")] as? NSNumber)?.uint32Value
+        let placement = ShelfPlacement(screen: display?.visibleFrame ?? FloatingPanel.screen,
+                                       top: UserDefaults.standard.bool(forKey: "shelfTop"),
+                                       reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                                       asleep: id.map { CGDisplayIsAsleep($0) != 0 } ?? true)
+        let shelf = prepareShelf(model, width: placement.target.width)
+        shelf.setFrame(placement.initial, display: false)
+        shelf.alphaValue = placement.animate ? 0.3 : 1
         shelf.makeKeyAndOrderFront(nil)
         shelf.makeFirstResponder(nil)
-        if animate {
+        if placement.animate {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.115
-                shelf.animator().setFrame(target, display: true)
+                shelf.animator().setFrame(placement.target, display: true)
                 shelf.animator().alphaValue = 1
             }
         }

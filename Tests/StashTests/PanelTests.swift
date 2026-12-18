@@ -14,6 +14,22 @@ private final class PreviewKeyPanel: FloatingPanel {
 @MainActor
 @Suite(.serialized)
 struct PanelTests {
+    @Test func sleepingDisplaysAndReducedMotionUseTheFinalShelfPosition() {
+        let frame = CGRect(x: -1440, y: 65, width: 1440, height: 805)
+        for top in [true, false] {
+            let expected = CGRect(x: -1440, y: top ? 430 : 65, width: 1440, height: 440)
+            for (reduced, asleep) in [(true, false), (false, true), (true, true)] {
+                let layout = Panels.ShelfPlacement(screen: frame, top: top, reduceMotion: reduced, asleep: asleep)
+                #expect(!layout.animate && layout.initial == expected && layout.target == expected)
+            }
+            let live = Panels.ShelfPlacement(screen: frame, top: top, reduceMotion: false, asleep: false)
+            #expect(live.animate && live.target == expected)
+            #expect(live.initial == expected.offsetBy(dx: 0, dy: top ? 34 : -34))
+        }
+        let small = CGRect(x: 80, y: -300, width: 800, height: 300)
+        #expect(Panels.ShelfPlacement(screen: small, top: true, reduceMotion: false, asleep: true).initial == small)
+    }
+
     @Test func preparingShelfDoesNotShowTheWindowOrFetchLinks() async throws {
         _ = NSApplication.shared
         let id = UUID().uuidString
