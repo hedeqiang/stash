@@ -685,8 +685,9 @@ struct SettingsView: View {
                 ForEach(Page.allCases, id: \.self) { tab in
                     Button { session.select(tab) } label: {
                         VStack(spacing: 6) {
-                            Image(systemName: tab.icon).font(.system(size: 14))
-                            Text(tab.title).font(.system(size: 12))
+                            // Symbols differ in height. A fixed box keeps every label on one baseline.
+                            Image(systemName: tab.icon).font(.system(size: 14)).frame(width: 22, height: 18)
+                            Text(tab.title).font(.system(size: 12)).lineLimit(1)
                         }.frame(width: 92, height: 56).contentShape(Rectangle())
                             .foregroundStyle(page == tab ? Ink.text : Ink.muted)
                             .background(page == tab ? Ink.selected : .clear,
@@ -793,7 +794,7 @@ struct SettingsView: View {
                     Text(Action.pin.label).tag("pin")
                 }
                 Picker(L("Delay", "延时"), selection: $delay) {
-                    ForEach([0, 3, 5, 10], id: \.self) { Text("\($0) s").tag($0) }
+                    ForEach([0, 3, 5, 10], id: \.self) { Text(L("\($0) s", "\($0) 秒")).tag($0) }
                 }
                 Toggle(L("Include cursor", "包含光标"), isOn: $cursor)
                 Toggle(L("Window shadow", "窗口阴影"), isOn: $shadow)
@@ -805,7 +806,8 @@ struct SettingsView: View {
                 }.pickerStyle(.segmented)
                 Toggle(L("Retain 2× resolution", "保留 2× 分辨率"), isOn: $retina)
                 LabeledContent(L("Save location", "保存位置")) {
-                    Text(folder).lineLimit(1).truncationMode(.middle)
+                    Text((folder as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
+                        .help(folder)
                     Button(L("Choose…", "选择…")) {
                         let panel = NSOpenPanel()
                         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
