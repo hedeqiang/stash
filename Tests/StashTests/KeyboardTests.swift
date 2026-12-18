@@ -123,14 +123,21 @@ struct KeyboardTests {
         model.enqueue(items[1])
         model.enqueue(items[3])
         model.query = "One"
+        // An active queue must not override the Library inspector's Return action.
         #expect(try f.key(kVK_Return))
+        #expect(f.app.clipboard.board.data(forType: .rtf) != nil)
+        #expect(try f.key(kVK_Return, .option))
+        #expect(f.app.clipboard.board.string(forType: .string) == items[0].text)
+        #expect(model.queue.count == 3)
+        f.app.performAction(.pasteNext)
         #expect(f.app.clipboard.board.string(forType: .string) == items[2].text)
-        #expect(try f.key(kVK_ANSI_KeypadEnter))
+        f.app.performAction(.pasteNext)
         #expect(f.app.clipboard.board.string(forType: .string) == items[1].text)
-        #expect(try f.key(kVK_Return))
+        f.app.performAction(.pasteNext)
         #expect(model.queue == [items[3].id])
         #expect(f.app.clipboard.board.string(forType: .string) == items[1].text)
-        #expect(try f.key(kVK_Return, .option))
+        model.query = "Four"
+        #expect(try f.key(kVK_ANSI_KeypadEnter, .option))
         #expect(model.queue.isEmpty)
         #expect(f.app.clipboard.board.string(forType: .string) == "Text in picture")
     }

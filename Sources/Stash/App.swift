@@ -340,7 +340,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return false
         }
         if code == 36 || code == 76 {
-            if let entry = model.next { handle(flags.contains(.option) ? .plain : .paste, item: entry) }
+            // The library's inspector always promises to paste its visible selection.
+            if let entry = library ? model.selected : model.next {
+                handle(flags.contains(.option) ? .plain : .paste, item: entry)
+            }
             return true
         }
         if editing && (code == 125 || code == 126) {
