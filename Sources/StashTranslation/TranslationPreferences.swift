@@ -32,6 +32,18 @@ struct TranslationOptions: Codable {
     var prompts: [String: String] = [:]
     var approvedDestinations: [String: String]?
     var enabledPlugins: Set<String> = []
+    // Public account name -> whether a key was saved. A missing entry is
+    // unknown for legacy settings. Fresh presets intentionally start keyless.
+    var keyAccounts: [String: Bool]? = Dictionary(uniqueKeysWithValues: ModelService.presets.map {
+        ($0.keyAccount, false)
+    })
+}
+
+struct ServiceKeys {
+    let read: (String) throws -> String
+    let write: (String, String) throws -> Void
+
+    static let keychain = ServiceKeys(read: ModelKeychain.read, write: ModelKeychain.write)
 }
 
 struct TranslationPlugin: Identifiable {
@@ -51,6 +63,7 @@ final class TranslationPreferences {
 
     private static let storageKey = "Stash.Translation.Options.v1"
     private let defaults: UserDefaults
+    private let keys: ServiceKeys
     @ObservationIgnored private let workspaces = NSHashTable<TranslationWorkspace>.weakObjects()
     var options: TranslationOptions {
         didSet {
@@ -60,8 +73,9 @@ final class TranslationPreferences {
 
     var plugins: [TranslationPlugin] = []
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, keys: ServiceKeys = .keychain) {
         self.defaults = defaults
+        self.keys = keys
         if let data = defaults.data(forKey: Self.storageKey),
            let stored = try? JSONDecoder().decode(TranslationOptions.self, from: data) {
             self.options = stored
@@ -98,29 +112,67 @@ final class TranslationPreferences {
         if id == "apple" { return system }
         if let plugin = plugins.first(where: { $0.id == id }) { return plugin.engine }
         guard let service = options.services.first(where: { $0.id == id }) else { throw TranslationFailure.missingModel }
-        return ModelEngine(service: service, key: try ModelKeychain.read(service.keyAccount))
+        return ModelEngine(service: service, key: try savedKey(for: service))
+    }
+
+    /// The settings form can ask this without unlocking the Keychain.
+    func hasSavedKey(for service: ModelService) -> Bool? {
+        guard options.services.contains(where: { $0.id == service.id && $0.keyAccount == service.keyAccount })
+        else { return false }
+        return options.keyAccounts?[service.keyAccount]
+    }
+
+    func savedKey(for service: ModelService) throws -> String {
+        guard hasSavedKey(for: service) != false else { return "" }
+        return try keys.read(service.keyAccount)
     }
 
     func update(_ service: ModelService, key: String?) throws {
         let existing = options.services.first { $0.id == service.id }
         _ = try service.request(for: nil, key: key ?? "")
-        if let key { try ModelKeychain.write(key, for: service.keyAccount) }
+        var updated = options
+        var accounts = updated.keyAccounts ?? [:]
+        if let key, !key.isEmpty || hasSavedKey(for: service) != false {
+            try keys.write(key, service.keyAccount)
+        }
         if let existing, existing.keyAccount != service.keyAccount {
-            try ModelKeychain.write("", for: existing.keyAccount)
-            options.approvedDestinations?.removeValue(forKey: service.id)
+            if hasSavedKey(for: existing) != false {
+                do {
+                    try keys.write("", existing.keyAccount)
+                } catch {
+                    // Undo only the credential staged for this save. If even
+                    // cleanup is denied, the new account is still unbound.
+                    if let key, !key.isEmpty { try? keys.write("", service.keyAccount) }
+                    throw error
+                }
+            }
+            accounts.removeValue(forKey: existing.keyAccount)
+            updated.approvedDestinations?.removeValue(forKey: service.id)
         }
-        if let index = options.services.firstIndex(where: { $0.id == service.id }) {
-            options.services[index] = service
+        if key != nil || existing?.keyAccount != service.keyAccount {
+            accounts[service.keyAccount] = key?.isEmpty == false
+        }
+        updated.keyAccounts = accounts
+        if let index = updated.services.firstIndex(where: { $0.id == service.id }) {
+            updated.services[index] = service
         } else {
-            options.services.append(service)
+            updated.services.append(service)
         }
+        options = updated
         if !service.enabled { disable(service.id) }
     }
 
     func remove(_ service: ModelService) throws {
-        guard service.preset == nil else { return }
-        try ModelKeychain.write("", for: service.keyAccount)
-        options.services.removeAll { $0.id == service.id }
+        guard service.preset == nil,
+              options.services.contains(where: { $0.id == service.id && $0.keyAccount == service.keyAccount })
+        else { return }
+        var updated = options
+        if hasSavedKey(for: service) != false {
+            try keys.write("", service.keyAccount)
+        }
+        updated.keyAccounts?.removeValue(forKey: service.keyAccount)
+        updated.services.removeAll { $0.id == service.id }
+        options = updated
         disable(service.id)
     }
 
