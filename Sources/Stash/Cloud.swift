@@ -86,11 +86,33 @@ final class CloudLink: ObservableObject {
     private var timer: Timer?
     private var sync: ShelfSync?
     private var model: Browser?
+    private var preparation: Task<Void, Error>?
 
     func configure(_ model: Browser) {
+        guard sync == nil else { return }
         self.model = model
-        sync = ShelfSync(directory: model.store.root.appendingPathComponent("Sync"), containerIdentifier: "iCloud.com.hedeqiang.stash")
+        let directory = model.store.root.appendingPathComponent("Sync", isDirectory: true)
+        // A terminated process can leave upload chunks or downloaded originals, even
+        // when sync is later disabled. A new transfer must not race this cleanup.
+        preparation = Task.detached(priority: .utility) { try Self.removeStaleTransfers(in: directory) }
+        sync = ShelfSync(directory: directory, containerIdentifier: "iCloud.com.hedeqiang.stash")
         if UserDefaults.standard.bool(forKey: "syncEnabled") { enable(true) }
+    }
+
+    nonisolated static func removeStaleTransfers(in directory: URL) throws {
+        let files = FileManager.default
+        guard files.fileExists(atPath: directory.path) else { return }
+        guard try files.attributesOfItem(atPath: directory.path)[.type] as? FileAttributeType == .typeDirectory else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        var failure: Error?
+        for name in ["downloads", "uploads"] {
+            let stage = directory.appendingPathComponent(name)
+            guard files.fileExists(atPath: stage.path) else { continue }
+            do { try files.removeItem(at: stage) }
+            catch { failure = error }
+        }
+        if let failure { throw failure }
     }
 
     func enable(_ value: Bool) {
@@ -118,6 +140,8 @@ final class CloudLink: ObservableObject {
         job = Task {
             defer { active = false; model.reload() }
             do {
+                try await preparation?.value
+                try Task.checkCancellation()
                 let count = try await sync.synchronize(snapshot: { try model.store.snapshot() }, apply: { change in
                     try Task.checkCancellation()
                     try model.store.accept(change)
