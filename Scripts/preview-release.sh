@@ -41,21 +41,29 @@ case "$action" in
         printf '%s' "$PREVIEW_P12_B64" | base64 -D > "$scratch/preview.p12"
         unset PREVIEW_P12_B64
         password=$(openssl rand -hex 32)
+        echo 'Creating an isolated keychain for the hosted runner'
+        [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || fail 'Use an ephemeral GitHub-hosted Mac.'
         security create-keychain -p "$password" "$chain"
+        security list-keychains -d user -s "$chain"
         security set-keychain-settings -lut 1200 "$chain"
         security unlock-keychain -p "$password" "$chain"
+        echo 'Importing encrypted preview identity'
         security import "$scratch/preview.p12" -k "$chain" -f pkcs12 -P "$PREVIEW_P12_PASSWORD" -T /usr/bin/codesign
         unset PREVIEW_P12_PASSWORD
         rm "$scratch/preview.p12"
-        security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$chain" >/dev/null
+        echo 'Granting signing tools access to the imported key'
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$password" "$chain" >/dev/null
         unset password
         # codesign accepts an identity by its SHA-1 selector. The complete DER file is compared after signing.
         identity=$(shasum -a 1 "$scratch/pin.der" | cut -d ' ' -f 1 | tr 'a-f' 'A-F')
         umask 022
-        codesign --force --options runtime --timestamp=none --keychain "$chain" --sign "$identity" \
+        echo 'Checking public certificate identity against the checked-in pin'
+        security find-identity -p codesigning "$chain" | grep -F "$identity" || fail 'Preview key or certificate not found in signing keychain.'
+        echo 'Applying preview signature'
+        codesign --force --options runtime --timestamp=none --sign "$identity" \
             --preserve-metadata=entitlements "$app"
         verify "$app"
-        codesign -d --entitlements - "$app" > "$scratch/rights.plist"
+        codesign -d --entitlements - --xml "$app" > "$scratch/rights.plist"
         for right in camera audio-input; do
             test "$(/usr/libexec/PlistBuddy -c "Print :com.apple.security.device.$right" "$scratch/rights.plist")" = true
         done

@@ -6,6 +6,11 @@ on:
         description: New beta tag matching the application version, e.g. v0.1.0-beta.1
         required: true
         type: string
+      publish:
+        description: Publish after signing and checking the archive
+        required: true
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -44,6 +49,7 @@ jobs:
       - name: Check certificate, architectures, Cask and ZIP contents
         run: Scripts/preview-release.sh verify "$PREVIEW_TAG"
       - name: Publish a prerelease for the tested commit
+        if: inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

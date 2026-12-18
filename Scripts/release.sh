@@ -121,7 +121,7 @@ if [[ $action == package ]]; then
     verify_app "$app"
     if [[ -n ${CLOUD_PROFILE:-} ]]; then
         cmp "$CLOUD_PROFILE" "$app/Contents/embedded.provisionprofile"
-        codesign -d --entitlements - "$app" > "$temp/entitlements.plist"
+        codesign -d --entitlements - --xml "$app" > "$temp/entitlements.plist"
         /usr/libexec/PlistBuddy -c 'Print :com.apple.developer.icloud-container-identifiers' "$temp/entitlements.plist" |
             grep -E '^[[:space:]]*iCloud\.com\.hedeqiang\.stash[[:space:]]*$' >/dev/null ||
             fail 'CloudKit container entitlement missing.'
