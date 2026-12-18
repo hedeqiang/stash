@@ -99,9 +99,9 @@ final class RecordingSession: ObservableObject {
                 try await CaptureAuthorization.system.authorize(options, allowRequests: true)
                 try Task.checkCancellation()
                 panel.contentView = nil
-                let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-                try Task.checkCancellation()
                 if options.mode == .display {
+                    let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+                    try Task.checkCancellation()
                     guard let display = content.displays.first(where: { $0.displayID == NSScreen.atMouse?.displayID }) else {
                         throw CaptureSource.missingScreen
                     }
@@ -111,18 +111,19 @@ final class RecordingSession: ObservableObject {
                     picker.modes = [.region, .window, .display]
                     picker.actionTitle = local("Record", "录制")
                     picker.cancel = { [weak self] in self?.completion(nil) }
-                    picker.confirm = { [weak self] choice in
-                        guard let self else { return }
+                    self.picker = picker
+                    try await picker.present { [weak self, weak picker] choice, content in
+                        guard let self, let picker, self.picker === picker else { return }
                         self.picker?.dismiss()
                         self.picker = nil
                         self.options.cursor = choice.cursor
                         self.begin(choice.source, content: content, delay: choice.delay)
                     }
-                    self.picker = picker
-                    try await picker.present(content: content)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
+                picker?.dismiss()
+                picker = nil
                 setupFailed(error)
                 configure()
             }

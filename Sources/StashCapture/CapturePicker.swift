@@ -10,7 +10,7 @@ final class CapturePicker: ObservableObject {
     let frozenCursor: Bool
     var cancel: () -> Void = {}
     var record: (() -> Void)?
-    var confirm: (CaptureChoice) -> Void = { _ in }
+    private(set) var confirm: (CaptureChoice) -> Void = { _ in }
     var modes: [CaptureMode] = [.region, .window, .display, .scroll, .record, .text, .translate]
     var shortcutLabel: (CaptureMode) -> String? = { _ in nil }
     var actionTitle = local("Capture", "截取")
@@ -25,44 +25,101 @@ final class CapturePicker: ObservableObject {
         frozenCursor = cursor
     }
 
-    func present(content: SCShareableContent) async throws {
-        let displays = content.displays.filter { display in
-            NSScreen.screens.contains { $0.displayID == display.displayID }
-        }
-        guard !displays.isEmpty else { throw CaptureSource.missingScreen }
-        // Capture each display before presenting any overlay, so menus and hover states stay intact.
-        let images = try await withThrowingTaskGroup(of: (CGDirectDisplayID, CGImage).self) { group in
-            for display in displays {
-                group.addTask { [frozenCursor] in
-                    let image = try await CaptureSource(display: display).snapshot(cursor: frozenCursor)
-                    return (display.displayID, image)
-                }
+    struct Screen: Equatable, Sendable {
+        let id: CGDirectDisplayID
+        let frame: CGRect
+        let scale: CGFloat
+
+        @MainActor static var current: [Self] {
+            NSScreen.screens.compactMap { screen in
+                guard let id = screen.displayID else { return nil }
+                return Self(id: id, frame: screen.frame, scale: screen.backingScaleFactor)
             }
-            var result = [CGDirectDisplayID: CGImage]()
-            for try await (id, image) in group { result[id] = image }
-            return result
         }
-        try Task.checkCancellation()
-        let ordered = Self.orderedWindows(content)
-        let activeScreen = NSScreen.atMouse
-        var activePanel: CapturePanel?
-        for display in displays {
-            guard let image = images[display.displayID], let screen = CaptureSource(display: display).screen else { continue }
-            let panel = CapturePanel()
+    }
+
+    @MainActor
+    struct Stage {
+        let panel: CapturePanel
+        let view: CaptureOverlay
+
+        init(_ picker: CapturePicker, frame: CGRect) {
+            panel = CapturePanel()
             panel.isMovableByWindowBackground = false
             panel.hasShadow = false
             panel.acceptsMouseMovedEvents = true
             panel.becomesKeyOnlyIfNeeded = false
-            panel.setFrame(screen.frame, display: false)
-            let view = CaptureOverlay(picker: self, display: display, image: image, candidates: ordered)
+            panel.setFrame(frame, display: false)
+            view = CaptureOverlay(picker: picker, size: frame.size)
             panel.contentView = view
             panel.escape = { [weak view] in view?.escape() }
-            windows.append(panel)
-            panel.orderFrontRegardless()
-            if screen == activeScreen { activePanel = panel }
+            view.layoutSubtreeIfNeeded()
         }
-        guard let active = activePanel ?? windows.first else { throw CaptureSource.missingScreen }
-        focus(active, keyboard: false)
+    }
+
+    private struct Desktop {
+        let content: SCShareableContent
+        let windows: [SCWindow]
+        let images: [CGDirectDisplayID: CGImage]
+    }
+
+    private nonisolated static func freeze(_ screens: [Screen], cursor: Bool) async throws -> Desktop {
+        try Task.checkCancellation()
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        try Task.checkCancellation()
+        return try await withThrowingTaskGroup(of: (CGDirectDisplayID, CGImage).self) { group in
+            for screen in screens {
+                guard let display = content.displays.first(where: { $0.displayID == screen.id }),
+                      display.frame.size == screen.frame.size else { throw CaptureSource.missingScreen }
+                group.addTask {
+                    try Task.checkCancellation()
+                    let image = try await CaptureSource(display: display).snapshot(cursor: cursor)
+                    return (screen.id, image)
+                }
+            }
+            // Resolve z-order while the display snapshots are in flight.
+            let ordered = orderedWindows(content)
+            var images = [CGDirectDisplayID: CGImage]()
+            for try await (id, image) in group { images[id] = image }
+            return Desktop(content: content, windows: ordered, images: images)
+        }
+    }
+
+    // Panel layout and freezing are independent. Keep panels local and
+    // invisible until every image arrives and the screen layout still matches.
+    func prepare<Frames>(_ screens: [Screen], current: () -> [Screen],
+                         freeze: @Sendable () async throws -> Frames) async throws -> ([Stage], Frames) {
+        try Task.checkCancellation()
+        guard !screens.isEmpty else { throw CaptureSource.missingScreen }
+        async let request = freeze()
+        var stages = [Stage]()
+        for screen in screens {
+            try Task.checkCancellation()
+            stages.append(Stage(self, frame: screen.frame))
+        }
+        let frames = try await request
+        try Task.checkCancellation()
+        guard current() == screens else { throw CaptureSource.missingScreen }
+        return (stages, frames)
+    }
+
+    func present(onConfirm: @escaping (CaptureChoice, SCShareableContent) -> Void) async throws {
+        let screens = Screen.current
+        let (stages, desktop) = try await prepare(screens, current: { Screen.current }) { [frozenCursor] in
+            try await Self.freeze(screens, cursor: frozenCursor)
+        }
+        let content = desktop.content
+        for (screen, stage) in zip(screens, stages) {
+            guard let display = content.displays.first(where: { $0.displayID == screen.id }),
+                  let image = desktop.images[screen.id] else { throw CaptureSource.missingScreen }
+            stage.view.install(display: display, image: image, candidates: desktop.windows)
+        }
+        try Task.checkCancellation()
+        confirm = { onConfirm($0, content) }
+        windows = stages.map(\.panel)
+        let active = screens.firstIndex { $0.frame.contains(NSEvent.mouseLocation) } ?? 0
+        for panel in windows { panel.orderFrontRegardless() }
+        focus(windows[active], keyboard: false)
         observer = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in Task { @MainActor in self?.cancel() } }
@@ -92,6 +149,10 @@ final class CapturePicker: ObservableObject {
     func dismiss() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
+        // A screen-change notification may already have enqueued its main-actor callback.
+        cancel = {}
+        record = nil
+        confirm = { _ in }
         for window in windows {
             window.orderOut(nil)
             window.contentView = nil
@@ -110,12 +171,12 @@ final class CapturePicker: ObservableObject {
         }
     }
 
-    static private func orderedWindows(_ content: SCShareableContent) -> [SCWindow] {
+    private nonisolated static func orderedWindows(_ content: SCShareableContent) -> [SCWindow] {
         // SCShareableContent does not document z-order. CGWindowList is front to back.
         let order = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
         let ids = order.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
-        let ranks = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+        let ranks = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
         return content.windows.filter {
             $0.isOnScreen && $0.windowLayer == 0 && $0.frame.width > 10 && $0.frame.height > 10
         }.sorted { ranks[$0.windowID, default: .max] < ranks[$1.windowID, default: .max] }
@@ -254,7 +315,7 @@ struct CaptureTools: View {
                 .padding(.horizontal, 8).frame(minWidth: compact ? 36 : 90, minHeight: 32)
                 .foregroundStyle(Color.captureSurface).background(Color(white: 0.95), in: RoundedRectangle(cornerRadius: 8))
             }.accessibilityLabel(picker.actionTitle).help(picker.actionTitle)
-            Button(action: picker.cancel) {
+            Button { picker.cancel() } label: {
                 HStack(spacing: 4) {
                     Text("Esc")
                     if !compact { Text(local("cancel", "取消")).foregroundStyle(Color.captureSecondary) }

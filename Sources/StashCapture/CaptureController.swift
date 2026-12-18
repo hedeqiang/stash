@@ -183,9 +183,9 @@ public final class CaptureController {
         }
         run {
             try await self.wait(seconds: self.delay)
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-            try Task.checkCancellation()
             if mode == .display {
+                let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+                try Task.checkCancellation()
                 guard let display = content.displays.first(where: { $0.displayID == NSScreen.atMouse?.displayID }) else {
                     throw CaptureSource.missingScreen
                 }
@@ -193,7 +193,7 @@ public final class CaptureController {
                 try Task.checkCancellation()
                 self.deliver(image)
             } else {
-                try await self.select(mode, content: content)
+                try await self.select(mode)
             }
         }
     }
@@ -232,6 +232,7 @@ public final class CaptureController {
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
         job = Task {
             do {
+                try Task.checkCancellation()
                 try await action()
             } catch {
                 guard !Task.isCancelled else { return }
@@ -255,19 +256,18 @@ public final class CaptureController {
         try await Task.sleep(for: .milliseconds(60))
     }
 
-    private func select(_ mode: CaptureMode, content: SCShareableContent) async throws {
+    private func select(_ mode: CaptureMode) async throws {
         let picker = CapturePicker(mode: mode, cursor: includesCursor, shadow: includesShadow)
         picker.shortcutLabel = shortcutLabel
         self.picker = picker
         picker.cancel = { [weak self] in self?.cancel() }
         picker.record = { [weak self] in self?.start(.record) }
-        picker.confirm = { [weak self] choice in
-            guard let self else { return }
+        try await picker.present { [weak self, weak picker] choice, content in
+            guard let self, let picker, self.picker === picker else { return }
             self.picker?.dismiss()
             self.picker = nil
             self.run { try await self.capture(choice, content: content) }
         }
-        try await picker.present(content: content)
     }
 
     private func capture(_ choice: CaptureChoice, content: SCShareableContent) async throws {

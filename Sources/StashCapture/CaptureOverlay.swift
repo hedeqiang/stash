@@ -8,10 +8,14 @@ final class CaptureOverlay: NSView {
     }
 
     private let picker: CapturePicker
-    private let image: CGImage
-    private let background: NSImage
-    private let candidates: [Candidate]
-    private let submit: (Int?, CGRect?, CGImage?) -> Void
+    private struct FrozenFrame {
+        let pixels: CGImage
+        let background: NSImage
+        let candidates: [Candidate]
+        let submit: (Int?, CGRect?, CGImage?) -> Void
+    }
+    private var frozen: FrozenFrame?
+    private var candidates: [Candidate] { frozen?.candidates ?? [] }
     private(set) var hovered: Int?
     private(set) var selection: Selection
     private var keyboard = false
@@ -26,7 +30,7 @@ final class CaptureOverlay: NSView {
     override var acceptsFirstResponder: Bool { true }
     override var needsPanelToBecomeKey: Bool { true }
 
-    convenience init(picker: CapturePicker, display: SCDisplay, image: CGImage, candidates: [SCWindow]) {
+    func install(display: SCDisplay, image: CGImage, candidates: [SCWindow]) {
         let windows = candidates.filter { display.frame.intersects($0.frame) }
         let choices = windows.map { window in
             let title = window.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -34,25 +38,36 @@ final class CaptureOverlay: NSView {
             return Candidate(frame: window.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY),
                              name: String(name.prefix(60)).split(whereSeparator: \.isWhitespace).joined(separator: " "))
         }
-        self.init(picker: picker, size: display.frame.size, image: image, candidates: choices) { index, rect, frozen in
+        install(image: image, candidates: choices) { [picker] index, rect, frozen in
             let source = CaptureSource(display: display, window: index.map { windows[$0] }, selection: rect)
             picker.confirm(.init(mode: picker.mode, source: source, frozen: frozen,
                                  cursor: picker.cursor, shadow: picker.shadow, delay: picker.delay))
         }
     }
 
-    init(picker: CapturePicker, size: CGSize, image: CGImage, candidates: [Candidate],
-         submit: @escaping (Int?, CGRect?, CGImage?) -> Void) {
+    convenience init(picker: CapturePicker, size: CGSize, image: CGImage, candidates: [Candidate],
+                     submit: @escaping (Int?, CGRect?, CGImage?) -> Void) {
+        self.init(picker: picker, size: size)
+        install(image: image, candidates: candidates, submit: submit)
+    }
+
+    func install(image: CGImage, candidates: [Candidate],
+                 submit: @escaping (Int?, CGRect?, CGImage?) -> Void) {
+        selection = Selection(size: bounds.size, scale: CGFloat(image.width) / bounds.width)
+        frozen = FrozenFrame(pixels: image, background: NSImage(cgImage: image, size: bounds.size),
+                             candidates: candidates, submit: submit)
+        updateAccessibility()
+        needsDisplay = true
+    }
+
+    // While the system freezes the desktop, size the controls in a hidden window.
+    // The backing scale for selection comes from the actual captured pixels.
+    init(picker: CapturePicker, size: CGSize) {
         self.picker = picker
-        self.image = image
-        self.submit = submit
-        background = NSImage(cgImage: image, size: size)
-        self.candidates = candidates
-        selection = Selection(size: size, scale: CGFloat(image.width) / size.width)
+        selection = Selection(size: size, scale: 1)
         super.init(frame: CGRect(origin: .zero, size: size))
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        updateAccessibility()
         let tools = NSHostingView(rootView: CaptureTools(picker: picker, capture: { [weak self] in self?.finish() },
                                                          compact: size.width < 760))
         addSubview(tools)
@@ -143,6 +158,7 @@ final class CaptureOverlay: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard frozen != nil else { return }
         if guide != nil { hideGuide(); return }
         let point = convert(event.locationInWindow, from: nil)
         if let toolbar, !toolbar.isHidden, toolbar.frame.contains(point) { return }
@@ -248,6 +264,7 @@ final class CaptureOverlay: NSView {
     }
 
     private func updateAccessibility() {
+        guard let image = frozen?.pixels else { return }
         setAccessibilityLabel(picker.mode.label)
         let value: String
         switch picker.mode {
@@ -284,6 +301,7 @@ final class CaptureOverlay: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        guard frozen != nil else { return }
         let code = event.keyCode
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let key = event.charactersIgnoringModifiers?.lowercased()
@@ -347,11 +365,14 @@ final class CaptureOverlay: NSView {
     }
 
     override func accessibilityPerformPress() -> Bool {
+        guard frozen != nil else { return false }
         if guide != nil { hideGuide() } else { finish() }
         return true
     }
 
     private func finish() {
+        guard let frame = frozen else { return }
+        let image = frame.pixels, submit = frame.submit
         feedback = nil
         let reuse = picker.delay == 0 && picker.cursor == picker.frozenCursor
         switch picker.mode {
@@ -386,7 +407,9 @@ final class CaptureOverlay: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        background.draw(in: bounds, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
+        guard let frozen else { return }
+        let image = frozen.pixels
+        frozen.background.draw(in: bounds, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
         let area: CGRect
         let region = picker.mode != .window && picker.mode != .display
         if picker.mode == .display {

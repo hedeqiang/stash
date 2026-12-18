@@ -337,6 +337,118 @@ struct CapturePreview {
         try png.write(to: root.appendingPathComponent(name + ".png"), options: .atomic)
     }
 
+    @Test func prepareHiddenPanelsAndUseEachFrozenImageScale() async throws {
+        _ = NSApplication.shared
+        let picker = CapturePicker(mode: .region, cursor: false, shadow: false)
+        let screens = [
+            CapturePicker.Screen(id: 7, frame: CGRect(x: -800, y: 90, width: 800, height: 600), scale: 1),
+            CapturePicker.Screen(id: 8, frame: CGRect(x: 0, y: 0, width: 960, height: 640), scale: 2)
+        ]
+        let (stages, _) = try await picker.prepare(screens, current: { screens }) { () }
+        defer {
+            for stage in stages { stage.panel.contentView = nil; stage.panel.close() }
+        }
+        #expect(stages.count == 2)
+        for (screen, stage) in zip(screens, stages) {
+            let view = stage.view
+            #expect(!stage.panel.isVisible)
+            #expect(view.bounds.size == screen.frame.size)
+            #expect(!view.accessibilityPerformPress())
+            try press(49, " ", in: view)
+            #expect(!view.selection.isValid)
+            let width = Int(screen.frame.width * screen.scale)
+            let height = Int(screen.frame.height * screen.scale)
+            let source = try CaptureTests.canvas(width, height)
+            let image = try #require(source.makeImage())
+            var crop: CGImage?
+            view.install(image: image, candidates: []) { _, _, frozen in crop = frozen }
+            #expect(stage.panel.makeFirstResponder(view))
+            try press(49, " ", in: view)
+            try press(124, "", .option, in: view)
+            try press(36, in: view)
+            #expect(crop?.width == width / 2 + 1 && crop?.height == height / 2)
+            #expect(!stage.panel.isVisible)
+        }
+    }
+
+    @Test func discardCancelledOrReconfiguredPickerBeforePresentation() async throws {
+        _ = NSApplication.shared
+        let picker = CapturePicker(mode: .region, cursor: false, shadow: false)
+        let frame = CGRect(x: 0, y: 0, width: 960, height: 640)
+        let screens = [CapturePicker.Screen(id: 8, frame: frame, scale: 2)]
+        for current: [CapturePicker.Screen] in [
+            [], [.init(id: 9, frame: frame, scale: 2)], [.init(id: 8, frame: frame, scale: 1)],
+            [.init(id: 8, frame: frame.offsetBy(dx: -960, dy: 0), scale: 2)],
+            [.init(id: 8, frame: frame.insetBy(dx: 20, dy: 20), scale: 2)]
+        ] {
+            await #expect(throws: CaptureFailure.self) {
+                _ = try await picker.prepare(screens, current: { current }) { () }
+            }
+        }
+        let started = AsyncStream<Void>.makeStream()
+        let request = Task {
+            _ = try await picker.prepare(screens, current: { screens }) {
+                started.continuation.yield(())
+                // Simulate a late system response even after cancellation.
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+        for await _ in started.stream { break }
+        request.cancel()
+        started.continuation.finish()
+        await #expect(throws: CancellationError.self) { try await request.value }
+        picker.cancel = { Issue.record("A late screen change cancelled a new capture") }
+        picker.record = { Issue.record("An old picker started a recording") }
+        picker.dismiss()
+        picker.cancel()
+        picker.choose(.record)
+    }
+
+    /// Estimate independent setup and first paint against a simulated 50 ms
+    /// frame producer. No real screenshot, global hotkey or compositor involved.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["STASH_CAPTURE_BENCHMARK"] == "1"))
+    func offscreenPickerPerformance() async throws {
+        _ = NSApplication.shared
+        let source = try CaptureTests.canvas(2880, 1800)
+        source.setFillColor(red: 0.9, green: 0.8, blue: 0.7, alpha: 1)
+        source.fill(CGRect(x: 0, y: 0, width: source.width, height: source.height))
+        let image = try #require(source.makeImage())
+        let output = try CaptureTests.canvas(image.width, image.height)
+        output.translateBy(x: 0, y: CGFloat(image.height))
+        output.scaleBy(x: 2, y: -2)
+        let graphics = NSGraphicsContext(cgContext: output, flipped: true)
+        let screens = [CapturePicker.Screen(id: 8, frame: CGRect(origin: .zero, size: size), scale: 2)]
+        let clock = ContinuousClock()
+        for index in 0...12 {
+            let started = clock.now
+            let picker = CapturePicker(mode: .region, cursor: false, shadow: true)
+            picker.record = { Issue.record("Unexpected recording") }
+            picker.shortcutLabel = { _ in "⌃⌥4" }
+            let (stages, ready) = try await picker.prepare(screens, current: { screens }) {
+                try await Task.sleep(for: .milliseconds(50))
+                return clock.now
+            }
+            let stage = try #require(stages.first)
+            defer { stage.panel.contentView = nil; stage.panel.close() }
+            let view = stage.view
+            view.install(image: image, candidates: []) { _, _, _ in Issue.record("Unexpected submission") }
+            let firstResponder = stage.panel.makeFirstResponder(view)
+            view.refreshMode()
+            view.layoutSubtreeIfNeeded()
+            let laidOut = clock.now
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = graphics
+            view.draw(view.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+            let painted = clock.now
+            try press(49, " ", in: view)
+            let responded = clock.now
+            print("Picker \(index) · frame \(started.duration(to: ready)) · ready \(started.duration(to: laidOut)) · draw \(laidOut.duration(to: painted)) · total \(started.duration(to: responded))")
+            #expect(!stage.panel.isVisible && firstResponder)
+            #expect(view.selection.pixels == CGRect(x: 720, y: 450, width: 1440, height: 900))
+        }
+    }
+
     @Test func keyboardCaptureCreatesAdjustsAndConfirmsOnlyOnExplicitReturn() throws {
         _ = NSApplication.shared
         let picker = CapturePicker(mode: .region, cursor: false, shadow: true)
