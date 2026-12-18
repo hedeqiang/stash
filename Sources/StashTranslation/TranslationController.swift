@@ -42,6 +42,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     public var onPaste: (String, NSRunningApplication?, @escaping @MainActor () -> Bool) -> Void = { _, _, _ in }
     public var onCopy: (String) -> Void = { _ in }
     public var onManageServices: (() -> Void)?
+    public var onRequestAccessibility: (() -> Void)?
     public var onTranslateScreen: (() -> Void)?
     public var shortcutLabels: () -> [String] = { ["⌥D", "⇧⌘T", "⌥⌘T"] }
     public var settingsView: some View { TranslationSettings(preferences: preferences) }
@@ -104,13 +105,13 @@ public final class TranslationController: NSObject, NSWindowDelegate {
                 present(selection.text, target: app, selection: true, focus: selection.focus)
             } catch {
                 guard current(), app.isActive else { return }
-                present("", target: app, selection: false, error: error.localizedDescription)
+                present("", target: app, selection: false, error: error)
             }
         }
     }
 
     private func present(_ text: String, target: NSRunningApplication?, selection: Bool,
-                         screenshot: Bool = false, error: String? = nil, focus: SelectionReader.Focus? = nil) {
+                         screenshot: Bool = false, error: Error? = nil, focus: SelectionReader.Focus? = nil) {
         close()
         requests.invalidate()
         let originalFocus = selection || sample != nil ? focus : target.flatMap {
@@ -122,7 +123,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         }
         workspace.result.onTranslated = onTranslated
         self.workspace = workspace
-        workspace.notice = error
+        if let error { workspace.selectionFailed(error, requestAccess: onRequestAccessibility) }
         let panel = TranslationPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless],
                                      backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false

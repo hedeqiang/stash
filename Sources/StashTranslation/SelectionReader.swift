@@ -7,8 +7,8 @@ enum SelectionFailure: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .ignored: localized("Selection is disabled for this app.", "此应用已被忽略，无法获取选中文字。")
-        case .inaccessible: localized("Allow Accessibility in System Settings, or paste text here.",
-                                      "请在系统设置中允许辅助功能，或直接粘贴文字。")
+        case .inaccessible: localized("Reading a selection requires Accessibility. You can also paste text here.",
+                                      "读取选中文字需要辅助功能权限，也可以直接粘贴文字。")
         case .unavailable: localized("No selection found. Paste here or try screen translation.",
                                      "未找到选中文字，请粘贴文字或使用截图翻译。")
         case .protected: localized("Cannot read protected text or temporarily replace a private clipboard.",

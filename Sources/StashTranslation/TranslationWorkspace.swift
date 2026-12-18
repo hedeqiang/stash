@@ -110,7 +110,9 @@ final class TranslationWorkspace {
     var provider: String
     var compareWith: String?
     var prompt = Prompt.translate
-    var notice: String?
+    // A new notice or the first edit retires the previous recovery action.
+    var notice: String? { didSet { requestAccessibility = nil } }
+    private(set) var requestAccessibility: (() -> Void)?
     var consent: TranslationPreferences.Choice?
     private(set) var usedOtherService = false
     private let onSave: (String, String) -> Void
@@ -128,6 +130,11 @@ final class TranslationWorkspace {
         self.onSave = onSave
         provider = preferences.defaultID
         preferences.track(self)
+    }
+
+    func selectionFailed(_ error: Error, requestAccess: (() -> Void)?) {
+        notice = error.localizedDescription
+        if error as? SelectionFailure == .inaccessible { requestAccessibility = requestAccess }
     }
 
     var detected: String { source.isEmpty ? automaticLanguage : source }

@@ -60,7 +60,10 @@ extension App {
             guard self.pendingPaste == nil else { self.notifyPasteBusy(); return }
             if self.writeText(text) { self.paste(to: target, validate: validate) }
         }
-        if !demo { translation.onManageServices = { [weak self] in self?.showSettings(.translate) } }
+        if !demo {
+            translation.onManageServices = { [weak self] in self?.showSettings(.translate) }
+            translation.onRequestAccessibility = model.enablePaste
+        }
     }
 
     @discardableResult

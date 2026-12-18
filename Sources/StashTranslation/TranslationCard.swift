@@ -351,6 +351,12 @@ struct TranslationCard: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12)
     }
 
+    func requestSelectionAccess() {
+        guard workspace.editing, workspace.sourceText.isEmpty, let request = workspace.requestAccessibility else { return }
+        close()
+        request()
+    }
+
     private var footer: some View {
         HStack(spacing: 2) {
             let status = workspace.notice ?? privacyStatus
@@ -369,6 +375,9 @@ struct TranslationCard: View {
                      highlighted: true) { workspace.submit(paste: paste) }
                 icon("square.on.square", localized("Copy translation", "复制译文")) { copyResult(workspace.result) }
                 icon("tray", localized("Save to Shelf", "保存至 Shelf")) { workspace.save(workspace.result.text) }
+            } else if workspace.requestAccessibility != nil {
+                Button(localized("Allow Accessibility…", "允许辅助功能…"), action: requestSelectionAccess)
+                    .buttonStyle(ServiceButton(prominent: true)).fixedSize()
             } else if workspace.consent == nil {
                 Button(localized("Translate ↵", "翻译 ↵")) { workspace.submit(paste: paste) }
                     .buttonStyle(ServiceButton(prominent: true))

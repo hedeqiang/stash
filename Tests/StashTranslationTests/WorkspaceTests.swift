@@ -184,6 +184,46 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     #expect(selection.pending == nil)
 }
 
+@MainActor @Test func onlyAnExplicitAccessibilityActionLeavesTheSelectionEditor() async throws {
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let preferences = TranslationPreferences(defaults: UserDefaults(suiteName: suite)!)
+    let engine = SyntheticEngine()
+    let input = TranslationWorkspace(preferences: preferences, text: "", isSelection: false,
+                                     local: engine, onSave: { _, _ in })
+    var events = [String]()
+    let card = TranslationCard(workspace: input, copy: { _ in }, paste: { _ in }, manage: nil,
+                               close: { events.append("close"); input.reset() })
+    let request = { events.append("request") }
+    input.selectionFailed(SelectionFailure.inaccessible, requestAccess: nil)
+    #expect(input.requestAccessibility == nil)
+    for failure in [SelectionFailure.ignored, .protected, .unavailable] {
+        input.selectionFailed(SelectionFailure.inaccessible, requestAccess: request)
+        input.selectionFailed(failure, requestAccess: request)
+        #expect(input.requestAccessibility == nil)
+        card.requestSelectionAccess()
+    }
+    input.selectionFailed(SelectionFailure.inaccessible, requestAccess: request)
+    #expect(input.notice == SelectionFailure.inaccessible.localizedDescription)
+    #expect(input.requestAccessibility != nil)
+    input.submit { _ in Issue.record("Submitting an empty draft pasted text") }
+    #expect(events.isEmpty)
+    card.requestSelectionAccess()
+    #expect(events == ["close", "request"])
+
+    input.selectionFailed(SelectionFailure.inaccessible, requestAccess: request)
+    input.sourceText = "Good morning"
+    #expect(input.notice == nil)
+    #expect(input.requestAccessibility == nil)
+    card.requestSelectionAccess()
+    #expect(events == ["close", "request"])
+    #expect(engine.requests.isEmpty)
+    input.submit { _ in Issue.record("Editing did not require a separate paste action") }
+    for _ in 0..<40 where input.pending { await Task.yield() }
+    #expect(engine.requests.map(\.text) == ["Good morning"])
+    #expect(input.result.complete)
+}
+
 @MainActor @Test func changingOptionsDoesNotSubmitAnUnfinishedDraft() async {
     let suite = UUID().uuidString
     defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -596,7 +636,9 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     try #require(long.result.complete)
     try await render(long, name: "TranslationLong")
     let input = TranslationWorkspace(preferences: prefs, text: "", isSelection: false, local: sample, onSave: { _, _ in })
-    input.notice = SelectionFailure.unavailable.localizedDescription
+    input.selectionFailed(SelectionFailure.inaccessible, requestAccess: {})
+    try await render(input, name: "TranslationAccessibility")
+    input.selectionFailed(SelectionFailure.unavailable, requestAccess: nil)
     try await render(input, name: "TranslationInput")
     #expect(input.notice == SelectionFailure.unavailable.localizedDescription)
     input.sourceText = "New input\n中英文混合输入"
