@@ -5,7 +5,7 @@ import AVKit
 class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 
-    init<V: View>(_ view: V, size: CGSize, interactive: Bool = true) {
+    init<V: View>(_ view: V, size: CGSize, interactive: Bool = true, radius: CGFloat = 16) {
         super.init(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isOpaque = false
         backgroundColor = .clear
@@ -15,7 +15,7 @@ class FloatingPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         hasShadow = true
         becomesKeyOnlyIfNeeded = !interactive
-        let host = NSHostingView(rootView: view.clipShape(RoundedRectangle(cornerRadius: 16)))
+        let host = NSHostingView(rootView: view.clipShape(RoundedRectangle(cornerRadius: radius)))
         host.sizingOptions = []
         contentView = host
         appearance = NSAppearance(named: .darkAqua)
@@ -29,6 +29,8 @@ class FloatingPanel: NSPanel {
 
 @MainActor
 final class Panels {
+    let statusMenu = StatusPopup()
+    var shortcutLabel: (Action) -> String? = { _ in nil }
     private var shelf: FloatingPanel?
     private var review: FloatingPanel?
     private var toast: FloatingPanel?
@@ -45,6 +47,7 @@ final class Panels {
     var quickItem: Entry? { didSet { quickChanged?(quickItem != nil) } }
 
     func show(_ model: Browser) {
+        statusMenu.dismiss()
         if showing { dismiss(); return }
         let screen = FloatingPanel.screen
         if shelf == nil { shelf = FloatingPanel(Shelf(model: model), size: CGSize(width: screen.width, height: 440)) }
@@ -71,6 +74,7 @@ final class Panels {
         }
     }
     func dismiss() {
+        statusMenu.dismiss()
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         closePreview()
@@ -136,16 +140,23 @@ final class Panels {
 
     func quickActions(_ item: Entry, model: Browser) {
         hideQuick()
-        let size = CGSize(width: 315, height: 232)
+        let size = QuickActions.size
         let frame = FloatingPanel.screen
-        let panel = FloatingPanel(QuickActions(model: model, item: item, close: { [weak self] in self?.hideQuick() }), size: size, interactive: false)
-        panel.setFrameOrigin(CGPoint(x: frame.minX + 28, y: frame.minY + 28))
+        let panel = FloatingPanel(QuickActions(model: model, item: item, shortcut: shortcutLabel(.shelf),
+                                               close: { [weak self] in self?.hideQuick() }),
+                                  size: size, interactive: false, radius: 13)
+        panel.setFrameOrigin(CGPoint(x: frame.minX + 32, y: frame.minY + 32))
         panel.orderFrontRegardless()
         quick = panel
         quickItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 7) { [weak self, weak panel] in
+        expireQuick(panel, after: 7)
+    }
+
+    private func expireQuick(_ panel: FloatingPanel, after seconds: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self, weak panel] in
             guard let self, let panel, panel === self.quick else { return }
-            self.hideQuick()
+            if panel.frame.contains(NSEvent.mouseLocation) { self.expireQuick(panel, after: 2) }
+            else { self.hideQuick() }
         }
     }
 
@@ -154,11 +165,11 @@ final class Panels {
         unpin(item.id)
         let frame = FloatingPanel.screen
         let ratio = min(1, frame.width * 0.6 / image.size.width, frame.height * 0.7 / image.size.height)
-        let size = CGSize(width: max(300, image.size.width * ratio + 16), height: image.size.height * ratio + 56)
+        let size = CGSize(width: max(300, image.size.width * ratio + 18), height: image.size.height * ratio + 44)
         let panel = FloatingPanel(PinView(title: item.title, image: image) { [weak self] value, through in
             self?.pins[item.id]?.alphaValue = value
             self?.pins[item.id]?.ignoresMouseEvents = through
-        } close: { [weak self] in self?.unpin(item.id) }, size: size, interactive: false)
+        } close: { [weak self] in self?.unpin(item.id) }, size: size, interactive: false, radius: 12)
         panel.isMovableByWindowBackground = true
         panel.setFrameOrigin(CGPoint(x: frame.midX - size.width/2, y: frame.midY - size.height/2))
         panel.orderFrontRegardless()
@@ -174,46 +185,340 @@ struct PinView: View {
     let update: (Double, Bool) -> Void
     let close: () -> Void
     @Local var opacity = 1.0
+    @Local private var adjusting = false
+
+    init(title: String, image: NSImage, update: @escaping (Double, Bool) -> Void, close: @escaping () -> Void) {
+        self.title = title
+        self.image = image
+        self.update = update
+        self.close = close
+    }
+
     var body: some View {
-        VStack(spacing: 6) {
-            HStack {
-                Image(systemName: "pin.fill").foregroundStyle(Ink.orange)
-                Text(title).lineLimit(1)
-                Spacer()
-                Slider(value: $opacity, in: 0.15...1).frame(width: 76).accessibilityLabel(L("Opacity", "透明度"))
-                    .onChange(of: opacity) { _, v in update(v, false) }
-                Text(opacity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "pin").foregroundStyle(Ink.orange)
+                if adjusting {
+                    Slider(value: $opacity, in: 0.15...1).controlSize(.small).tint(Ink.orange)
+                        .accessibilityLabel(L("Opacity", "透明度"))
+                        .onChange(of: opacity) { _, value in update(value, false) }
+                } else {
+                    Text(L("Pinned · ", "已固定 · ") + title).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
+                Button { adjusting.toggle() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "circle.lefthalf.filled")
+                        Text(opacity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                    }.frame(height: 28).contentShape(Rectangle())
+                }.help(L("Opacity", "透明度")).accessibilityLabel(L("Opacity", "透明度"))
+                    .accessibilityValue(opacity.formatted(.percent))
                 Symbol("cursorarrow.rays", L("Click through · restore from menu bar", "点击穿透 · 从菜单栏恢复")) { update(opacity, true) }
                 Symbol("xmark", L("Close", "关闭"), close)
-            }.font(.caption)
+            }.font(.system(size: 12)).padding(.leading, 12).padding(.trailing, 6).frame(height: 35)
             Image(nsImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 8))
-        }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity).background(Ink.base)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 9).padding(.bottom, 9)
+        }.buttonStyle(.plain).foregroundStyle(Ink.text)
+            .background(Ink.base, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
     }
 }
 
 struct QuickActions: View {
+    static let size = CGSize(width: 300, height: 220)
     @ObservedObject var model: Browser
     let item: Entry
+    var shortcut: String?
     var close: () -> Void
-    var body: some View {
-        VStack(spacing: 8) {
-            EntryPreview(item: item, store: model.store).onDrag { model.provider(item) }
-            HStack(spacing: 12) {
-                Symbol("square.on.square", L("Copy", "复制")) { run(.copy) }
-                Symbol("arrow.down.to.line", L("Save", "保存")) { run(.save) }
-                Symbol("pencil", Action.edit.label) { run(.edit) }
-                Symbol("pin", Action.pin.label) { run(.pin) }
-                Symbol("text.viewfinder", Action.text.label) { run(.ocr) }
-                Symbol("character.bubble", Action.translate.label) { run(.translate) }
-                Symbol("xmark", L("Close", "关闭"), close)
+    @Local var hovering = false
+    @Local var selected = ItemAction.copy
+
+    private func action(_ icon: String, _ label: String, _ command: ItemAction) -> some View {
+        let active = selected == command
+        return Button { close(); model.act(command, item) } label: {
+            Image(systemName: icon).font(.system(size: 13, weight: .medium))
+                .foregroundStyle(active ? Ink.orange : Ink.text)
+                .frame(maxWidth: .infinity).frame(height: 32).contentShape(Rectangle())
+                .background(active ? Ink.rgb(0x35221B) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+        }.accessibilityLabel(label).help(label)
+            .onHover { inside in
+                if inside { selected = command }
+                else if selected == command { selected = .copy }
             }
-            HStack {
-                Circle().fill(.green).frame(width: 7)
-                Text(L("On your Shelf · drag into any app", "已加入 Shelf · 可直接拖出"))
-                Spacer()
-                Text("⇧⌘V")
-            }.font(.caption).foregroundStyle(.secondary)
-        }.padding(11).background(Ink.base)
     }
-    private func run(_ action: ItemAction) { close(); model.act(action, item) }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            EntryPreview(item: item, store: model.store, compact: true)
+                .frame(width: 282, height: 140).clipShape(RoundedRectangle(cornerRadius: 8))
+                .onDrag { model.provider(item) }
+                .overlay(alignment: .topTrailing) {
+                    if hovering {
+                        Button(action: close) {
+                            Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
+                                .frame(width: 23, height: 23).background(.black.opacity(0.68), in: Circle())
+                        }.padding(5).accessibilityLabel(L("Close", "关闭"))
+                    }
+                }
+            HStack(spacing: 2) {
+                action("square.on.square", L("Copy", "复制"), .copy)
+                action("arrow.down.to.line", L("Save", "保存"), .save)
+                action("pencil", Action.edit.label, .edit)
+                action("pin", Action.pin.label, .pin)
+                action("text.alignleft", Action.text.label, .ocr)
+                action("character.bubble", Action.translate.label, .translate)
+            }
+            HStack(spacing: 7) {
+                Circle().fill(Ink.rgb(0x52CD95)).frame(width: 7)
+                Text(L("On your Shelf · drag into any app", "已加入 Shelf · 可直接拖出")).lineLimit(1)
+                Spacer(minLength: 0)
+                if let shortcut { Text(shortcut).foregroundStyle(Ink.muted) }
+            }.font(.system(size: 11.5)).frame(height: 18).padding(.horizontal, 6)
+        }.buttonStyle(.plain).foregroundStyle(Ink.text)
+            .padding(.horizontal, 9)
+            .frame(width: Self.size.width, height: Self.size.height)
+            .background(Ink.base, in: RoundedRectangle(cornerRadius: 13))
+            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.09)))
+            .onHover { hovering = $0 }
+            .accessibilityAction(named: Text(L("Close", "关闭")), close)
+    }
+}
+
+@MainActor
+final class StatusChoices: ObservableObject {
+    enum Command: Hashable {
+        case action(Action), recent(UUID), restore, quit
+    }
+    let recent: [Entry]
+    let paused: Bool
+    let skip: Bool
+    let main: [Command]
+    let history: [Command]
+    let footer: [Command] = [.action(.library), .action(.settings), .quit]
+    var shortcuts = [Action: Shortcut]()
+    var choose: (Command) -> Void = { _ in }
+    @Published var highlight: Command?
+
+    init(recent: [Entry], paused: Bool, skip: Bool, history: Bool, pins: Bool, queued: Bool) {
+        self.recent = Array(recent.prefix(4))
+        self.paused = paused
+        self.skip = skip
+        main = [.action(.region), .action(.window), .action(.scroll), .action(.record), .action(.text),
+                .action(.selection), .action(.shelf)] + (queued ? [.action(.pasteNext)] : [])
+        self.history = (history ? [.action(.pause), .action(.skip)] : []) + (pins ? [.restore] : [])
+    }
+
+    func title(_ choice: Command) -> String {
+        switch choice {
+        case .action(.text): L("Grab text (OCR)", "屏幕取字 (OCR)")
+        case .action(.pause): paused ? L("Resume clipboard history", "继续记录剪贴板") : L("Pause clipboard history", "暂停记录剪贴板")
+        case .action(.library): Action.library.label + "…"
+        case .action(let action): action.label
+        case .restore: L("Restore pinned controls", "恢复悬浮窗口操作")
+        case .quit: L("Quit Stash", "退出 Stash")
+        case .recent: ""
+        }
+    }
+
+    func key(_ event: NSEvent) -> Bool {
+        let code = event.keyCode
+        if let pressed = Shortcut(event: event), let pair = shortcuts.first(where: {
+            $0.value.code == pressed.code && $0.value.modifiers == pressed.modifiers
+        }) {
+            choose(.action(pair.key))
+            return true
+        }
+        if event.modifierFlags.intersection([.control, .option, .shift, .command]) == .command {
+            if let n = Int(event.charactersIgnoringModifiers ?? ""), (1...4).contains(n), n <= recent.count {
+                choose(.recent(recent[n - 1].id))
+            } else if code == 43 { choose(.action(.settings)) }
+            else if code == 12 { choose(.quit) }
+            else { return false }
+            return true
+        }
+        let tiles = recent.map { Command.recent($0.id) }
+        let commands = main + tiles + history + footer
+        switch code {
+        case 36, 49, 76:
+            if let highlight { choose(highlight) }
+        case 48, 123...126:
+            let forward = code == 124 || code == 125 || (code == 48 && !event.modifierFlags.contains(.shift))
+            if let highlight, var index = commands.firstIndex(of: highlight) {
+                if case .recent = highlight, code == 125 { index = main.count + tiles.count - 1 }
+                if case .recent = highlight, code == 126 { index = main.count }
+                self.highlight = commands[(index + commands.count + (forward ? 1 : -1)) % commands.count]
+            } else { highlight = forward ? commands.first : commands.last }
+        default: return false
+        }
+        return true
+    }
+}
+
+@MainActor
+final class StatusPopup {
+    private var window: FloatingPanel?
+    private var choices: StatusChoices?
+    private var global: Any?
+    private var local: Any?
+    private var observers = [NSObjectProtocol]()
+    private weak var button: NSStatusBarButton?
+    var showing: Bool { window?.isVisible == true }
+
+    func present(_ choices: StatusChoices, store: History, button: NSStatusBarButton) {
+        dismiss()
+        guard let parent = button.window else { return }
+        let anchor = parent.convertToScreen(button.convert(button.bounds, to: nil))
+        let screen = parent.screen?.visibleFrame ?? FloatingPanel.screen
+        let view = StatusSheet(choices: choices, store: store)
+        let size = view.size
+        let panel = FloatingPanel(view, size: size, radius: 12)
+        panel.level = .popUpMenu
+        let x = max(screen.minX + 5, min(screen.maxX - size.width - 5, anchor.midX - size.width / 2))
+        panel.setFrameOrigin(CGPoint(x: x, y: max(screen.minY, min(anchor.minY, screen.maxY) - size.height - 5)))
+        self.choices = choices
+        self.button = button
+        window = panel
+        button.highlight(true)
+        panel.makeKeyAndOrderFront(nil)
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        global = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in self?.dismiss() }
+        local = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
+            if let self, event.window !== self.window, event.window !== self.button?.window { self.dismiss() }
+            return event
+        }
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
+            observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
+                [weak self] _ in MainActor.assumeIsolated { self?.dismiss() }
+            })
+        }
+    }
+
+    func key(_ event: NSEvent) -> Bool {
+        if event.keyCode == 53 { dismiss(); return true }
+        return choices?.key(event) ?? false
+    }
+
+    func dismiss() {
+        if let global { NSEvent.removeMonitor(global) }
+        if let local { NSEvent.removeMonitor(local) }
+        for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        button?.highlight(false)
+        button = nil
+        global = nil
+        local = nil
+        observers.removeAll()
+        window?.orderOut(nil)
+        window = nil
+        choices = nil
+    }
+}
+
+struct StatusSheet: View {
+    @ObservedObject var choices: StatusChoices
+    let store: History
+    private let images: [UUID: NSImage]
+
+    init(choices: StatusChoices, store: History) {
+        self.choices = choices
+        self.store = store
+        var thumbnails = [UUID: NSImage]()
+        for entry in choices.recent where entry.kind.isPicture || entry.kind == .recording {
+            thumbnails[entry.id] = NSImage(contentsOf: store.url(entry, "thumb.png"))
+        }
+        images = thumbnails
+    }
+
+    var size: CGSize {
+        let rows = choices.main.count + choices.history.count + choices.footer.count
+        let groups = (choices.recent.isEmpty ? 0 : 92) + (choices.history.isEmpty ? 0 : 13)
+        return CGSize(width: 320, height: rows * 32 + 14 + 13 + groups)
+    }
+
+    private var divider: some View {
+        Rectangle().fill(Ink.line).frame(height: 1).padding(.vertical, 6).padding(.horizontal, 4)
+    }
+
+    private func hover(_ command: StatusChoices.Command, _ entered: Bool) {
+        if entered { choices.highlight = command }
+        else if choices.highlight == command { choices.highlight = nil }
+    }
+
+    @ViewBuilder private func row(_ command: StatusChoices.Command, icons: Bool = false) -> some View {
+        let action: Action? = { if case .action(let value) = command { return value }; return nil }()
+        let selected = choices.highlight == command
+        Button { choices.choose(command) } label: {
+            HStack(spacing: 8) {
+                Group {
+                    if icons, let action {
+                        if action == .text { Text("T").font(.system(size: 15, weight: .medium)) }
+                        else { Image(systemName: action == .selection ? "character.bubble" : action.icon) }
+                    } else if action == .skip && choices.skip { Image(systemName: "checkmark") }
+                    else { Color.clear }
+                }.frame(width: 18, height: 18).foregroundStyle(Ink.text.opacity(0.88))
+                Text(choices.title(command)).font(.system(size: 13)).foregroundStyle(Ink.text)
+                Spacer(minLength: 4)
+                if let action, let shortcut = choices.shortcuts[action]?.label ?? (action == .settings ? "⌘," : nil) {
+                    Text(shortcut).font(.system(size: 12)).foregroundStyle(Ink.muted).lineLimit(1)
+                }
+            }.padding(.horizontal, 8).frame(height: 32)
+                .background(selected ? Ink.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(choices.title(command))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .onHover { hover(command, $0) }
+    }
+
+    private func tile(_ entry: Entry) -> some View {
+        let command = StatusChoices.Command.recent(entry.id)
+        let selected = choices.highlight == command || (choices.highlight == nil && entry.id == choices.recent.first?.id)
+        return Button { choices.choose(command) } label: {
+            Group {
+                if let image = images[entry.id] {
+                    Image(nsImage: image).resizable().scaledToFit().frame(width: 68, height: 52)
+                        .background(Ink.rgb(0xECEEF1))
+                        .overlay {
+                            if entry.kind == .recording { Image(systemName: "play.fill").foregroundStyle(.white).shadow(radius: 3) }
+                        }
+                } else if entry.kind == .color {
+                    EntryPreview(item: entry, store: store).color
+                } else {
+                    Text(String(entry.displayTitle.prefix(70)))
+                        .lineLimit(4).multilineTextAlignment(.leading)
+                        .font(.system(size: 9.5, design: entry.kind == .code ? .monospaced : .default))
+                        .foregroundStyle(entry.kind == .code ? entry.kind.tint : Ink.text)
+                        .padding(6).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(entry.kind == .code ? Ink.center : Ink.fill)
+                }
+            }.frame(width: 68, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? Ink.orange : .clear, lineWidth: 1.5))
+        }.onHover { hover(command, $0) }
+            .help(entry.displayTitle).accessibilityLabel(L("Paste ", "粘贴") + entry.displayTitle)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(choices.main, id: \.self) { row($0, icons: true) }
+            if !choices.recent.isEmpty {
+                divider
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("RECENT", "最近使用")).tracking(0.65).font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Ink.muted)
+                    HStack(spacing: 6) { ForEach(choices.recent) { tile($0) } }
+                }.padding(.leading, 7).frame(height: 79)
+            }
+            if !choices.history.isEmpty {
+                divider
+                ForEach(choices.history, id: \.self) { row($0) }
+            }
+            divider
+            ForEach(choices.footer, id: \.self) { row($0) }
+        }.buttonStyle(.plain).padding(7)
+            .frame(width: size.width, height: size.height)
+            .background(Ink.rgb(0x1A1B1F), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.10)))
+            .preferredColorScheme(.dark)
+    }
 }

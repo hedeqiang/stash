@@ -1,0 +1,157 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import Stash
+
+@MainActor
+@Suite(.serialized)
+struct PanelTests {
+    @Test func keyboardAndRecentCommands() throws {
+        _ = NSApplication.shared
+        let rows = (0..<7).map { Entry(kind: .text, text: "Entry \($0)", source: "Example") }
+        let model = StatusChoices(recent: rows, paused: true, skip: true, history: true, pins: true, queued: true)
+        #expect(model.recent.count == 4)
+        #expect(model.history.contains(.restore))
+        #expect(model.main.contains(.action(.pasteNext)))
+        #expect(model.title(.action(.pause)) != Action.pause.label)
+        var result: StatusChoices.Command?
+        model.choose = { result = $0 }
+        func send(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], _ text: String = "") throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                                     windowNumber: 0, context: nil, characters: text,
+                                                     charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+            #expect(model.key(event))
+        }
+        try send(125)
+        #expect(model.highlight == .action(.region))
+        model.highlight = .action(.pasteNext)
+        try send(125)
+        try send(124)
+        try send(36)
+        #expect(result == .recent(rows[1].id))
+        try send(125)
+        #expect(model.highlight == .action(.pause))
+        try send(21, .command, "4")
+        #expect(result == .recent(rows[3].id))
+        model.shortcuts[.window] = Shortcut.initial(.region)
+        try send(21, [.command, .shift], "4")
+        #expect(result == .action(.window))
+        try send(43, .command, ",")
+        #expect(result == .action(.settings))
+    }
+
+    @Test func statusAndCapturePanels() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try History(root: root)
+        let chart = try sample(prices: false)
+        let data = try #require(Bitmap.png(chart))
+        var items = [
+            Entry(kind: .screenshot, text: "Weekly active users", source: "Example"),
+            Entry(kind: .text, text: "Ship the onboarding fix", source: "Notes"),
+            Entry(kind: .color, text: "#5B8DEF", source: "Design"),
+            Entry(kind: .code, text: "git switch -c", source: "Editor")
+        ]
+        for index in items.indices {
+            items[index].date = Date(timeIntervalSince1970: Double(100 - index))
+            let pixels = index == 0 ? data : nil
+            try store.insert(items[index], payload: pixels, thumbnail: pixels)
+        }
+        let recent = try store.list(limit: 4)
+        let first = try #require(recent.first)
+        #expect(first.id == items[0].id)
+        let choices = StatusChoices(recent: recent, paused: false, skip: false, history: true, pins: false, queued: false)
+        for action in Action.allCases { choices.shortcuts[action] = Shortcut.initial(action) }
+        let menu = StatusSheet(choices: choices, store: store)
+        #expect(menu.size.width == 320)
+        #expect(menu.size.height == 516)
+        try await snapshot("Menu", menu, menu.size)
+        let model = Browser(store)
+        let app = App()
+        app.demo = true
+        app.store = store
+        app.model = model
+        let native = NSMenu()
+        app.menuNeedsUpdate(native)
+        let actions = Set(native.items.compactMap { $0.representedObject as? String })
+        for action: Action in [.display, .region, .window, .record, .text, .translate, .input, .library, .settings] {
+            #expect(actions.contains(action.rawValue))
+        }
+        #expect(native.items.compactMap { $0.representedObject as? UUID } == items.map(\.id))
+        try await snapshot("QuickActions", QuickActions(model: model, item: first, shortcut: "⇧⌘V", close: {}), QuickActions.size)
+        let image = NSImage(cgImage: try sample(prices: true), size: CGSize(width: 364, height: 200))
+        let pin = PinView(title: "Plans & billing", image: image, update: { _, _ in }, close: {})
+        try await snapshot("Pin", pin, CGSize(width: 382, height: 244))
+    }
+
+    private func snapshot<V: View>(_ name: String, _ view: V, _ size: CGSize) async throws {
+        let panel = FloatingPanel(view, size: size, interactive: false, radius: 12)
+        defer { panel.contentView = nil; panel.close() }
+        let host = try #require(panel.contentView)
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(60))
+        host.layoutSubtreeIfNeeded()
+        #expect(!panel.isVisible)
+        #expect(panel.styleMask.contains(.nonactivatingPanel))
+        #expect(host.bounds.size == size)
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        #expect(png.count > 2_500)
+        if let folder = ProcessInfo.processInfo.environment["STASH_SNAPSHOTS"], !folder.isEmpty {
+            let directory = URL(fileURLWithPath: folder, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try png.write(to: directory.appendingPathComponent(name + ".png"), options: .atomic)
+        }
+    }
+
+    private func sample(prices: Bool) throws -> CGImage {
+        let size = prices ? CGSize(width: 364, height: 200) : CGSize(width: 282, height: 140)
+        let canvas = NSImage(size: size, flipped: true) { rect in
+            let ink = NSColor(srgbRed: 0.12, green: 0.14, blue: 0.2, alpha: 1)
+            let orange = NSColor(srgbRed: 0.92, green: 0.45, blue: 0.26, alpha: 1)
+            let line = NSColor(white: 0.87, alpha: 1)
+            func label(_ text: String, _ x: CGFloat, _ y: CGFloat, _ size: CGFloat) {
+                text.draw(at: CGPoint(x: x, y: y), withAttributes: [.font: NSFont.boldSystemFont(ofSize: size), .foregroundColor: ink])
+            }
+            NSColor.white.setFill()
+            rect.fill()
+            if prices {
+                for (i, plan) in ["Starter", "Team", "Enterprise"].enumerated() {
+                    let x = CGFloat(12 + i * 116)
+                    let card = NSBezierPath(roundedRect: CGRect(x: x, y: 12, width: 106, height: 176), xRadius: 6, yRadius: 6)
+                    card.lineWidth = i == 1 ? 2 : 1
+                    (i == 1 ? ink : line).setStroke()
+                    card.stroke()
+                    label(plan, x + 9, 21, 11)
+                    label(["$9", "$29", "Custom"][i], x + 9, 38, 14)
+                    line.setFill()
+                    CGRect(x: x + 9, y: 66, width: 78, height: 3).fill()
+                    CGRect(x: x + 9, y: 74, width: 56, height: 3).fill()
+                    let action = NSBezierPath(roundedRect: CGRect(x: x + 8, y: 159, width: 90, height: 20), xRadius: 4, yRadius: 4)
+                    if i == 1 {
+                        ink.setFill()
+                        action.fill()
+                        "Upgrade".draw(at: CGPoint(x: x + 32, y: 163), withAttributes: [
+                            .font: NSFont.systemFont(ofSize: 10, weight: .medium), .foregroundColor: NSColor.white
+                        ])
+                        orange.setStroke()
+                        let mark = NSBezierPath(roundedRect: action.bounds.insetBy(dx: -3, dy: -3), xRadius: 6, yRadius: 6)
+                        mark.lineWidth = 2
+                        mark.stroke()
+                    } else { line.setStroke(); action.stroke() }
+                }
+            } else {
+                label("Weekly active users", 9, 12, 9)
+                label("24.8k", 240, 10, 12)
+                for (i, height) in [40, 61, 48, 84, 70, 54].enumerated() {
+                    orange.withAlphaComponent(i == 3 ? 1 : i == 1 || i == 4 ? 0.55 : 0.30).setFill()
+                    CGRect(x: 10 + i * 45, y: 128 - height, width: 39, height: height).fill()
+                }
+            }
+            return true
+        }
+        return try #require(canvas.cgImage(forProposedRect: nil, context: nil, hints: nil))
+    }
+}

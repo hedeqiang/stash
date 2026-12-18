@@ -142,7 +142,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateStatusIcon() {
         let label = clipboard.paused ? L("Stash · History paused", "Stash · 记录已暂停") : "Stash"
         status.button?.image = NSImage(systemSymbolName: clipboard.paused ? "pause.circle" : "viewfinder", accessibilityDescription: label)
-        status.button?.toolTip = label
+        status.button?.toolTip = label + L(" · Right-click for all actions", " · 右键查看全部操作")
     }
 
     private func installMenus() {
@@ -158,13 +158,50 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let windowItem = NSMenuItem()
         windowItem.submenu = windowMenu
         main.addItem(windowItem)
-        let menu = NSMenu()
-        menu.delegate = self
         let editItem = NSMenuItem(); editItem.submenu = edit; main.addItem(editItem)
         NSApp.mainMenu = main
         status.button?.image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "Stash")
-        status.button?.toolTip = "Stash"
-        status.menu = menu
+        status.button?.toolTip = L("Stash · Right-click for all actions", "Stash · 右键查看全部操作")
+        status.button?.target = self
+        status.button?.action = #selector(statusClicked)
+        status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        panels.shortcutLabel = { [weak self] action in
+            guard let self, !self.shortcuts.conflicts.contains(action) else { return nil }
+            return self.shortcuts.bindings[action]?.label
+        }
+    }
+
+    @objc private func statusClicked(_ button: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        let native = event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
+        let wasShowing = panels.statusMenu.showing
+        panels.statusMenu.dismiss()
+        if native || !(monitoring || demo) {
+            let menu = NSMenu()
+            menuNeedsUpdate(menu)
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.isFlipped ? button.bounds.maxY + 3 : -3), in: button)
+            return
+        }
+        guard !wasShowing else { return }
+        let target = foreground
+        let recent = (try? store.list(limit: 4)) ?? []
+        let menu = StatusChoices(recent: recent, paused: clipboard.paused, skip: clipboard.skipNext,
+                                 history: !demo, pins: panels.hasPins, queued: !model.queue.isEmpty)
+        menu.shortcuts = shortcuts.bindings.filter { !shortcuts.conflicts.contains($0.key) }
+        menu.choose = { [weak self] command in
+            guard let self else { return }
+            self.panels.statusMenu.dismiss()
+            switch command {
+            case .action(let action): self.performAction(action)
+            case .recent(let id):
+                guard let item = try? self.store.item(id) else { return }
+                self.previous = target?.processIdentifier == self.foreground?.processIdentifier ? target : nil
+                self.handle(.paste, item: item)
+            case .restore: self.restorePins()
+            case .quit: self.quit()
+            }
+        }
+        panels.statusMenu.present(menu, store: store, button: button)
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
@@ -267,6 +304,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func defaultsValueOff(_ key: String) -> Bool { defaults.object(forKey: key) as? Bool == false }
 
     func key(_ event: NSEvent) -> Bool {
+        if panels.statusMenu.showing { return panels.statusMenu.key(event) }
         if settingsWindow?.isKeyWindow == true && shortcuts.capture(event) { return true }
         if event.modifierFlags.contains(.command), event.keyCode == 43, NSApp.modalWindow == nil {
             performAction(.settings)
