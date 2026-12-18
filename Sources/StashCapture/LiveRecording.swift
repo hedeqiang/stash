@@ -201,7 +201,12 @@ final class LiveRecording {
         endShortcutMonitor()
         let end = CMClockGetTime(CMClockGetHostTimeClock())
         await camera?.stop()
-        try await stream.stopCapture()
+        do { try await stream.stopCapture() }
+        catch {
+            // The user can stop capture in macOS, or the selected window can
+            // disappear. Stop accepting input, then finalize the frames we own.
+            encoder.interrupt(error, at: end)
+        }
         started = false
         return try await encoder.finish(at: end)
     }

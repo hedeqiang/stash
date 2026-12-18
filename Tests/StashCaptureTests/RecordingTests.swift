@@ -284,6 +284,96 @@ struct RecordingTests {
         #expect(try !isRed(last))
     }
 
+    @MainActor @Test func interruptedMovieSurvivesCancelledAndFailedShelfImports() async throws {
+        _ = NSApplication.shared
+        let fm = FileManager.default
+        let encoder = try await MovieEncoder.prepare(size: .init(width: 320, height: 180), options: .init()) { _ in }
+        defer { try? fm.removeItem(at: encoder.file) }
+        let frame = try pixelBuffer(red: true)
+        func time(_ seconds: Int64) -> CMTime { .init(value: seconds, timescale: 1) }
+        encoder.queue.sync { encoder.acceptScreen(frame, at: time(4)) }
+        encoder.interrupt(NSError(domain: SCStreamError.errorDomain, code: SCStreamError.Code.userStopped.rawValue),
+                          at: time(5))
+        // A simultaneous Stop must not extend the movie or accept more frames.
+        encoder.interrupt(MovieEncoder.encodingError, at: time(6))
+        encoder.queue.sync { encoder.acceptScreen(frame, at: time(7)) }
+        let recording = try await encoder.finish(at: time(8))
+        #expect(recording.quality.screen.written == 1)
+        #expect(recording.warning != nil)
+        await #expect(throws: CaptureFailure.self) { try await encoder.finish(at: time(9)) }
+        let session = RecordingSession()
+        defer { session.close() }
+        let movie = try await session.preparePreview(recording)
+        #expect(abs(movie.duration - 1) < 0.05)
+        #expect(session.warning != nil)
+        let original = try Data(contentsOf: movie.file)
+        var imports = [URL]()
+        var completions = 0
+        session.saveVideo = { file in
+            imports.append(file)
+            #expect(file != movie.file)
+            #expect(try Data(contentsOf: file) == original)
+            #expect(fm.fileExists(atPath: movie.file.path))
+            if imports.count == 1 { throw CocoaError(.fileWriteOutOfSpace) }
+        }
+        session.completion = { [weak session] url in
+            #expect(url == nil)
+            completions += 1
+            session?.close()
+        }
+        func save() throws -> Task<Void, Never> {
+            try #require(session.export(movie: movie, range: 0...movie.duration, format: .mp4, toShelf: true))
+        }
+        let cancelled = try save()
+        session.cancelExport()
+        await cancelled.value
+        #expect(imports.isEmpty)
+        #expect(completions == 0)
+        #expect(!session.busy)
+        #expect(fm.fileExists(atPath: movie.file.path))
+        try await save().value
+        #expect(imports.count == 1)
+        #expect(completions == 0)
+        #expect(session.warning != nil)
+        #expect(!session.busy)
+        #expect(try Data(contentsOf: movie.file) == original)
+        #expect(imports.allSatisfy { !fm.fileExists(atPath: $0.path) })
+        try await save().value
+        #expect(imports.count == 2)
+        #expect(completions == 1)
+        #expect(!fm.fileExists(atPath: movie.file.path))
+        #expect(imports.allSatisfy { !fm.fileExists(atPath: $0.path) })
+    }
+
+    @Test func interruptionBeforeFirstFrameDoesNotInventAMovie() async throws {
+        let encoder = try await MovieEncoder.prepare(size: .init(width: 320, height: 180), options: .init()) { _ in }
+        defer { encoder.cancel() }
+        encoder.interrupt(CapturePermission.screen)
+        await #expect(throws: CapturePermission.screen) { try await encoder.finish() }
+    }
+
+    @Test func exportReplacesOnlyAfterCompleteCopy() async throws {
+        let fm = FileManager.default
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let original = root.appendingPathComponent("original.mp4")
+        let destination = root.appendingPathComponent("saved.mp4")
+        let bytes = Data([1, 2, 3])
+        try bytes.write(to: destination)
+        await #expect(throws: (any Error).self) {
+            try await MovieExporter.install(original, at: destination, keepSource: true)
+        }
+        #expect(try Data(contentsOf: destination) == bytes)
+        try Data([4, 5, 6]).write(to: original)
+        try await MovieExporter.install(original, at: destination, keepSource: true)
+        #expect(try Data(contentsOf: destination) == Data(contentsOf: original))
+        try bytes.write(to: original)
+        try await MovieExporter.install(original, at: destination, keepSource: false)
+        #expect(try Data(contentsOf: destination) == bytes)
+        #expect(try fm.contentsOfDirectory(atPath: root.path) == ["saved.mp4"])
+    }
+
     @Test func mixesSystemAndMicrophoneOnStaticDesktop() async throws {
         var options = RecordingOptions()
         options.microphone = true

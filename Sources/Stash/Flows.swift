@@ -29,7 +29,6 @@ extension App {
             if self.writeText(link) { self.panels.notify(L("Private link copied", "临时分享链接已复制")) }
         }
         capture.onImage = { [weak self] image in self?.receive(image) }
-        capture.onVideo = { [weak self] url in self?.receiveMovie(url) }
         capture.onError = { [weak self] message in self?.panels.notify(message) }
         capture.onText = { [weak self] text in
             guard let self else { return }
@@ -109,25 +108,29 @@ extension App {
         }
     }
 
-    func receiveMovie(_ url: URL) {
-        Task {
-            let asset = AVURLAsset(url: url)
-            let generator = AVAssetImageGenerator(asset: asset)
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 480, height: 480)
-            let image = try? await generator.image(at: .zero).image
-            let seconds = (try? await asset.load(.duration).seconds) ?? 0
-            let duration = seconds.isFinite ? max(0, seconds) : 0
-            let detail = String(format: "%d:%02d · MP4", Int(duration)/60, Int(duration)%60)
-            let movie = Entry(kind: .recording, text: L("Recording ", "录屏 ") + Self.timestamp(), source: previous?.localizedName ?? "Stash", detail: detail)
-            do {
-                try store.insert(movie, movie: url, thumbnail: image.flatMap(Bitmap.png))
-                if !demo { Diagnostics.record(.recording) }
-                try? FileManager.default.removeItem(at: url)
-                model.reload(reset: true)
-                panels.notify(L("Recording saved to Shelf", "录屏已存入 Shelf"))
-            } catch { panels.notify(error.localizedDescription) }
+    // Capture owns the temporary export and the original recording. Only
+    // acknowledge the export once the library owns an independent movie.
+    func receiveMovie(_ url: URL, source: String) async throws {
+        try Task.checkCancellation()
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let seconds = try await asset.load(.duration).seconds
+        guard !tracks.isEmpty, seconds.isFinite, seconds > 0, seconds < Double(Int.max) else {
+            throw StorageError(L("The recording has no playable video.", "录屏中没有可播放的视频。"))
         }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 480, height: 480)
+        let image = try? await generator.image(at: .zero).image
+        let duration = Int(seconds)
+        let detail = String(format: "%d:%02d · MP4", duration/60, duration%60)
+        let movie = Entry(kind: .recording, text: L("Recording ", "录屏 ") + Self.timestamp(),
+                          source: source, detail: detail)
+        try Task.checkCancellation()
+        try store.insert(movie, movie: url, thumbnail: image.flatMap(Bitmap.png))
+        if !demo { Diagnostics.record(.recording) }
+        model.reload(reset: true)
+        panels.notify(L("Recording saved to Shelf", "录屏已存入 Shelf"))
     }
 
     static func timestamp() -> String {

@@ -19,6 +19,7 @@ enum RecordingControl: CaseIterable {
 @MainActor
 final class RecordingSession: ObservableObject {
     var completion: (URL?) -> Void = { _ in }
+    var saveVideo: (@MainActor (URL) async throws -> Void)?
     var error: (String) -> Void = { _ in }
     var permissionDenied: (CapturePermission) -> Void = { _ in }
     var onPrivacySettings: ((Bool) -> Void)?
@@ -42,6 +43,7 @@ final class RecordingSession: ObservableObject {
     private var initialOptions: RecordingOptions?
     private var indicator: RecordingIndicator?
     private var session: LiveRecording?
+    private var interrupted = false
     private var picker: CapturePicker?
     private var panel = CapturePanel()
     private var job: Task<Void, Never>?
@@ -143,8 +145,8 @@ final class RecordingSession: ObservableObject {
                     }
                     panel.orderOut(nil)
                 }
-                let live = try await LiveRecording(source: source, content: content, options: options) { [weak self] issue in
-                    Task { @MainActor in self?.failed(issue) }
+                let live = try await LiveRecording(source: source, content: content, options: options) { [weak self] _ in
+                    Task { @MainActor in self?.captureInterrupted() }
                 }
                 if Task.isCancelled { live.cancel(); return }
                 session = live
@@ -153,8 +155,9 @@ final class RecordingSession: ObservableObject {
                 began = ProcessInfo.processInfo.systemUptime
                 busy = false
                 initialOptions = options
-                indicator = RecordingIndicator(source: source, pixels: live.dimensions, fps: options.fps)
                 panel.escape = nil
+                if interrupted { stop(); return }
+                indicator = RecordingIndicator(source: source, pixels: live.dimensions, fps: options.fps)
                 let anchor = source.controlPosition
                 panel.show(at: .init(x: anchor.x, y: anchor.y - 30), screen: source.screen, bar: true) {
                     RecordingControls(session: self)
@@ -193,6 +196,14 @@ final class RecordingSession: ObservableObject {
         }
     }
 
+    private func captureInterrupted() {
+        guard session != nil else { return }
+        // The delegate can fire while startCapture is returning, or when a
+        // manual stop is already finalizing the same writer.
+        interrupted = true
+        if !busy { stop() }
+    }
+
     func stop() {
         guard !busy, let session else { return }
         if !paused {
@@ -207,8 +218,11 @@ final class RecordingSession: ObservableObject {
             do {
                 let recording = try await session.finish()
                 self.session = nil
-                original = recording.file
-                let movie = try await MovieExporter(file: recording.file)
+                if Task.isCancelled {
+                    try? FileManager.default.removeItem(at: recording.file)
+                    return
+                }
+                let movie = try await preparePreview(recording)
                 try Task.checkCancellation()
                 busy = false
                 player = AVPlayer(url: recording.file)
@@ -216,27 +230,61 @@ final class RecordingSession: ObservableObject {
                     RecordingPreview(session: self, movie: movie, quality: recording.quality)
                 }
             } catch {
-                if !Task.isCancelled { failed(error) }
+                guard !Task.isCancelled else { return }
+                guard original != nil else { failed(error); return }
+                // The writer finalized the file, but AVAsset could not inspect
+                // it. Let the user save the original instead of deleting it.
+                busy = false
+                warning = error.localizedDescription
+                panel.show(at: center, screen: NSScreen.atMouse, key: true) {
+                    RecordingRecovery(session: self)
+                }
             }
         }
     }
 
-    func export(movie: MovieExporter, range: ClosedRange<Double>, format: MovieExporter.Format, toShelf: Bool) {
-        guard !busy else { return }
-        player?.pause()
-        var destination: URL?
-        if !toShelf {
-            let save = NSSavePanel()
-            save.allowedContentTypes = [format == .gif ? .gif : .mpeg4Movie]
-            save.nameFieldStringValue = "Stash \(Int(Date().timeIntervalSince1970)).\(format.rawValue.lowercased())"
-            // A screen-level overlay otherwise obscures the standard save panel.
-            panel.orderOut(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            let response = save.runModal()
-            panel.makeKeyAndOrderFront(nil)
-            guard response == .OK, let url = save.url else { return }
-            destination = url
+    func preparePreview(_ recording: RecordedMovie) async throws -> MovieExporter {
+        original = recording.file
+        if let issue = recording.warning {
+            warning = local("Recording stopped early. Save the captured part.", "录制提前中断，可保存已录制的部分。") + " " + issue
         }
+        return try await MovieExporter(file: recording.file)
+    }
+
+    private func chooseDestination(_ format: MovieExporter.Format) -> URL? {
+        let save = NSSavePanel()
+        save.allowedContentTypes = [format == .gif ? .gif : .mpeg4Movie]
+        save.nameFieldStringValue = "Stash \(Int(Date().timeIntervalSince1970)).\(format.rawValue.lowercased())"
+        // A screen-level overlay otherwise obscures the standard save panel.
+        panel.orderOut(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        let response = save.runModal()
+        panel.makeKeyAndOrderFront(nil)
+        return response == .OK ? save.url : nil
+    }
+
+    func saveOriginal() {
+        guard !busy, let original, let destination = chooseDestination(.mp4) else { return }
+        busy = true
+        job = Task {
+            do {
+                try await MovieExporter.install(original, at: destination, keepSource: true)
+                completion(nil)
+                NSWorkspace.shared.activateFileViewerSelecting([destination])
+            } catch {
+                busy = false
+                if !Task.isCancelled { warning = error.localizedDescription }
+            }
+        }
+    }
+
+    @discardableResult
+    func export(movie: MovieExporter, range: ClosedRange<Double>, format: MovieExporter.Format,
+                toShelf: Bool) -> Task<Void, Never>? {
+        guard !busy else { return nil }
+        player?.pause()
+        let destination = toShelf ? nil : chooseDestination(format)
+        guard toShelf || destination != nil else { return nil }
         busy = true
         warning = nil
         job = Task { [self] in
@@ -244,22 +292,26 @@ final class RecordingSession: ObservableObject {
                 let url = try await movie.export(format, start: range.lowerBound, end: range.upperBound)
                 if let destination {
                     defer { try? FileManager.default.removeItem(at: url) }
-                    let fm = FileManager.default
-                    if fm.fileExists(atPath: destination.path) {
-                        _ = try fm.replaceItemAt(destination, withItemAt: url)
-                    } else {
-                        try fm.moveItem(at: url, to: destination)
-                    }
+                    try await MovieExporter.install(url, at: destination, keepSource: false)
                     busy = false
                     NSWorkspace.shared.activateFileViewerSelecting([destination])
+                } else if let saveVideo {
+                    defer { try? FileManager.default.removeItem(at: url) }
+                    try Task.checkCancellation()
+                    try await saveVideo(url)
+                    completion(nil)
                 } else {
                     completion(url)
                 }
             } catch {
                 busy = false
-                if !Task.isCancelled { warning = error.localizedDescription }
+                if !Task.isCancelled {
+                    warning = local("Couldn’t save. Retry or export to another location.",
+                                    "保存失败，请重试或导出到其他位置。") + " " + error.localizedDescription
+                }
             }
         }
+        return job
     }
 
     func cancelExport() { job?.cancel() }

@@ -106,6 +106,9 @@ enum CapturePermission: String, LocalizedError, CaseIterable {
 public final class CaptureController {
     public var onImage: (CGImage) -> Void = { _ in }
     public var onVideo: (URL) -> Void = { _ in }
+    /// When set, this replaces onVideo. Import the borrowed file before returning.
+    /// Its lifetime ends when this call returns or throws. A throw keeps the preview open.
+    public var saveVideo: (@MainActor (URL) async throws -> Void)?
     public var onText: (String) -> Void = { _ in }
     public var onTranslation: (String) -> Void = { _ in }
     public var onError: (String) -> Void = { _ in }
@@ -162,11 +165,12 @@ public final class CaptureController {
         if mode == .record {
             let session = RecordingSession()
             recording = session
+            session.saveVideo = saveVideo
             session.onPrivacySettings = onPrivacySettings
             session.error = { [weak self] issue in self?.onError(issue) }
             session.permissionDenied = { [weak self] in self?.showPermission($0, canRequest: false) }
-            session.completion = { [weak self] file in
-                guard let self else { return }
+            session.completion = { [weak self, weak session] file in
+                guard let self, let session, self.recording === session else { return }
                 self.cancel()
                 if let file { self.onVideo(file) }
             }

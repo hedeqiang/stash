@@ -180,6 +180,31 @@ private final class TrimSettings: ObservableObject {
     init(duration: Double) { end = duration }
 }
 
+struct RecordingRecovery: View {
+    @ObservedObject var session: RecordingSession
+    @ObservedObject private var settings = TrimSettings(duration: 0)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(local("Unable to preview recording", "无法预览录屏")).font(.headline)
+            Text(local("Save the original MP4 to try opening it in another player.",
+                       "可保存原始 MP4，尝试使用其他播放器打开。"))
+            Text(session.warning ?? " ").lineLimit(2, reservesSpace: true).foregroundStyle(.orange)
+                .help(session.warning ?? "")
+            HStack {
+                Button(local("Discard", "丢弃"), role: .destructive) { settings.confirmDiscard = true }
+                    .confirmationDialog(local("Discard recording?", "丢弃这段录屏？"), isPresented: $settings.confirmDiscard) {
+                        Button(local("Discard", "丢弃"), role: .destructive) { session.completion(nil) }
+                    }
+                Spacer()
+                if session.busy { ProgressView().controlSize(.small) }
+                Button(local("Save original…", "保存原片…")) { session.saveOriginal() }
+                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }.disabled(session.busy)
+        }.frame(width: 388).padding(12)
+    }
+}
+
 private struct RecordingQualityView: View {
     let quality: RecordingQuality
 
@@ -283,7 +308,8 @@ struct RecordingPreview: View {
                     Text(String(format: "%.2f s", trim.end)).monospacedDigit()
                 }
             }.disabled(session.busy)
-            if let warning = session.warning { Text(warning).foregroundStyle(.orange) }
+            Text(session.warning ?? " ").foregroundStyle(.orange).font(.callout)
+                .lineLimit(2, reservesSpace: true).help(session.warning ?? "")
             if session.busy {
                 HStack {
                     ProgressView().controlSize(.small)

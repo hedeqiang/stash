@@ -33,8 +33,26 @@ struct MovieExporter {
         return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
+    /// Stage beside the destination so even a cross-volume export publishes a
+    /// complete file. Cancellation or a failed copy leaves the old file intact.
+    static func install(_ source: URL, at destination: URL, keepSource: Bool) async throws {
+        try Task.checkCancellation()
+        let fm = FileManager.default
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".Stash-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: staging) }
+        if keepSource { try fm.copyItem(at: source, to: staging) }
+        else { try fm.moveItem(at: source, to: staging) }
+        try Task.checkCancellation()
+        if fm.fileExists(atPath: destination.path) {
+            _ = try fm.replaceItemAt(destination, withItemAt: staging)
+        } else {
+            try fm.moveItem(at: staging, to: destination)
+        }
+    }
+
     /// Always create a fresh file. Clients can move it on success without risking the source.
     func export(_ format: Format, start: Double, end: Double) async throws -> URL {
+        try Task.checkCancellation()
         guard start.isFinite, end.isFinite, start >= 0, end > start, end <= duration else {
             throw CaptureFailure("Choose a valid trim range.", "请选择有效的裁剪范围。")
         }

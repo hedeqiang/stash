@@ -61,6 +61,7 @@ struct RecordingQuality: Sendable {
 struct RecordedMovie: Sendable {
     let file: URL
     let quality: RecordingQuality
+    var warning: String?
 }
 
 /// One host-time timeline for screen, system audio, and microphone. Every input skips the same pause.
@@ -112,6 +113,8 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
     private var requestedAt: CMTime?
     private var quality = RecordingQuality()
     private var stopped = false
+    private var finishing = false
+    private var interruption: Error?
     private var timer: DispatchSourceTimer?
 
     /// AVAssetWriter.startWriting may synchronously initialize the codec for hundreds
@@ -185,7 +188,17 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
         queue.async { self.requestedAt = time }
     }
 
-    func stream(_ stream: SCStream, didStopWithError error: Error) { queue.async { self.fail(error) } }
+    func stream(_ stream: SCStream, didStopWithError error: Error) { interrupt(error) }
+
+    /// A stopped capture stream can leave a perfectly healthy writer. Freeze
+    /// the timeline at interruption, even if the UI is busy when notified.
+    func interrupt(_ error: Error, at time: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) {
+        queue.async {
+            guard !self.stopped else { return }
+            self.timeline.setPaused(true, at: time)
+            self.fail(error)
+        }
+    }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         guard !stopped, !timeline.isPaused, sample.isValid, sample.dataReadiness == .ready else { return }
@@ -310,6 +323,7 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
     private func fail(_ error: Error) {
         guard !stopped else { return }
         stopped = true
+        interruption = error
         timer?.cancel()
         failure(error)
     }
@@ -326,17 +340,25 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
     func finish(at timestamp: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) async throws -> RecordedMovie {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
+                // AVAssetWriter can still report .writing after finishWriting
+                // has been called. A second endSession would raise an exception.
+                guard !self.finishing else {
+                    continuation.resume(throwing: Self.encodingError)
+                    return
+                }
+                self.finishing = true
                 self.stopped = true
                 self.timer?.cancel()
                 guard let previous = self.previous, self.writer.status == .writing else {
-                    continuation.resume(throwing: self.writer.error ?? Self.encodingError)
+                    continuation.resume(throwing: self.writer.error ?? self.interruption ?? Self.encodingError)
                     return
                 }
                 let end = max(self.timeline.position(timestamp) ?? previous, previous + self.interval)
                 self.writer.endSession(atSourceTime: end)
                 self.video.markAsFinished()
                 for track in self.audio.values { track.markAsFinished() }
-                let result = RecordedMovie(file: self.file, quality: self.quality)
+                let result = RecordedMovie(file: self.file, quality: self.quality,
+                                           warning: self.interruption?.localizedDescription)
                 self.writer.finishWriting {
                     if self.writer.status == .completed { continuation.resume(returning: result) }
                     else { continuation.resume(throwing: self.writer.error ?? Self.encodingError) }
