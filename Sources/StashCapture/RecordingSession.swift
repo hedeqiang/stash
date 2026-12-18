@@ -120,14 +120,16 @@ final class RecordingSession: ObservableObject {
         busy = true
         job = Task { [self] in
             do {
-                let file = try await session.finish()
+                let recording = try await session.finish()
                 self.session = nil
-                original = file
-                let movie = try await MovieExporter(file: file)
+                original = recording.file
+                let movie = try await MovieExporter(file: recording.file)
                 try Task.checkCancellation()
                 busy = false
-                player = AVPlayer(url: file)
-                panel.show(at: center, screen: NSScreen.atMouse, key: true) { RecordingPreview(session: self, movie: movie) }
+                player = AVPlayer(url: recording.file)
+                panel.show(at: center, screen: NSScreen.atMouse, key: true) {
+                    RecordingPreview(session: self, movie: movie, quality: recording.quality)
+                }
             } catch {
                 if !Task.isCancelled { failed(error) }
             }

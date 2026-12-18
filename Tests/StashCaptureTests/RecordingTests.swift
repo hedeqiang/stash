@@ -75,22 +75,14 @@ struct RecordingTests {
             timer.resume()
         }
         let elapsed = start.duration(to: clock.now)
-        let url = try await encoder.finish(at: .init(value: Int64(seconds), timescale: 1))
+        let recording = try await encoder.finish(at: .init(value: Int64(seconds), timescale: 1))
+        let url = recording.file
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .video)
         let track = try #require(tracks.first)
         let duration = try await asset.load(.duration).seconds
         let dimensions = try await track.load(.naturalSize)
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-        output.alwaysCopiesSampleData = false
-        reader.add(output)
-        try #require(reader.startReading())
-        var encoded = 0
-        while let sample = output.copyNextSampleBuffer() {
-            encoded += sample.numSamples
-        }
-        try #require(reader.status == .completed)
+        let encoded = try videoSampleCount(asset, track: track)
         let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         let loss = Double(expected - encoded) / Double(expected)
         let first = try #require(firstSubmission)
@@ -102,7 +94,85 @@ struct RecordingTests {
         #expect(dimensions == size)
         #expect(abs(duration - Double(seconds)) <= 1.0 / Double(fps))
         #expect(encoded > 0 && encoded <= submitted)
+        #expect(recording.quality.screen.received == submitted)
+        #expect(recording.quality.screen.rejected == submitted - encoded)
+        #expect(recording.quality.outputFrames == encoded)
         #expect(loss < 0.01)
+    }
+
+    private func videoSampleCount(_ asset: AVAsset, track: AVAssetTrack) throws -> Int {
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        output.alwaysCopiesSampleData = false
+        reader.add(output)
+        try #require(reader.startReading())
+        var encoded = 0
+        while let sample = output.copyNextSampleBuffer() {
+            encoded += sample.numSamples
+        }
+        try #require(reader.status == .completed)
+        return encoded
+    }
+
+    @Test func recordingQualityMatchesVideoAndSeparatesOverlayRefreshes() async throws {
+        let encoder = try await MovieEncoder.prepare(size: .init(width: 320, height: 180), options: .init()) {
+            Issue.record("Quality test failed: \($0)")
+        }
+        defer { try? FileManager.default.removeItem(at: encoder.file) }
+        let image = try pixelBuffer(red: true)
+        func time(_ ms: Int64) -> CMTime { CMTime(value: ms, timescale: 1000) }
+        encoder.willStartStream(at: time(10_000))
+        encoder.queue.sync {
+            encoder.acceptScreen(image, at: time(10_100), receivedAt: time(10_125))
+            encoder.acceptScreen(image, at: time(10_100)) // Duplicate.
+            encoder.acceptScreen(image, at: time(10_090)) // Out of order.
+            encoder.acceptScreen(image, at: .invalid)
+        }
+        // Use a deterministic shortcut tick on a static screen, without a camera or a running timer.
+        encoder.showShortcut("⌘ C", at: time(10_200))
+        try await Task.sleep(for: .milliseconds(50))
+        encoder.queue.sync {
+            encoder.refreshOverlays(at: time(10_300))
+            encoder.refreshOverlays(at: time(10_300)) // Rejected refresh must not affect screen loss.
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        encoder.queue.sync {
+            encoder.acceptScreen(image, at: time(10_400), receivedAt: time(10_450))
+        }
+        encoder.setPaused(true, at: time(10_500))
+        encoder.queue.sync { encoder.acceptScreen(image, at: time(10_600)) }
+        let recording = try await encoder.finish(at: time(10_700))
+        let quality = recording.quality
+        #expect(quality.screen.received == 5)
+        #expect(quality.screen.written == 2)
+        #expect(quality.screen.invalidTime == 3)
+        #expect(quality.inputLoss == 0.6)
+        #expect(quality.refresh.written == 1)
+        #expect(quality.refresh.invalidTime == 1)
+        #expect(quality.compositedFrames == 2)
+        #expect(quality.outputFrames == 3)
+        #expect(quality.firstFrameWait == 0.125)
+        #expect(quality.longestInputGap == 0.3)
+        #expect(quality.longestDelivery == 0.05)
+        #expect(quality.preparation > 0)
+        #expect(quality.longestProcessing > 0)
+        let asset = AVURLAsset(url: recording.file)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try #require(tracks.first)
+        #expect(try videoSampleCount(asset, track: track) == quality.outputFrames)
+    }
+
+    @Test func writerBackpressureCountsOnlyAgainstItsOwnSource() {
+        var quality = RecordingQuality()
+        #expect(quality.inputLoss == nil)
+        quality.screen.record(.written(composited: false))
+        quality.screen.record(.writerBusy)
+        quality.screen.record(.failed)
+        quality.refresh.record(.writerBusy)
+        #expect(quality.screen.writerBusy == 1)
+        #expect(quality.screen.failed == 1)
+        #expect(quality.inputLoss == 2.0 / 3.0)
+        #expect(quality.outputFrames == 1)
     }
 
     private func movingChart(_ pool: CVPixelBufferPool, index: Int) throws -> CVPixelBuffer {
@@ -196,7 +266,7 @@ struct RecordingTests {
             }
             try await Task.sleep(for: .milliseconds(33))
         }
-        let file = try await encoder.finish(at: .init(value: 101, timescale: 1))
+        let file = try await encoder.finish(at: .init(value: 101, timescale: 1)).file
         let movie = try await MovieExporter(file: file)
         #expect(abs(movie.duration - 1) < 0.05)
         #expect(movie.size == .init(width: 320, height: 180))
@@ -235,8 +305,11 @@ struct RecordingTests {
             }
             try await Task.sleep(for: .milliseconds(50))
         }
-        let file = try await encoder.finish(at: epoch + CMTime(value: 1, timescale: 1))
-        let movie = try await MovieExporter(file: file)
+        let recording = try await encoder.finish(at: epoch + CMTime(value: 1, timescale: 1))
+        #expect(recording.quality.screen.received == 1)
+        #expect(recording.quality.inputLoss == 0)
+        #expect(recording.quality.longestInputGap == nil)
+        let movie = try await MovieExporter(file: recording.file)
         #expect(movie.audioCount == 2)
         let mixed = try await movie.export(.mp4, start: 0, end: movie.duration)
         defer { try? FileManager.default.removeItem(at: mixed) }

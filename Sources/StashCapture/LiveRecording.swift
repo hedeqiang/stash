@@ -95,6 +95,7 @@ final class LiveRecording {
         try Task.checkCancellation()
         try await camera?.start(encoder)
         try Task.checkCancellation()
+        encoder.willStartStream()
         try await stream.startCapture()
         started = true
         if cancelled || Task.isCancelled {
@@ -124,7 +125,7 @@ final class LiveRecording {
         if paused { endShortcutMonitor() } else if options.shortcuts { beginShortcutMonitor() }
     }
 
-    func finish() async throws -> URL {
+    func finish() async throws -> RecordedMovie {
         endShortcutMonitor()
         let end = CMClockGetTime(CMClockGetHostTimeClock())
         await camera?.stop()

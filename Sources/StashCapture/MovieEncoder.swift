@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import QuartzCore
 import ScreenCaptureKit
 
 struct RecordingOptions {
@@ -11,6 +12,55 @@ struct RecordingOptions {
     var microphone = false
     var systemAudio = false
     var camera = false
+}
+
+/// Only aggregate counts and relative times leave the encoder. An unchanged screen may
+/// produce no samples, so the requested FPS is never a denominator for input loss.
+struct RecordingQuality: Sendable {
+    enum Result {
+        case written(composited: Bool)
+        case invalidTime, writerBusy, failed
+    }
+
+    struct Frames: Sendable {
+        private(set) var written = 0
+        private(set) var composited = 0
+        private(set) var invalidTime = 0
+        private(set) var writerBusy = 0
+        private(set) var failed = 0
+        var rejected: Int { invalidTime + writerBusy + failed }
+        var received: Int { written + rejected }
+
+        mutating func record(_ result: Result) {
+            switch result {
+            case .written(let composited):
+                written += 1
+                if composited { self.composited += 1 }
+            case .invalidTime: invalidTime += 1
+            case .writerBusy: writerBusy += 1
+            case .failed: failed += 1
+            }
+        }
+    }
+
+    var screen = Frames()
+    var refresh = Frames()
+    var preparation: Double = 0
+    var firstFrameWait: Double?
+    var longestInputGap: Double?
+    var longestDelivery: Double?
+    var longestProcessing: Double = 0
+    var outputFrames: Int { screen.written + refresh.written }
+    var compositedFrames: Int { screen.composited + refresh.composited }
+    var inputLoss: Double? {
+        guard screen.received > 0 else { return nil }
+        return Double(screen.rejected) / Double(screen.received)
+    }
+}
+
+struct RecordedMovie: Sendable {
+    let file: URL
+    let quality: RecordingQuality
 }
 
 /// One host-time timeline for screen, system audio, and microphone. Every input skips the same pause.
@@ -50,7 +100,7 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
     private let video: AVAssetWriterInput
     private let pixels: AVAssetWriterInputPixelBufferAdaptor
     private let audio: [SCStreamOutputType: AVAssetWriterInput]
-    private let context = CIContext(options: [.cacheIntermediates: false])
+    private let context: CIContext
     private let interval: CMTime
     private let failure: (Error) -> Void
     private var timeline = RecordingClock()
@@ -58,6 +108,9 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
     private var lastFrame: CVPixelBuffer?
     private var previous: CMTime?
     private var lastScreenTime: CMTime?
+    private var lastInputPosition: CMTime?
+    private var requestedAt: CMTime?
+    private var quality = RecordingQuality()
     private var stopped = false
     private var timer: DispatchSourceTimer?
 
@@ -76,6 +129,8 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
     }
 
     init(size: CGSize, options: RecordingOptions, failure: @escaping (Error) -> Void) throws {
+        let setup = CACurrentMediaTime()
+        context = CIContext(options: [.cacheIntermediates: false])
         self.failure = failure
         file = FileManager.default.temporaryDirectory.appendingPathComponent("Stash-\(UUID().uuidString).mp4")
         interval = CMTime(value: 1, timescale: Int32(options.fps))
@@ -114,6 +169,7 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
         super.init()
         guard writer.startWriting() else { throw writer.error ?? Self.encodingError }
         writer.startSession(atSourceTime: .zero)
+        quality.preparation = CACurrentMediaTime() - setup
         if options.camera || options.shortcuts {
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now(), repeating: 1 / Double(options.fps))
@@ -125,6 +181,10 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
 
     static let encodingError = CaptureFailure("Unable to encode recording. Try a smaller area.", "无法编码录屏，请缩小范围后重试。")
 
+    func willStartStream(at time: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) {
+        queue.async { self.requestedAt = time }
+    }
+
     func stream(_ stream: SCStream, didStopWithError error: Error) { queue.async { self.fail(error) } }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -135,7 +195,7 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
                   let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
                     as? [[SCStreamFrameInfo: Any]], let raw = attachments.first?[.status] as? Int,
                   SCFrameStatus(rawValue: raw) == .complete else { return }
-            acceptScreen(frame, at: timestamp)
+            acceptScreen(frame, at: timestamp, receivedAt: CMClockGetTime(CMClockGetHostTimeClock()))
         } else {
             acceptAudio(sample, of: type)
         }
@@ -159,55 +219,79 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
         } catch { fail(error) }
     }
 
-    func acceptScreen(_ frame: CVPixelBuffer, at timestamp: CMTime) {
-        guard !timeline.isPaused, !stopped, timestamp.isNumeric else { return }
+    func acceptScreen(_ frame: CVPixelBuffer, at timestamp: CMTime, receivedAt arrival: CMTime? = nil) {
+        guard !timeline.isPaused, !stopped else { return }
+        if let arrival, arrival.isNumeric {
+            if let requestedAt, quality.firstFrameWait == nil, arrival >= requestedAt {
+                quality.firstFrameWait = (arrival - requestedAt).seconds
+            }
+            if timestamp.isNumeric, arrival >= timestamp {
+                quality.longestDelivery = max(quality.longestDelivery ?? 0, (arrival - timestamp).seconds)
+            }
+        }
+        guard timestamp.isNumeric else { quality.screen.record(.invalidTime); return }
         timeline.begin(at: timestamp)
+        guard let position = timeline.position(timestamp), lastInputPosition.map({ position > $0 }) ?? true else {
+            quality.screen.record(.invalidTime)
+            return
+        }
+        if let lastInputPosition {
+            quality.longestInputGap = max(quality.longestInputGap ?? 0, (position - lastInputPosition).seconds)
+        }
+        lastInputPosition = position
         lastScreenTime = timestamp
         lastFrame = frame
-        draw(at: timestamp)
+        let result = draw(at: timestamp)
+        quality.screen.record(result)
     }
 
-    private func refreshOverlays() {
-        let now = CMClockGetTime(CMClockGetHostTimeClock())
-        guard let lastScreenTime, now - lastScreenTime > interval,
+    func refreshOverlays(at now: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) {
+        guard !timeline.isPaused, !stopped, let lastScreenTime, now - lastScreenTime > interval,
               overlays.hasBadge || overlays.camera != nil else { return }
-        draw(at: now)
+        let result = draw(at: now)
+        quality.refresh.record(result)
     }
 
-    private func draw(at timestamp: CMTime) {
-        guard !timeline.isPaused, !stopped, let frame = lastFrame,
-              let time = timeline.position(timestamp), previous.map({ time > $0 }) ?? true,
-              video.isReadyForMoreMediaData else {
+    private func draw(at timestamp: CMTime) -> RecordingQuality.Result {
+        let started = CACurrentMediaTime()
+        defer { quality.longestProcessing = max(quality.longestProcessing, CACurrentMediaTime() - started) }
+        guard let frame = lastFrame, let time = timeline.position(timestamp),
+              previous.map({ time > $0 }) ?? true else { return .invalidTime }
+        guard video.isReadyForMoreMediaData else {
             if writer.status == .failed { fail(writer.error ?? Self.encodingError) }
-            return
+            return .writerBusy
         }
         var output = frame
         if let image = overlays.render(frame: frame, at: timestamp) {
             var target: CVPixelBuffer?
             guard let pool = pixels.pixelBufferPool,
-                  CVPixelBufferPoolCreatePixelBuffer(nil, pool, &target) == kCVReturnSuccess, let target else { return }
+                  CVPixelBufferPoolCreatePixelBuffer(nil, pool, &target) == kCVReturnSuccess, let target else { return .failed }
             context.render(image, to: target)
             output = target
         }
-        guard pixels.append(output, withPresentationTime: time) else { fail(writer.error ?? Self.encodingError); return }
+        guard pixels.append(output, withPresentationTime: time) else {
+            fail(writer.error ?? Self.encodingError)
+            return .failed
+        }
         previous = time
+        return .written(composited: output !== frame)
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         if !stopped && !timeline.isPaused { overlays.camera = sampleBuffer.imageBuffer }
     }
 
-    func setPaused(_ paused: Bool) {
+    func setPaused(_ paused: Bool, at time: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) {
         queue.async {
-            self.timeline.setPaused(paused, at: CMClockGetTime(CMClockGetHostTimeClock()))
+            self.timeline.setPaused(paused, at: time)
             if paused { self.overlays = VideoOverlays() }
         }
     }
 
-    func showShortcut(_ label: String) {
+    func showShortcut(_ label: String, at time: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) {
         queue.async {
             guard !self.stopped, !self.timeline.isPaused else { return }
-            self.overlays.shortcut(label, at: CMClockGetTime(CMClockGetHostTimeClock()))
+            self.overlays.shortcut(label, at: time)
         }
     }
 
@@ -227,7 +311,7 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
         }
     }
 
-    func finish(at timestamp: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) async throws -> URL {
+    func finish(at timestamp: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) async throws -> RecordedMovie {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 self.stopped = true
@@ -240,8 +324,9 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
                 self.writer.endSession(atSourceTime: end)
                 self.video.markAsFinished()
                 for track in self.audio.values { track.markAsFinished() }
+                let result = RecordedMovie(file: self.file, quality: self.quality)
                 self.writer.finishWriting {
-                    if self.writer.status == .completed { continuation.resume(returning: self.file) }
+                    if self.writer.status == .completed { continuation.resume(returning: result) }
                     else { continuation.resume(throwing: self.writer.error ?? Self.encodingError) }
                 }
             }

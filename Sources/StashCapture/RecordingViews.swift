@@ -101,19 +101,68 @@ private final class TrimSettings: ObservableObject {
     @Published var end: Double
     @Published var format = MovieExporter.Format.mp4
     @Published var confirmDiscard = false
+    @Published var showQuality = false
 
     init(duration: Double) { end = duration }
+}
+
+private struct RecordingQualityView: View {
+    let quality: RecordingQuality
+
+    private func milliseconds(_ value: Double?) -> String {
+        guard let value else { return "—" }
+        return String(format: "%.1f ms", value * 1000)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(local("Original recording · \(quality.screen.rejected) of \(quality.screen.received) input frames not written",
+                           "原始录制 · \(quality.screen.received) 帧输入中有 \(quality.screen.rejected) 帧未写入")).font(.headline)
+                HStack(alignment: .top, spacing: 22) {
+                    VStack(spacing: 7) {
+                        LabeledContent(local("Complete screen frames", "完整屏幕输入"), value: quality.screen.received.formatted())
+                        LabeledContent(local("Screen frames written", "屏幕帧写入"), value: quality.screen.written.formatted())
+                        LabeledContent(local("Writer busy", "编码器忙"), value: quality.screen.writerBusy.formatted())
+                        LabeledContent(local("Invalid or late timestamp", "时间戳无效或乱序"), value: quality.screen.invalidTime.formatted())
+                        LabeledContent(local("Render or write failure", "渲染或写入失败"), value: quality.screen.failed.formatted())
+                    }
+                    Divider()
+                    VStack(spacing: 7) {
+                        LabeledContent(local("Encoder setup", "编码器准备"), value: milliseconds(quality.preparation))
+                        LabeledContent(local("Wait for first frame", "等待首帧"), value: milliseconds(quality.firstFrameWait))
+                        LabeledContent(local("Longest input gap", "最长输入间隔"), value: milliseconds(quality.longestInputGap))
+                        LabeledContent(local("Max delivery delay", "最大交付延迟"), value: milliseconds(quality.longestDelivery))
+                        LabeledContent(local("Max render and append", "最长渲染及提交耗时"), value: milliseconds(quality.longestProcessing))
+                    }
+                }.monospacedDigit()
+                Divider()
+                Text(local("\(quality.outputFrames) frames written, including \(quality.refresh.written) extra overlay updates. \(quality.compositedFrames) frames contain overlays.",
+                           "共写入 \(quality.outputFrames) 帧，其中额外刷新叠层 \(quality.refresh.written) 帧。含叠层画面共 \(quality.compositedFrames) 帧。"))
+                Text(local("Input loss counts complete screen frames that could not be written. A gap can mean an unchanged screen or a missed capture. These local statistics cannot distinguish the two.",
+                           "输入损耗仅统计收到却未写入的完整屏幕帧。输入间隔可能来自画面静止或采集遗漏，本机统计无法区分两者。"))
+                    .foregroundStyle(.secondary)
+            }.font(.callout).padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        }.background(.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
+    }
 }
 
 struct RecordingPreview: View {
     @ObservedObject var session: RecordingSession
     let movie: MovieExporter
+    let quality: RecordingQuality
     @ObservedObject private var trim: TrimSettings
 
-    init(session: RecordingSession, movie: MovieExporter) {
+    init(session: RecordingSession, movie: MovieExporter, quality: RecordingQuality) {
         self.session = session
         self.movie = movie
+        self.quality = quality
         trim = TrimSettings(duration: movie.duration)
+    }
+
+    private var lossTitle: String {
+        let rate = quality.inputLoss?.formatted(.percent.precision(.fractionLength(2))) ?? "—"
+        return local("Input loss \(rate)", "输入损耗 \(rate)")
     }
 
     private var minimum: Double { min(0.05, movie.duration) }
@@ -128,11 +177,20 @@ struct RecordingPreview: View {
             HStack {
                 Text(local("Trim recording", "裁剪录屏")).font(.headline)
                 Spacer()
+                Button {
+                    session.player?.pause()
+                    trim.showQuality.toggle()
+                } label: {
+                    Label(trim.showQuality ? local("Back to preview", "返回预览") : lossTitle,
+                          systemImage: trim.showQuality ? "play.rectangle" : "chart.bar")
+                }.controlSize(.small).help(local("Recording quality", "录制质量"))
                 Text("\(Int(movie.size.width)) × \(Int(movie.size.height)) · \(String(format: "%.1f", trim.end - trim.start)) s")
                     .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
-            VideoPlayer(player: session.player)
-                .frame(height: min(360, (NSScreen.main?.visibleFrame.height ?? 720) * 0.42))
+            Group {
+                if trim.showQuality { RecordingQualityView(quality: quality) }
+                else { VideoPlayer(player: session.player) }
+            }.frame(height: min(360, (NSScreen.main?.visibleFrame.height ?? 720) * 0.42))
             Grid(alignment: .leading) {
                 GridRow {
                     Text(local("Start", "开始"))
