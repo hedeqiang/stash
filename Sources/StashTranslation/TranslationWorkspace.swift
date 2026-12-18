@@ -176,7 +176,13 @@ final class TranslationWorkspace {
         guard preferences.choices.contains(where: { $0.id == id }) else { return }
         provider = id
         if id == compareWith { compareWith = nil }
-        request()
+        refreshTranslation()
+    }
+
+    /// The editor promises Return to submit. Never send an unfinished draft
+    /// merely because the user is choosing a service, language or prompt.
+    func refreshTranslation() {
+        if !editing { request() }
     }
 
     func save(_ text: String) {

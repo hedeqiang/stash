@@ -184,6 +184,26 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     #expect(selection.pending == nil)
 }
 
+@MainActor @Test func changingOptionsDoesNotSubmitAnUnfinishedDraft() async {
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let engine = SyntheticEngine()
+    let preferences = configured(engine, suite: suite)
+    preferences.options.ask = false
+    let workspace = TranslationWorkspace(preferences: preferences, text: "", isSelection: false) { _, _ in }
+    workspace.sourceText = "Draft"
+    workspace.choose("second")
+    workspace.target = "fr"
+    workspace.refreshTranslation()
+    await Task.yield()
+    #expect(workspace.editing)
+    #expect(engine.requests.isEmpty)
+    workspace.request()
+    for _ in 0..<40 where workspace.result.pending { await Task.yield() }
+    #expect(engine.requests.count == 1)
+    #expect(engine.requests.first?.target == "fr")
+}
+
 @MainActor @Test func panelStaysVisibleOnSecondaryDisplay() {
     let display = NSRect(x: -1280, y: -500, width: 1280, height: 700)
     let size = NSSize(width: 620, height: 350)

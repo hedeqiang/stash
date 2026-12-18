@@ -1,5 +1,18 @@
 import SwiftUI
 
+private struct TranslationHover: ViewModifier {
+    @ViewState private var hovering = false
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(.white.opacity(hovering ? 0.085 : 0))
+                    .allowsHitTesting(false)
+            }
+            .onHover { hovering = $0 }
+    }
+}
+
 struct TranslationCard: View {
     @Bindable var workspace: TranslationWorkspace
     let copy: (String) -> Void
@@ -23,14 +36,14 @@ struct TranslationCard: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.leading, 16).padding(.trailing, 13).frame(height: 47).background(Style.panel)
+            header.padding(.leading, 17).padding(.trailing, 13).padding(.top, 1).frame(height: 47).background(Style.panel)
             Style.divider.frame(height: 1)
             if workspace.editing {
                 editor
             } else if let choice = workspace.consent {
                 privacyPrompt(choice)
             } else {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 15.5) {
                     source
                     HStack(alignment: .top, spacing: 12) {
                         column(workspace.result, provider: workspace.provider)
@@ -39,7 +52,7 @@ struct TranslationCard: View {
                             column(workspace.comparison, provider: second)
                         }
                     }
-                }.padding(.horizontal, 17).padding(.top, 14).padding(.bottom, 9)
+                }.padding(.horizontal, 17).padding(.top, 14.5).padding(.bottom, 9)
             }
             Style.divider.frame(height: 1)
             footer.padding(.leading, 17).padding(.trailing, 9).frame(height: 43)
@@ -70,10 +83,11 @@ struct TranslationCard: View {
                     Text(title).font(.system(size: 13, weight: .semibold))
                 }
             }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .modifier(TranslationHover())
                 .help(localized("Edit, read aloud or compare translations", "编辑、朗读或对比译文"))
-            HStack(spacing: 9) {
+            HStack(spacing: 7.5) {
                 languageMenu(input: true)
-                Image(systemName: "arrow.right").font(.system(size: 10, weight: .medium))
+                Image(systemName: "arrow.right").font(.system(size: 9, weight: .medium))
                     .foregroundStyle(Style.muted)
                 languageMenu(input: false)
             }
@@ -89,6 +103,7 @@ struct TranslationCard: View {
                 Text(localized("Demo", "示例")).foregroundStyle(Style.muted)
             } else if let showEngines {
                 Button(action: showEngines) { engineLabel }.buttonStyle(.plain)
+                    .modifier(TranslationHover())
                     .accessibilityLabel(localized("Change translation service", "切换翻译服务"))
             } else {
                 Menu {
@@ -106,7 +121,7 @@ struct TranslationCard: View {
                 .font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
             Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(Style.muted)
         }
-        .padding(.horizontal, 11).frame(minWidth: 85, maxWidth: 138).fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 11).frame(minWidth: 86, maxWidth: 138).fixedSize(horizontal: true, vertical: false)
         .frame(height: 26)
         .background(Style.control, in: RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Style.border))
@@ -131,7 +146,7 @@ struct TranslationCard: View {
                 ForEach(Prompt.allCases, id: \.self) { mode in
                     Button {
                         workspace.prompt = mode
-                        workspace.request()
+                        workspace.refreshTranslation()
                     } label: {
                         if workspace.prompt == mode { Label(mode.title, systemImage: "checkmark") }
                         else { Text(mode.title) }
@@ -141,9 +156,9 @@ struct TranslationCard: View {
         }
         if choices.count > 1 {
             Menu(localized("Compare with", "对比译文")) {
-                Button(localized("Off", "关闭")) { workspace.compareWith = nil; workspace.request() }
+                Button(localized("Off", "关闭")) { workspace.compareWith = nil; workspace.refreshTranslation() }
                 ForEach(choices.filter { $0.id != workspace.provider }) { choice in
-                    Button(choice.name) { workspace.compareWith = choice.id; workspace.request() }
+                    Button(choice.name) { workspace.compareWith = choice.id; workspace.refreshTranslation() }
                 }
             }
         }
@@ -155,10 +170,10 @@ struct TranslationCard: View {
         let current = input ? workspace.source : workspace.target
         let actual = input ? workspace.detected : workspace.destination
         return Menu {
-            Button(localized("Automatic", "自动")) { language("", input: input) }
+            languageOption("", label: localized("Automatic", "自动"), current: current, input: input)
             Divider()
             ForEach(TranslationPreferences.languages, id: \.self) { tag in
-                Button(TranslationPreferences.name(tag)) { language(tag, input: input) }
+                languageOption(tag, label: TranslationPreferences.name(tag), current: current, input: input)
             }
         } label: {
             Text(input && current.isEmpty && workspace.sourceText.isEmpty ?
@@ -166,13 +181,19 @@ struct TranslationCard: View {
                 .font(.system(size: 12))
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .modifier(TranslationHover())
         .accessibilityLabel(input ? localized("Source language", "原文语言") : localized("Target language", "目标语言"))
         .help(current.isEmpty ? localized("Automatic", "自动") : TranslationPreferences.name(current))
     }
 
-    private func language(_ tag: String, input: Bool) {
-        if input { workspace.source = tag } else { workspace.target = tag }
-        workspace.request()
+    private func languageOption(_ tag: String, label: String, current: String, input: Bool) -> some View {
+        Button {
+            if input { workspace.source = tag } else { workspace.target = tag }
+            workspace.refreshTranslation()
+        } label: {
+            if current == tag { Label(label, systemImage: "checkmark") }
+            else { Text(label) }
+        }
     }
 
     private var editor: some View {
@@ -192,7 +213,7 @@ struct TranslationCard: View {
             Rectangle().fill(Style.muted.opacity(0.3)).frame(width: 2)
             ScrollView {
                 Text(workspace.sourceText)
-                    .font(.system(size: 12.2)).tracking(-0.17).lineSpacing(4)
+                    .font(.system(size: 12.55)).tracking(0.035).lineSpacing(4.5)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -231,7 +252,7 @@ struct TranslationCard: View {
                         Spacer()
                     }
                 } else {
-                    Text(lane.text).font(.system(size: 16)).lineSpacing(7)
+                    Text(lane.text).font(.system(size: 16)).tracking(0.09).lineSpacing(7.5)
                         .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -265,7 +286,7 @@ struct TranslationCard: View {
             let status = workspace.notice ?? privacyStatus
             Circle().fill(pending || workspace.result.failure != nil ? Style.warning : local ? Style.ready : Style.emphasis)
                 .frame(width: 7, height: 7).padding(.trailing, 8)
-            Text(status).font(.system(size: 12)).foregroundStyle(Style.muted).lineLimit(2)
+            Text(status).font(.system(size: 11.6)).foregroundStyle(Style.muted).lineLimit(2)
                 .truncationMode(.middle).help(status)
             Spacer(minLength: 0)
             if pending {
@@ -322,7 +343,16 @@ struct TranslationCard: View {
                         path.move(to: CGPoint(x: 12, y: 10))
                         path.addLine(to: CGPoint(x: 3, y: 10))
                         path.addLine(to: CGPoint(x: 5, y: 12))
-                    }.stroke(style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
+                    }.stroke(style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+                        .frame(width: 13, height: 13)
+                } else if symbol == "tray" {
+                    Path { path in
+                        path.addRoundedRect(in: CGRect(x: 0.5, y: 7.5, width: 12, height: 4), cornerSize: CGSize(width: 1, height: 1))
+                        path.move(to: CGPoint(x: 2, y: 5))
+                        path.addLine(to: CGPoint(x: 11, y: 5))
+                        path.move(to: CGPoint(x: 4, y: 2.5))
+                        path.addLine(to: CGPoint(x: 9, y: 2.5))
+                    }.stroke(style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
                         .frame(width: 13, height: 13)
                 } else {
                     Image(systemName: symbol).font(.system(size: size == 30 ? 12 : 11, weight: .medium))
@@ -330,9 +360,9 @@ struct TranslationCard: View {
             }
                 .foregroundStyle(highlighted ? Style.emphasis : Style.muted)
                 .frame(width: size, height: size)
-                .background(highlighted ? Style.accent.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .background(highlighted ? Style.accent.opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).help(title).accessibilityLabel(title)
+        }.buttonStyle(.plain).modifier(TranslationHover()).help(title).accessibilityLabel(title)
     }
 }
 
@@ -366,7 +396,7 @@ struct TranslationModeBar: View {
                     .frame(width: 36, height: 36)
                     .background(item == mode ? Style.accent : Color.clear, in: RoundedRectangle(cornerRadius: 9))
                     .contentShape(Rectangle())
-                }.help(item.title + "  " + shortcut(item))
+                }.modifier(TranslationHover()).help(item.title + "  " + shortcut(item))
                     .accessibilityLabel(item.title)
                     .accessibilityAddTraits(item == mode ? .isSelected : [])
             }
@@ -379,7 +409,7 @@ struct TranslationModeBar: View {
                 Button(action: manage) {
                     Image(systemName: "slider.horizontal.3").font(.system(size: 13))
                         .frame(width: 36, height: 36).contentShape(Rectangle())
-                }.help(localized("Manage services…", "管理服务…"))
+                }.modifier(TranslationHover()).help(localized("Manage services…", "管理服务…"))
                     .accessibilityLabel(localized("Manage services", "管理服务"))
             }
         }
