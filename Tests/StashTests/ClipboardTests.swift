@@ -52,6 +52,29 @@ import Testing
     }
 }
 
+@MainActor @Test func skipNextIsBoundToTheCopyAfterTheShortcut() {
+    let paste = NSPasteboard.withUniqueName()
+    defer { paste.releaseGlobally() }
+    let clipboard = Clipboard(board: paste)
+    func copy(_ value: String) {
+        paste.clearContents()
+        paste.setString(value, forType: .string)
+    }
+    copy("Before shortcut")
+    clipboard.skipNext = true
+    #expect(clipboard.poll(source: "Test", ignored: false)?.entry.text == "Before shortcut")
+    #expect(clipboard.skipNext)
+    copy("Do not store")
+    clipboard.observe(source: "Test", bundle: "test", ignored: false)
+    #expect(!clipboard.hasPending && !clipboard.skipNext)
+    clipboard.skipNext = true
+    copy("Already skipped before cancellation")
+    clipboard.skipNext = false
+    #expect(clipboard.poll(source: "Test", ignored: false) == nil)
+    copy("Next ordinary copy")
+    #expect(clipboard.poll(source: "Test", ignored: false)?.entry.text == "Next ordinary copy")
+}
+
 @MainActor @Test func richTextImageAndFile() throws {
     let paste = NSPasteboard.withUniqueName()
     defer { paste.releaseGlobally() }

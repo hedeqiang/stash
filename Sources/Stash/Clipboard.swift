@@ -254,7 +254,26 @@ final class Clipboard {
     var paused = false {
         didSet { reset() }
     }
-    var skipNext = false
+    // A previous copy may still be waiting for the next timer tick when the
+    // shortcut is pressed. Only a change after that press consumes the skip.
+    private var skipAfter: Int?
+    var skipNext: Bool {
+        get { skipAfter != nil }
+        set {
+            guard newValue != skipNext else { return }
+            let current = board.changeCount
+            if newValue {
+                skipAfter = current
+            } else {
+                // Cancelling after a copy must not expose it to the next poll.
+                if current != skipAfter, current != stamp {
+                    stamp = current
+                    pending = nil
+                }
+                skipAfter = nil
+            }
+        }
+    }
     var suspended = false {
         didSet { if !suspended { reset() } }
     }
@@ -285,7 +304,7 @@ final class Clipboard {
         guard changed else { return }
         reset()
         guard !paused, !suspended else { return }
-        if skipNext { skipNext = false; return }
+        if let skipAfter, stamp != skipAfter { self.skipAfter = nil; return }
         guard !ignored else { return }
         pending = (source, bundle)
     }
