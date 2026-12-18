@@ -155,15 +155,11 @@ private struct LinkCardContent {
     }
 
     init(item: Entry, metadata: LinkMetadata?) {
-        let candidate = item.webURL?.host?.lowercased() ?? ""
-        let invalid = CharacterSet(charactersIn: "@/?#\\%").union(.whitespacesAndNewlines).union(.controlCharacters)
-        let raw = candidate.rangeOfCharacter(from: invalid) == nil ? candidate : ""
-        let domain = raw.hasPrefix("www.") ? String(raw.dropFirst(4)) : raw
-        host = domain.isEmpty ? L("Website", "网页") : domain
-        identity = DomainIdentity(domain)
-        initial = domain.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "W"
-        let name = Entry.safeLabel(metadata?.title) ?? Entry.safeLabel(item.displayTitle)
-        title = name?.lowercased() == domain || name?.lowercased() == raw ? nil : name
+        let caption = LinkCaption(item: item, metadata: metadata)
+        host = caption.host
+        title = caption.title
+        identity = DomainIdentity(host, itemID: item.id)
+        initial = host.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "W"
         let description = Entry.safeLabel(metadata?.summary)
         summary = description == title ? nil : description
         image = metadata?.image.flatMap(NSImage.init(data:))
@@ -176,9 +172,9 @@ private struct DomainIdentity {
     let base: Color
     let tint: Color
 
-    init(_ domain: String) {
-        // Swift's hashValue is randomized per process. The same host should
-        // retain its locally drawn cover after relaunch and on other Macs.
+    init(_ domain: String, itemID: UUID) {
+        // Keep one palette per host. Vary the landscape using four random bits
+        // from the stored entry ID, never a URL path, title or query string.
         let hash = domain.utf8.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
         let colors = [
             (0x263A40, 0x93D7C3), (0x273653, 0xA1C4FB),
@@ -187,7 +183,8 @@ private struct DomainIdentity {
             (0x3D3934, 0xECCC8A), (0x2D3D3B, 0xB4D7AD)
         ]
         let pair = colors[Int(hash % UInt64(colors.count))]
-        seed = hash
+        let variant = UInt64(itemID.uuid.15 & 0x0F)
+        seed = hash ^ (variant &* 0x9e3779b97f4a7c15)
         base = Ink.rgb(pair.0)
         tint = Ink.rgb(pair.1)
     }

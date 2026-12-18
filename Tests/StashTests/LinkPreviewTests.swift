@@ -36,6 +36,25 @@ struct LinkPreviewTests {
         #expect(Entry.safeLabel("Release notes") == "Release notes")
     }
 
+    @Test func numberedRepositoryLinksAreDistinctWithoutRequestingMetadata() {
+        let first = link("https://github.com/team-a/notes/issues/42?token=private#anchor")
+        let second = link("https://github.com/team-b/notes/issues/42")
+        let review = link("https://github.com/team-b/notes/pull/42/")
+        #expect(first.displayTitle == "team-a/notes · Issue #42")
+        #expect(second.displayTitle == "team-b/notes · Issue #42")
+        #expect(review.displayTitle == "team-b/notes · PR #42")
+        #expect(link("https://person:pass@github.com/private/notes/issues/42").displayTitle == "42")
+        #expect(link("https://github.com/team%40private/notes/issues/42").displayTitle == "42")
+        #expect(link("https://example.com/private/notes/issues/42").displayTitle == "42")
+        #expect(link("https://github.com/team-a/notes/unlisted/42").displayTitle == "42")
+        var named = first
+        named.detail = "Keyboard shortcuts"
+        #expect(named.displayTitle == named.detail)
+        let root = link("https://www.example.org/?secret=123")
+        #expect(LinkCaption(item: root, metadata: nil).label == "example.org")
+        #expect(LinkCaption(item: first, metadata: LinkMetadata(title: first.text)).label == "team-a/notes · Issue #42 · github.com")
+    }
+
     @Test func previewSearchFollowsTheVisibleCardAndNeverWritesMetadataToHistory() async throws {
         let name = UUID().uuidString
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
@@ -53,12 +72,17 @@ struct LinkPreviewTests {
             return LinkMetadata(title: "独家访谈", summary: "Typography Guide")
         }
         let shelf = Browser(store), library = Browser(store)
+        let description = CardDescription(item: item, previews: store.linkPreviews)
+        #expect(description.label == "\(item.kind.title) · 封面 · example.org · Browser")
         library.filter = .links
         library.query = "  tYpography "
         shelf.query = "访谈"
         #expect(requests == 0 && shelf.items.isEmpty && library.items.isEmpty)
         store.linkPreviews.request(item, manual: true)
+        #expect(!description.status.isEmpty)
         for _ in 0..<100 where shelf.items.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(description.label == "\(item.kind.title) · 独家访谈 · example.org · Browser")
+        #expect(description.status.isEmpty)
         #expect(shelf.selected?.text == item.text)
         #expect(library.items.map(\.id) == [item.id])
         #expect(try store.list("访谈").isEmpty)
@@ -70,6 +94,7 @@ struct LinkPreviewTests {
         shelf.filter = .text
         #expect(shelf.items.map(\.id) == [other.id])
         store.linkPreviews.clear()
+        #expect(description.label == "\(item.kind.title) · 封面 · example.org · Browser")
         #expect(library.items.isEmpty && library.selection == nil)
         #expect(requests == 1)
     }
@@ -205,6 +230,9 @@ struct LinkPreviewTests {
             #expect(pages.metadata(for: item) == original && browser.selection == item.id)
             try await waitForRequest()
             guard case .failed = pages.state(for: item) else { Issue.record("Missing retry action"); return }
+            let description = CardDescription(item: item, previews: pages)
+            #expect(description.label.contains("旅行清单 · example.org"))
+            #expect(description.status == L("Refresh failed. Showing the previous preview.", "刷新失败，保留上次预览。"))
             #expect(pages.matches("northern") == [item.id] && browser.selection == item.id)
             #expect(pages.metadata(for: item) == original)
         }

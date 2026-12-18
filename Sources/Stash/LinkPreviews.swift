@@ -32,6 +32,28 @@ extension Entry {
         let truncated = url.query != nil || url.fragment != nil
         return (parts.string ?? url.host ?? "") + (truncated ? " …" : "")
     }
+
+    // A last component such as "42" is ambiguous. Only expand known public
+    // URL shapes, never arbitrary parent paths that may carry private tokens.
+    static func repositoryReference(_ url: URL) -> String? {
+        guard url.user == nil, url.password == nil,
+              let host = url.host?.lowercased(), ["github.com", "www.github.com"].contains(host)
+        else { return nil }
+        let parts = url.path(percentEncoded: true).split(separator: "/")
+        guard parts.count == 4,
+              parts[0].wholeMatch(of: #/[A-Za-z0-9-]{1,39}/#) != nil,
+              parts[1].wholeMatch(of: #/[A-Za-z0-9._-]{1,100}/#) != nil,
+              parts[3].wholeMatch(of: #/[1-9][0-9]{0,9}/#) != nil
+        else { return nil }
+        let kind: String
+        switch parts[2] {
+        case "issues": kind = "Issue"
+        case "pull": kind = "PR"
+        case "discussions": kind = L("Discussion", "讨论")
+        default: return nil
+        }
+        return "\(parts[0])/\(parts[1]) · \(kind) #\(parts[3])"
+    }
 }
 
 /// One in-memory cache per history. Constructing a History (including demos
@@ -104,6 +126,12 @@ final class LinkPreviews: ObservableObject {
     func metadata(for item: Entry) -> LinkMetadata? {
         guard let row = rows[item.id], row.url == item.webURL else { return nil }
         return row.metadata
+    }
+
+    func failureMessage(for item: Entry) -> String {
+        metadata(for: item) == nil
+            ? L("No preview available. You can still copy the link.", "未能获取预览，仍可复制链接。")
+            : L("Refresh failed. Showing the previous preview.", "刷新失败，保留上次预览。")
     }
 
     func request(_ item: Entry, manual: Bool = false) {
@@ -271,12 +299,52 @@ private struct VisibleLink: NSViewRepresentable {
     }
 }
 
+struct LinkCaption {
+    let host: String
+    let title: String?
+    var label: String { [title, host].compactMap { $0 }.joined(separator: " · ") }
+
+    init(item: Entry, metadata: LinkMetadata?) {
+        let raw = item.webURL?.host?.lowercased() ?? ""
+        let domain = raw.hasPrefix("www.") ? String(raw.dropFirst(4)) : raw
+        host = domain.isEmpty ? L("Website", "网页") : domain
+        let name = Entry.safeLabel(metadata?.title) ?? Entry.safeLabel(item.displayTitle)
+        title = name?.lowercased() == domain || name?.lowercased() == raw ? nil : name
+    }
+}
+
+struct CardDescription: ViewModifier {
+    let item: Entry
+    @ObservedObject var previews: LinkPreviews
+
+    var label: String {
+        let title = item.kind == .link
+            ? LinkCaption(item: item, metadata: previews.metadata(for: item)).label
+            : item.displayTitle
+        return "\(item.kind.title) · \(title) · \(item.source)"
+    }
+
+    var status: String {
+        guard item.kind == .link else { return "" }
+        switch previews.state(for: item) {
+        case .loading: return L("Loading preview", "正在加载预览")
+        case .failed: return previews.failureMessage(for: item)
+        default: return ""
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content.accessibilityLabel(Text(verbatim: label)).accessibilityValue(Text(verbatim: status))
+    }
+}
+
 struct WebTitle: View {
     let item: Entry
     @ObservedObject var previews: LinkPreviews
     var body: some View {
-        let title = Entry.safeLabel(previews.metadata(for: item)?.title) ?? item.displayTitle
-        Text(title).lineLimit(1).help(title)
+        let caption = LinkCaption(item: item, metadata: previews.metadata(for: item))
+        let title = caption.title ?? caption.host
+        Text(verbatim: title).lineLimit(1).help(title)
     }
 }
 
@@ -324,9 +392,7 @@ struct WebActions: View {
                     Button(L("Open in browser", "浏览器打开")) { NSWorkspace.shared.open(url) }
                 }.buttonStyle(.link).foregroundStyle(Ink.rgb(0x9FBBFA)).font(.system(size: 12, weight: .medium))
                 if case .failed = previews.state(for: item) {
-                    Text(previews.metadata(for: item) == nil
-                         ? L("No preview available. You can still copy the link.", "未能获取预览，仍可复制链接。")
-                         : L("Refresh failed. Showing the previous preview.", "刷新失败，保留上次预览。"))
+                    Text(previews.failureMessage(for: item))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } else {

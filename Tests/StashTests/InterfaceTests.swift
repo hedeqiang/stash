@@ -115,7 +115,8 @@ struct InterfaceTests {
             ("https://press.example.org/weekly?ref=sample", L("Weekly roundup", "本周精选"))
         ]
         for (index, link) in links.enumerated() {
-            try store.insert(Entry(date: now.addingTimeInterval(Double(index) * -121), kind: .link,
+            let id = try #require(UUID(uuidString: "00000000-0000-4000-8000-0000000000\(index)0"))
+            try store.insert(Entry(id: id, date: now.addingTimeInterval(Double(index) * -121), kind: .link,
                                    text: link.0, source: "Safari", detail: link.1))
         }
         let badge = try #require(StashBrand.badge)
@@ -186,6 +187,14 @@ struct InterfaceTests {
         #expect(previews.metadata(for: item) == metadata)
         #expect(browser.selection == item.id)
         try await render("Link-Offline", 940, 630, Library(model: browser), defaults)
+        for (index, route) in ["team-a/notes/issues/42", "team-b/notes/issues/42", "team-b/notes/pull/42"].enumerated() {
+            let id = try #require(UUID(uuidString: "00000000-0000-4000-8000-00000000005\(index)"))
+            try store.insert(Entry(id: id, date: now.addingTimeInterval(Double(index) * -121), kind: .link,
+                                   text: "https://github.com/\(route)?ref=sample", source: "Safari"))
+        }
+        browser.library = false
+        browser.query = "github.com"
+        try await render("Link-Related", 760, 440, Shelf(model: browser), defaults)
         #expect(requests == [item.webURL, item.webURL])
     }
 

@@ -43,6 +43,7 @@ extension Entry {
         if kind == .link {
             guard let url = webURL, let host = url.host else { return L("Web page", "网页") }
             if let label = Entry.safeLabel(detail) { return label }
+            if let reference = Self.repositoryReference(url) { return reference }
             let component = url.lastPathComponent
             guard !component.isEmpty, component != "/", component.count <= 80 else { return host }
             let page = component.replacingOccurrences(of: "[-_]+", with: " ", options: .regularExpression)
@@ -348,7 +349,7 @@ struct Card: View {
             .entryDrag(item, model: model)
             .contextMenu { ItemMenu(model: model, item: item, inLibrary: index == nil) }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(item.kind.title) · \(item.displayTitle) · \(item.source)")
+            .modifier(CardDescription(item: item, previews: model.store.linkPreviews))
             .accessibilityAddTraits(selected ? [.isSelected, .isButton] : [.isButton])
             .accessibilityAction { choose() }
     }
