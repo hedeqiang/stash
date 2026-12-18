@@ -213,24 +213,27 @@ extension App {
     }
 
     func edit(_ item: Entry) {
-        guard item.kind.isPicture, let image = Bitmap.load(store.url(item, item.filename)) else { return }
-        let layers = try? Data(contentsOf: store.url(item, "layers.json"))
-        editor.open(image: image, layers: layers) { [weak self] flattened, layers in
-            guard let self else { return }
-            guard var current = try self.store.item(item.id) else { throw StorageError(L("Original deleted", "原图已删除")) }
-            let data = try ImageFormat.png.encode(flattened)
-            try data.write(to: self.store.url(item, "rendered.png"), options: .atomic)
-            try layers.write(to: self.store.url(item, "layers.json"), options: .atomic)
-            try Bitmap.thumbnail(data)?.write(to: self.store.url(item, "thumb.png"), options: .atomic)
-            current.edited = true
-            current.ocr = ""
-            current.date = Date()
-            current.detail = "\(flattened.width) × \(flattened.height) · PNG"
-            try self.store.update(current)
-            self.model.reload(reset: true)
-            self.indexImage(current)
-            self.panels.notify(L("Saved to Shelf", "已保存到 Shelf"))
-        }
+        do {
+            guard let current = try store.item(item.id), current.kind.isPicture else {
+                throw StorageError(L("Original deleted", "原图已删除"))
+            }
+            var base = try store.editLayers(for: current)
+            guard let image = Bitmap.load(store.url(current, current.filename)) else {
+                throw StorageError(L("Image unavailable", "图片无法打开"))
+            }
+            editor.open(image: image, layers: base) { [weak self] flattened, layers in
+                guard let self else { throw CocoaError(.userCancelled) }
+                let data = try ImageFormat.png.encode(flattened)
+                guard let thumbnail = Bitmap.thumbnail(data) else { throw CocoaError(.fileWriteUnknown) }
+                let saved = try self.store.saveEdit(item.id, replacing: base, rendered: data, layers: layers,
+                                                    thumbnail: thumbnail,
+                                                    detail: "\(flattened.width) × \(flattened.height) · PNG")
+                base = layers
+                self.model.reload(reset: true)
+                self.indexImage(saved)
+                self.panels.notify(L("Saved to Shelf", "已保存到 Shelf"))
+            }
+        } catch { panels.notify(error.localizedDescription) }
     }
 
     func savePicture(_ item: Entry, automatic: Bool) {

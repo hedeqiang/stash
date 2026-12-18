@@ -279,6 +279,51 @@ final class History {
 
     private var pendingImports: URL { root.appendingPathComponent(".pending-import", isDirectory: true) }
 
+    /// Missing or unreadable annotations must not silently reopen an unredacted original.
+    func editLayers(for entry: Entry) throws -> Data? {
+        try checkStagingDirectory(directory(entry.id))
+        let original = url(entry, entry.filename)
+        guard try files.attributesOfItem(atPath: original.path)[.type] as? FileAttributeType == .typeRegular
+        else { throw CocoaError(.fileReadCorruptFile) }
+        guard entry.edited else { return nil }
+        let layers = url(entry, "layers.json")
+        guard try files.attributesOfItem(atPath: layers.path)[.type] as? FileAttributeType == .typeRegular
+        else { throw CocoaError(.fileReadCorruptFile) }
+        return try Data(contentsOf: layers)
+    }
+
+    /// Install one complete revision. Preserve immutable files without duplicating their bytes.
+    /// The editor may outlive the item or another editor's save, so check the base layers again.
+    func saveEdit(_ id: UUID, replacing expected: Data?, rendered: Data, layers: Data,
+                  thumbnail: Data, detail: String) throws -> Entry {
+        guard let current = try item(id), current.kind.isPicture else {
+            throw StorageError(L("Original deleted", "原图已删除"))
+        }
+        guard !rendered.isEmpty, !layers.isEmpty, !thumbnail.isEmpty else { throw CocoaError(.fileWriteUnknown) }
+        var updated = current
+        updated.edited = true
+        updated.ocr = ""
+        updated.date = Date()
+        updated.detail = detail
+        try importMedia(updated) { next in
+            guard try editLayers(for: current) == expected else {
+                throw StorageError(L("A newer edit exists. Export your draft before reopening.",
+                                     "已有更新的标注版本，请先导出当前草稿再重新打开。"))
+            }
+            let outputs = ["rendered.png": rendered, "layers.json": layers, "thumb.png": thumbnail]
+            for source in try files.contentsOfDirectory(at: directory(id), includingPropertiesForKeys: nil)
+            where outputs[source.lastPathComponent] == nil {
+                guard try files.attributesOfItem(atPath: source.path)[.type] as? FileAttributeType == .typeRegular
+                else { throw CocoaError(.fileReadCorruptFile) }
+                try files.linkItem(at: source, to: next.appendingPathComponent(source.lastPathComponent))
+            }
+            for (name, bytes) in outputs {
+                try bytes.write(to: next.appendingPathComponent(name), options: .withoutOverwriting)
+            }
+        }
+        return updated
+    }
+
     /// The old directory and the new row cannot be switched by one filesystem operation.
     /// Store the commit marker in the same SQLite transaction as the metadata and search index.
     func importMedia(_ entry: Entry, stageFiles: (URL) throws -> Void) throws {

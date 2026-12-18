@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import Stash
 
@@ -59,5 +60,98 @@ func temporaryHistory(_ test: (History) throws -> Void) throws {
             #expect(results.count == expected)
             #expect(results.allSatisfy { $0.text.contains(term) })
         }
+    }
+}
+
+private struct ImageDraft {
+    let number: UInt8
+    var rendered: Data { Data([1, number]) }
+    var layers: Data { Data("{\"revision\":\(number)}".utf8) }
+    var thumb: Data { Data([2, number]) }
+
+    func save(_ store: History, _ id: UUID, replacing previous: ImageDraft?) throws -> Entry {
+        try store.saveEdit(id, replacing: previous?.layers, rendered: rendered, layers: layers, thumbnail: thumb,
+                           detail: "Revision \(number)")
+    }
+
+    func verify(_ store: History, _ item: Entry) throws {
+        #expect(try store.item(item.id) == item)
+        #expect(item.edited)
+        #expect(try Data(contentsOf: store.url(item, item.filename)) == Data([7, 8, 9]))
+        #expect(try Data(contentsOf: store.url(item)) == rendered)
+        #expect(try store.editLayers(for: item) == layers)
+        #expect(try Data(contentsOf: store.url(item, "thumb.png")) == thumb)
+        #expect(try Data(contentsOf: store.url(item, "notes.bin")) == Data([6]))
+        let pending = store.root.appendingPathComponent(".pending-import")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: pending.path).isEmpty)
+    }
+}
+
+@Test func annotationRevisionRollbackAndRetry() throws {
+    try temporaryHistory { store in
+        let item = Entry(kind: .screenshot, text: "Fixture", source: "Canvas", favorite: true,
+                         pastes: 4, boards: [UUID()])
+        try store.insert(item, payload: Data([7, 8, 9]), thumbnail: Data([0]))
+        try Data([6]).write(to: store.url(item, "notes.bin"))
+        let first = ImageDraft(number: 1), draft = ImageDraft(number: 2)
+        var saved = try first.save(store, item.id, replacing: nil)
+        saved.ocr = "IndexedFirstRevision"
+        try store.update(saved)
+        try first.verify(store, saved)
+
+        // Failure while writing the second file must leave the live directory untouched.
+        #expect(throws: CocoaError.self) {
+            try store.importMedia(saved) { stage in
+                try draft.rendered.write(to: stage.appendingPathComponent("rendered.png"))
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+        }
+        try first.verify(store, saved)
+
+        // Fail after swapping directories and updating FTS, just before the shared commit.
+        var connection: OpaquePointer?
+        let result = sqlite3_open(store.root.appendingPathComponent("history.sqlite").path, &connection)
+        defer { sqlite3_close(connection) }
+        try #require(result == SQLITE_OK)
+        let trigger = """
+          CREATE TRIGGER fail_revision BEFORE INSERT ON committed_imports
+          BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END
+          """
+        try #require(sqlite3_exec(connection, trigger, nil, nil, nil) == SQLITE_OK)
+        #expect(throws: StorageError.self) { try draft.save(store, item.id, replacing: first) }
+        try first.verify(store, saved)
+        let reopened = try History(root: store.root)
+        try first.verify(reopened, saved)
+        #expect(try reopened.list("IndexedFirstRevision") == [saved])
+
+        // Retry the same draft without reopening the editor or losing local metadata.
+        try #require(sqlite3_exec(connection, "DROP TRIGGER fail_revision", nil, nil, nil) == SQLITE_OK)
+        let updated = try draft.save(store, item.id, replacing: first)
+        try draft.verify(store, updated)
+        let latest = try History(root: store.root)
+        try draft.verify(latest, updated)
+        #expect(updated.ocr.isEmpty && updated.favorite && updated.pastes == 4 && updated.boards == item.boards)
+        #expect(try latest.list("IndexedFirstRevision").isEmpty)
+        #expect(try latest.list("Revision 2") == [updated])
+    }
+}
+
+@Test func annotationStaleWindowsMissingLayersAndDeletion() throws {
+    try temporaryHistory { store in
+        let item = Entry(kind: .image, text: "Fixture", source: "Test")
+        try store.insert(item, payload: Data([7, 8, 9]))
+        try Data([6]).write(to: store.url(item, "notes.bin"))
+        let first = ImageDraft(number: 1), draft = ImageDraft(number: 2)
+        let saved = try first.save(store, item.id, replacing: nil)
+        #expect(throws: StorageError.self) { try draft.save(store, item.id, replacing: nil) }
+        try first.verify(store, saved)
+        try FileManager.default.removeItem(at: store.url(saved, "layers.json"))
+        #expect(throws: CocoaError.self) { try store.editLayers(for: saved) }
+        #expect(throws: CocoaError.self) { try draft.save(store, item.id, replacing: first) }
+        #expect(try Data(contentsOf: store.url(saved)) == first.rendered)
+        try store.delete([item.id])
+        #expect(throws: StorageError.self) { try draft.save(store, item.id, replacing: first) }
+        #expect(try store.item(item.id) == nil)
+        #expect(!FileManager.default.fileExists(atPath: store.directory(item.id).path))
     }
 }
