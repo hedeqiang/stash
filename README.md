@@ -13,7 +13,7 @@ Stash 是一款开源的 macOS 菜单栏工具。截图、录屏、剪贴板历�
 
 Stash 支持 macOS 15 及以上版本，包括 Apple 芯片和 Intel Mac。预览版使用项目自签证书，未经 Apple 公证，不包含 iCloud 权限。首次打开可能被系统拦截，请先核对签名和校验和，并阅读 [Apple 的安全说明](https://support.apple.com/zh-cn/102445)。无需安装证书。
 
-[下载 0.1.0-beta.3 通用版 ZIP](https://github.com/hedeqiang/stash/releases/download/v0.1.0-beta.3/Stash-0.1.0-beta.3.zip) · [发布页与校验和](https://github.com/hedeqiang/stash/releases/tag/v0.1.0-beta.3) · [预览版说明](Docs/PREVIEW.md)
+[下载 0.1.0-beta.4 通用版 ZIP](https://github.com/hedeqiang/stash/releases/download/v0.1.0-beta.4/Stash-0.1.0-beta.4.zip) · [发布页与校验和](https://github.com/hedeqiang/stash/releases/tag/v0.1.0-beta.4) · [预览版说明](Docs/PREVIEW.md)
 
 ### 使用 Homebrew
 
@@ -54,7 +54,10 @@ open dist/Stash.app
 | 标注和导出 | 箭头、形状、文字、编号、裁剪、打码和背景。支持 PNG、JPEG、HEIC、WebP。 |
 | 录屏 | 选择画面范围和帧率，选录系统声音、麦克风、摄像头或按键提示。支持暂停、裁剪和 MP4、GIF 导出。 |
 | 翻译 | 划词、截图、键入或从历史翻译。默认使用 Apple 翻译，可选兼容 OpenAI 或 Anthropic 协议的模型服务，支持对比和朗读。 |
+| [链接卡片](Docs/GUIDE.md#链接卡片) | 显示网页标题、域名和封面。空格看大图与摘要，右键可单独联网加载。复制和粘贴保留原始网址。 |
 | 资料库 | 按日期、类型、来源、收藏或固定板查找内容。支持网格、列表、批量删除和保留期限。 |
+
+![链接卡片的网页封面和离线显示效果](Docs/Media/Links.png)
 
 ![Stash 图层标注编辑器](Docs/Media/Editor.png)
 
@@ -69,6 +72,7 @@ open dist/Stash.app
 - 初次启动可选择是否记录剪贴板。历史和媒体默认保存在 `~/Library/Application Support/Stash/`。默认保留 30 天，固定板条目免于到期清理。可按需读取、暂停、跳过下一次复制或忽略指定应用。
 - Stash 跳过标为隐藏或临时的内容。来源应用未标记的密码和验证码仍可能进入历史。标注保留原图和图层，请只分发检查过的导出件。
 - 屏幕截图和录制需屏幕录制权限。自动粘贴和划词依赖辅助功能。在首次引导或「设置 → 隐私」中，可将 Stash.app 拖入这两项的系统权限列表，再手动打开开关。[查看拖拽指引](Docs/GUIDE.md#设置系统权限)。麦克风、摄像头按需授权。系统翻译首次使用可能要下载语言包。
+- 链接默认使用浏览器提供的标题和本地绘制的封面。手动加载或开启自动预览会访问网页和图片来源，网页摘要和图片仅在内存中缓存。
 - 模型翻译、iCloud 同步、分享和诊断默认关闭。开启模型翻译后，原文会发送到你选定的接口。密钥存入钥匙串。iCloud 需要具有相应权限的签名版本。分享使用自己的 S3 或 R2 存储，链接过期后仍需按存储策略清理对象。
 
 ## 开发与反馈
