@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import ScreenCaptureKit
 import Testing
 @testable import StashCapture
 
@@ -74,6 +75,58 @@ struct RecordingTests {
         let last = try #require(CGImageSourceCreateImageAtIndex(images, 7, nil))
         #expect(try isRed(first))
         #expect(try !isRed(last))
+    }
+
+    @Test func mixesSystemAndMicrophoneOnStaticDesktop() async throws {
+        var options = RecordingOptions()
+        options.microphone = true
+        options.systemAudio = true
+        let encoder = try MovieEncoder(size: .init(width: 320, height: 180), options: options) { error in
+            Issue.record("Audio encoder failed: \(error)")
+        }
+        defer { try? FileManager.default.removeItem(at: encoder.file) }
+        let image = try pixelBuffer(red: true)
+        let epoch = CMTime(value: 12, timescale: 1)
+        encoder.queue.sync { encoder.acceptScreen(image, at: epoch) }
+        for step in 0..<20 {
+            let time = epoch + CMTime(value: Int64(step), timescale: 20)
+            let system = try audio(channels: 2, at: time)
+            let mic = try audio(channels: 1, at: time)
+            encoder.queue.sync {
+                encoder.acceptAudio(system, of: .audio)
+                encoder.acceptAudio(mic, of: .microphone)
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let file = try await encoder.finish(at: epoch + CMTime(value: 1, timescale: 1))
+        let movie = try await MovieExporter(file: file)
+        #expect(movie.audioCount == 2)
+        let mixed = try await movie.export(.mp4, start: 0, end: movie.duration)
+        defer { try? FileManager.default.removeItem(at: mixed) }
+        let output = try await MovieExporter(file: mixed)
+        #expect(output.audioCount == 1)
+        #expect(abs(output.duration - 1) < 0.05)
+    }
+
+    private func audio(channels: UInt32, at time: CMTime) throws -> CMSampleBuffer {
+        let format = try #require(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000,
+                                                 channels: channels, interleaved: true))
+        let frames = 2400
+        let bytes = frames * Int(channels) * 2
+        var storage: CMBlockBuffer?
+        let status = CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: bytes,
+                                                       blockAllocator: nil, customBlockSource: nil, offsetToData: 0,
+                                                       dataLength: bytes, flags: 0, blockBufferOut: &storage)
+        #expect(status == kCMBlockBufferNoErr)
+        let block = try #require(storage)
+        CMBlockBufferFillDataBytes(with: 0, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes)
+        var output: CMSampleBuffer?
+        let result = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: nil, dataBuffer: block, formatDescription: format.formatDescription, sampleCount: frames,
+            presentationTimeStamp: time, packetDescriptions: nil, sampleBufferOut: &output
+        )
+        #expect(result == noErr)
+        return try #require(output)
     }
 
     private func isRed(_ image: CGImage) throws -> Bool {
