@@ -6,7 +6,7 @@ private struct TranslationHover: ViewModifier {
         content
             .overlay {
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(.white.opacity(hovering ? 0.085 : 0))
+                    .fill(TranslationStyle.overlayInk.opacity(hovering ? 0.085 : 0))
                     .allowsHitTesting(false)
             }
             .onHover { hovering = $0 }
@@ -59,11 +59,10 @@ struct TranslationCard: View {
         }
         .background(Style.base)
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.white.opacity(0.09)))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Style.overlayInk.opacity(0.09)))
         .foregroundStyle(Style.label)
         .controlSize(.small)
         .tint(Style.accent)
-        .environment(\.colorScheme, .dark)
         .onAppear { focused = workspace.editing }
         .onChange(of: workspace.editing) { focused = workspace.editing }
         .onChange(of: workspace.compareWith != nil) { expandComparison?(workspace.compareWith != nil) }
@@ -202,9 +201,12 @@ struct TranslationCard: View {
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField(localized("Enter or paste text", "输入或粘贴文字"), text: $workspace.sourceText, axis: .vertical)
+            let hint = localized("Enter or paste text", "输入或粘贴文字")
+            TextField(hint, text: $workspace.sourceText, prompt: Style.placeholder(hint), axis: .vertical)
                 .lineLimit(3...4).textFieldStyle(.plain).font(.system(size: 15))
+                .foregroundStyle(Style.label).tint(Style.emphasis)
                 .padding(9).background(Style.control, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? Style.emphasis : Style.border))
                 .focused($focused)
             Text(localized("Return to translate · Return again to paste · Shift-Return for a new line",
                            "回车翻译 · 再按回车粘贴译文 · Shift-回车换行"))
@@ -411,7 +413,8 @@ struct TranslationModeBar: View {
                         else { Image(systemName: item.symbol).font(.system(size: 13)) }
                     }
                     .frame(width: 36, height: 36)
-                    .background(item == mode ? Style.accent : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+                    .foregroundStyle(item == mode ? Color.white : Style.label)
+                    .background(item == mode ? Style.prominent : Color.clear, in: RoundedRectangle(cornerRadius: 9))
                     .contentShape(Rectangle())
                 }.modifier(TranslationHover()).help(item.title + "  " + shortcut(item))
                     .accessibilityLabel(item.title)
@@ -433,7 +436,6 @@ struct TranslationModeBar: View {
         .padding(6).buttonStyle(.plain).foregroundStyle(Style.label)
         .background(Style.base, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Style.border))
-        .environment(\.colorScheme, .dark)
     }
 
     private func shortcut(_ item: TranslationMode) -> String {
@@ -484,6 +486,13 @@ struct TranslationEngineMenu: View {
     let manage: (() -> Void)?
     private typealias Style = TranslationStyle
 
+    /// Keep setup instructions legible even when the engine cannot be chosen.
+    private struct RowButton: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.opacity(configuration.isPressed ? 0.75 : 1)
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { reader in
@@ -493,8 +502,10 @@ struct TranslationEngineMenu: View {
                             Button { choose(row.id) } label: {
                                 HStack(spacing: 10) {
                                     ServiceIcon(id: row.id, name: row.name, size: 22)
+                                        .opacity(row.enabled ? 1 : 0.66)
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(row.name).font(.system(size: 13))
+                                            .foregroundStyle(row.enabled ? Style.label : Style.muted)
                                         Text(row.detail).font(.system(size: 11))
                                             .foregroundStyle(row.enabled ? Style.muted : Style.warning)
                                     }.lineLimit(1)
@@ -512,7 +523,7 @@ struct TranslationEngineMenu: View {
                                                 in: RoundedRectangle(cornerRadius: 7))
                                     .contentShape(Rectangle())
                             }
-                            .id(index).disabled(!row.enabled)
+                            .id(index).buttonStyle(RowButton()).disabled(!row.enabled)
                             .onHover { if $0 && row.enabled { menu.focus = index } }
                             .accessibilityAddTraits(menu.current == row.id ? .isSelected : [])
                         }
@@ -533,6 +544,5 @@ struct TranslationEngineMenu: View {
         }.padding(6).buttonStyle(.plain).foregroundStyle(Style.label)
             .background(Style.panel, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Style.border))
-            .environment(\.colorScheme, .dark)
     }
 }

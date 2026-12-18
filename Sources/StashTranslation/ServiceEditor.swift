@@ -43,7 +43,8 @@ struct ServiceEditor: View {
                 VStack(alignment: .leading, spacing: 13) {
                     formRow(localized("Base URL", "接口地址"), hint: localized(
                         "Change it to use a proxy or a regional endpoint.", "可改用代理或区域接口。")) {
-                        TextField("https://example.com/v1", text: $draft.baseURL).textContentType(.URL)
+                        TextField("https://example.com/v1", text: $draft.baseURL,
+                                  prompt: Style.placeholder("https://example.com/v1")).textContentType(.URL)
                     } accessory: {
                         if let preset = draft.preset {
                             icon("arrow.counterclockwise", localized("Reset URL", "重置地址")) { draft.baseURL = preset.baseURL }
@@ -60,7 +61,7 @@ struct ServiceEditor: View {
                                 Spacer()
                             } else {
                                 // Keep secure input active even when checking the key suffix.
-                                SecureField(placeholder, text: $secret)
+                                SecureField(placeholder, text: $secret, prompt: Style.placeholder(placeholder))
                                 if showSecret {
                                     Text(Self.keyPreview(secret)).lineLimit(1).fixedSize()
                                         .textSelection(.disabled).accessibilityHidden(true)
@@ -84,7 +85,8 @@ struct ServiceEditor: View {
                             localized("\(models.count) models from the service’s model list. Smaller models are faster for translation.",
                                       "已获取 \(models.count) 个模型，较小的模型通常翻译更快。")) {
                         HStack(spacing: 4) {
-                            TextField(localized("Model ID", "模型 ID"), text: $draft.model)
+                            let hint = localized("Model ID", "模型 ID")
+                            TextField(hint, text: $draft.model, prompt: Style.placeholder(hint))
                             if !models.isEmpty {
                                 Menu {
                                     ForEach(models, id: \.self) { name in Button(name) { draft.model = name } }
@@ -133,6 +135,7 @@ struct ServiceEditor: View {
             }.padding(.horizontal, 20).frame(height: 50)
         }
         .textFieldStyle(.plain)
+        .tint(Style.emphasis)
         .onChange(of: changed, initial: true) { editsChanged(changed) }
         .onChange(of: secret) { showSecret = false }
         .onChange(of: draft.keyAccount) {
@@ -168,7 +171,8 @@ struct ServiceEditor: View {
             ServiceIcon(id: draft.id, name: draft.name, size: 36)
             VStack(alignment: .leading, spacing: 2) {
                 if draft.preset == nil {
-                    TextField(localized("Name", "名称"), text: $draft.name)
+                    let hint = localized("Name", "名称")
+                    TextField(hint, text: $draft.name, prompt: Style.placeholder(hint))
                         .font(.system(size: 15, weight: .semibold))
                     Picker(localized("Format", "格式"), selection: $draft.format) {
                         ForEach(ModelService.Format.allCases, id: \.self) { Text($0.rawValue).tag($0) }

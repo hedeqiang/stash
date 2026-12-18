@@ -17,11 +17,17 @@ enum TranslationStyle {
     static let divider = color(0x24252a, 0xdfe1e6)
     static let label = color(0xf1f1f3, 0x191b20)
     static let muted = color(0xaaaab2, 0x565b65)
-    static let dim = color(0x83858f, 0x656974)
+    static let dim = color(0x92949f, 0x5f636f)
+    static let overlayInk = color(0xffffff, 0x000000)
     static let accent = color(0xd55928, 0xca4d1f)
+    static let prominent = color(0xc74d1f, 0xca4d1f)
     static let emphasis = color(0xf08b50, 0xa44320)
     static let ready = color(0x57c793, 0x23875e)
-    static let warning = color(0xe2ad45, 0x93580f)
+    static let warning = color(0xe2ad45, 0x90550c)
+
+    static func placeholder(_ label: String) -> Text {
+        Text(label).foregroundStyle(dim)
+    }
 }
 
 struct ServiceIcon: View {
@@ -62,14 +68,15 @@ struct ServiceButton: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        let fill = prominent ? TranslationStyle.prominent : TranslationStyle.control
         configuration.label
             .font(.system(size: 12))
-            .foregroundStyle(prominent ? Color.white : TranslationStyle.label)
+            .foregroundStyle(isEnabled ? (prominent ? Color.white : TranslationStyle.label) : TranslationStyle.dim)
             .padding(.horizontal, 11).frame(height: 28)
-            .background(prominent ? TranslationStyle.accent : TranslationStyle.control,
+            .background(isEnabled ? fill : TranslationStyle.selected,
                         in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(prominent ? Color.clear : TranslationStyle.border))
-            .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.65 : 1)
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(prominent || !isEnabled ? Color.clear : TranslationStyle.border))
+            .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }
 
@@ -358,7 +365,7 @@ struct TranslationSettings: View {
             TextEditor(text: Binding(
                 get: { preferences.options.prompts[prompt.rawValue] ?? prompt.instruction },
                 set: { preferences.options.prompts[prompt.rawValue] = $0 }
-            )).frame(height: 100).font(.body)
+            )).frame(height: 100).font(.body).foregroundStyle(Style.label).tint(Style.emphasis)
             HStack {
                 Text(localized("Use {source} and {target} for language names.", "使用 {source} 和 {target} 代表原文和目标语言。"))
                     .font(.caption).foregroundStyle(Style.muted)

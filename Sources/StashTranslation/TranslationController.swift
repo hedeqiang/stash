@@ -134,7 +134,6 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.isMovableByWindowBackground = true
-        panel.appearance = NSAppearance(named: .darkAqua)
         panel.title = localized("Translation", "翻译")
         panel.handleKey = { [weak self] event in self?.handleKey(event) == true }
         let paste: (String) -> Void = { [weak self, weak workspace] output in
@@ -225,7 +224,6 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         let host = NSHostingView(rootView: content)
         let contentSize = size ?? host.fittingSize
         host.sizingOptions = []
-        window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = host
         window.setContentSize(contentSize)
         window.level = .floating

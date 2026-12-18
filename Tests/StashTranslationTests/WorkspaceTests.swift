@@ -344,6 +344,79 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     #expect(!panel.intersects(bar))
 }
 
+@MainActor @Test func translationTextContrastAcrossAppearances() {
+    typealias Style = TranslationStyle
+    for scheme in [ColorScheme.light, .dark] {
+        var environment = EnvironmentValues()
+        environment.colorScheme = scheme
+        func luminance(_ color: Color) -> Double {
+            let value = color.resolve(in: environment)
+            func linear(_ channel: Float) -> Double {
+                let c = Double(channel)
+                return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(value.red) + 0.7152 * linear(value.green) + 0.0722 * linear(value.blue)
+        }
+        func contrast(_ foreground: Color, _ background: Color) -> Double {
+            let a = luminance(foreground), b = luminance(background)
+            return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        }
+        #expect((luminance(Style.base) > 0.5) == (scheme == .light))
+        for foreground in [Style.label, Style.muted, Style.dim, Style.emphasis, Style.warning] {
+            for background in [Style.base, Style.panel, Style.control, Style.selected] {
+                #expect(contrast(foreground, background) >= 4.5)
+            }
+        }
+        #expect(contrast(.white, Style.prominent) >= 4.5)
+        #expect(contrast(Style.ready, Style.control) >= 3)
+    }
+}
+
+@MainActor @Test func translationInputCaretFollowsAppearanceWhileEditing() async throws {
+    _ = NSApplication.shared
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let preferences = TranslationPreferences(defaults: UserDefaults(suiteName: suite)!)
+    let input = TranslationWorkspace(preferences: preferences, text: "", isSelection: false,
+                                     local: SyntheticEngine(), onSave: { _, _ in })
+    input.sourceText = "Hello 中文"
+    let card = TranslationCard(workspace: input, copy: { _ in }, paste: { _ in }, manage: nil, close: {})
+    let host = NSHostingView(rootView: card.frame(width: 562, height: 222))
+    let panel = TranslationPanel(contentRect: NSRect(x: 0, y: 0, width: 562, height: 222),
+                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    panel.isReleasedWhenClosed = false
+    defer { panel.contentView = nil; panel.close() }
+    panel.contentView = host
+    func editableView(_ view: NSView) -> NSView? {
+        if let field = view as? NSTextField, field.isEditable { return field }
+        if let editor = view as? NSTextView, editor.isEditable { return editor }
+        for child in view.subviews {
+            if let found = editableView(child) { return found }
+        }
+        return nil
+    }
+    for dark in [true, false, true] {
+        panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        let field = try #require(editableView(host))
+        try #require(panel.makeFirstResponder(field))
+        let editor = try #require(panel.firstResponder as? NSTextView)
+        var text: NSColor?
+        var caret: NSColor?
+        editor.effectiveAppearance.performAsCurrentDrawingAppearance {
+            text = editor.textColor?.usingColorSpace(.sRGB)
+            caret = editor.insertionPointColor.usingColorSpace(.sRGB)
+        }
+        let foreground = try #require(text)
+        let cursor = try #require(caret)
+        #expect((foreground.redComponent > 0.5) == dark)
+        #expect((cursor.greenComponent > 0.4) == dark)
+        #expect(editor.string == input.sourceText)
+        #expect(!panel.isVisible)
+    }
+}
+
 /// Reproducible mock UI for release media. No real service, language pack or user settings.
 @MainActor @Test func translationInterfacePreviews() async throws {
     guard let path = ProcessInfo.processInfo.environment["STASH_SNAPSHOTS"], !path.isEmpty else { return }
@@ -368,28 +441,40 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
         isSelection: true, local: sample, onSave: { _, _ in })
     let directory = URL(fileURLWithPath: path, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    func capture<Content: View>(_ content: Content, size: CGSize, name: String) async throws {
+        let host = NSHostingView(rootView: content.frame(width: size.width, height: size.height))
+        let window = TranslationPanel(contentRect: NSRect(origin: .zero, size: size),
+                                      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.contentView = host
+        #expect(window.appearance == nil)
+        // Reuse the mounted view, as when the user changes appearance with a card open.
+        for dark in [true, false] {
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(120))
+            host.layoutSubtreeIfNeeded()
+            try #require(!window.isVisible)
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let edge = try #require(bitmap.colorAt(x: 5, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+            #expect((edge.redComponent < 0.5) == dark)
+            let png = try #require(bitmap.representation(using: .png, properties: [:]))
+            let file = name + (dark ? "" : "Light") + ".png"
+            try png.write(to: directory.appendingPathComponent(file), options: .atomic)
+        }
+        window.appearance = nil
+        #expect(window.effectiveAppearance.name == NSApp.effectiveAppearance.name)
+    }
     func render(_ workspace: TranslationWorkspace, name: String) async throws {
         let card = TranslationCard(workspace: workspace, copy: { _ in }, paste: { _ in }, manage: {}, close: {},
                                    showEngines: {})
         let size = TranslationController.panelSize(on: CGRect(x: 0, y: 0, width: 1440, height: 900),
                                                    comparing: workspace.compareWith != nil)
-        let host = NSHostingView(rootView: card.frame(width: size.width, height: size.height))
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
-                              backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.contentView = nil; window.close() }
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(120))
-        host.layoutSubtreeIfNeeded()
-        try #require(!window.isVisible)
-        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        let png = try #require(bitmap.representation(using: .png, properties: [:]))
-        try png.write(to: directory.appendingPathComponent(name), options: .atomic)
+        try await capture(card, size: size, name: name)
     }
     for comparing in [false, true] {
         workspace.compareWith = comparing ? "sample" : nil
@@ -398,14 +483,15 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
         for _ in 0..<40 where workspace.pending { await Task.yield() }
         try #require(workspace.result.complete)
         if comparing { try #require(workspace.comparison.complete) }
-        try await render(workspace, name: comparing ? "TranslationCompare.png" : "Translation.png")
+        try await render(workspace, name: comparing ? "TranslationCompare" : "Translation")
     }
     let input = TranslationWorkspace(preferences: prefs, text: "", isSelection: false, local: sample, onSave: { _, _ in })
     input.notice = SelectionFailure.unavailable.localizedDescription
-    try await render(input, name: "TranslationInput.png")
+    try await render(input, name: "TranslationInput")
     #expect(input.notice == SelectionFailure.unavailable.localizedDescription)
-    input.sourceText = "New input"
+    input.sourceText = "New input\n中英文混合输入"
     #expect(input.notice == nil)
+    try await render(input, name: "TranslationDraft")
     let system = SystemEngine(availability: { _, _ in .supported })
     let download = TranslationWorkspace(preferences: prefs, text: SampleTranslation.source, isSelection: true,
                                         local: system, onSave: { _, _ in })
@@ -413,7 +499,18 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     download.request()
     for _ in 0..<80 where system.job == nil { await Task.yield() }
     try #require(system.job?.phase == .needsDownload)
-    try await render(download, name: "TranslationDownload.png")
+    try await render(download, name: "TranslationDownload")
+    let menu = EngineMenuState(workspace)
+    try await capture(TranslationEngineMenu(menu: menu, choose: { _ in }, manage: {}),
+                      size: CGSize(width: 314, height: menu.rows.count * 41 + 53), name: "TranslationEngines")
+    let modes = TranslationModeBar(mode: .selection, shortcuts: ["⌥D", "⇧⌘T", "⌥⌘T"], switchMode: { _ in }, manage: {})
+    try await capture(modes, size: NSHostingView(rootView: modes).fittingSize, name: "TranslationModes")
+    prefs.options.approvedDestinations = nil
+    workspace.choose("sample")
+    try #require(workspace.consent != nil)
+    try await render(workspace, name: "TranslationConsent")
+    try await capture(TranslationSettings(preferences: prefs),
+                      size: CGSize(width: 1024, height: 678), name: "TranslationSettings")
 }
 
 @MainActor @Test func APIKeyPreviewNeverRevealsShortOrFullSecrets() {
@@ -444,9 +541,12 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     try #require(panel.makeFirstResponder(input))
     #expect(!panel.isVisible)
     func enter(_ flags: NSEvent.ModifierFlags = [], repeating: Bool = false) throws -> NSEvent {
-        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 1,
+        struct MissingKeyEvent: Error {}
+        let event: NSEvent? = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 1,
             windowNumber: panel.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
-            isARepeat: repeating, keyCode: flags.contains(.numericPad) ? 76 : 36))
+            isARepeat: repeating, keyCode: flags.contains(.numericPad) ? 76 : 36)
+        guard let event else { throw MissingKeyEvent() }
+        return event
     }
     workspace.sourceText = "Good morning!\nGood night."
     _ = panel.performKeyEquivalent(with: try enter())
