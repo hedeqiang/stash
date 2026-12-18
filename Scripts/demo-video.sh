@@ -1,26 +1,17 @@
 #!/bin/bash
-# Regenerate synthetic release media on macOS. No desktop capture or network access.
+# Reuse native synthetic snapshots verbatim, or render a fresh set offscreen.
+# STASH_SNAPSHOTS selects a read-only input folder. STASH_MEDIA_DIR overrides Docs/Media.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+work=$(mktemp -d "${TMPDIR:-/tmp}/stash-demo.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+
 if [[ -z ${STASH_SNAPSHOTS:-} ]]; then
-    export STASH_SNAPSHOTS="$PWD/tmp/previews"
-    Scripts/preview.sh
+    export STASH_SNAPSHOTS="$work/snapshots"
+    mkdir -p "$STASH_SNAPSHOTS"
+    Scripts/test.sh --filter 'InterfaceTests|editorWindowSnapshot|CapturePreview|translationInterfacePreviews'
 fi
 
-# Use the debug modules with @testable visibility. Full Xcode uses a different
-# output layout, so build just the three view modules when needed.
-dir=.build/debug
-mkdir -p .build/demo
-if [[ -d "$dir/Modules" && -f "$dir/StashEditor.build/EditorView.swift.o" ]]; then
-    link=(-I "$dir/Modules" "$dir"/{StashEditor,StashTranslation,StashCapture}.build/*.swift.o)
-else
-    link=(-I .build/demo)
-    for module in StashEditor StashTranslation StashCapture; do
-        swiftc -swift-version 5 -target "$(uname -m)-apple-macos15" -enable-testing -whole-module-optimization \
-            -emit-module -emit-object -module-name "$module" "Sources/$module/"*.swift -o ".build/demo/$module.o"
-        link+=(".build/demo/$module.o")
-    done
-fi
 swiftc -target "$(uname -m)-apple-macos15" -swift-version 5 -parse-as-library -O \
-    "${link[@]}" Scripts/demo-video.swift -o .build/demo/video
-.build/demo/video "$STASH_SNAPSHOTS"
+    Scripts/demo-video.swift -o "$work/video"
+"$work/video" "$STASH_SNAPSHOTS" "${STASH_MEDIA_DIR:-$PWD/Docs/Media}"

@@ -1,293 +1,310 @@
-import AVFoundation
 import AppKit
-import SwiftUI
-@testable import StashCapture
-@testable import StashEditor
-@testable import StashTranslation
+import AVFoundation
 
-// All views are rendered offscreen. Nothing is read from the system pasteboard,
-// the desktop, user preferences, model endpoints or an Apple language pack.
-@MainActor private final class ExampleTranslator: TranslationEngine {
-    private var receive: (@MainActor (String) -> Void)?
-    private var completion: CheckedContinuation<Void, Never>?
-
-    func translate(_ request: TranslationRequest, receive: @escaping @MainActor (String) -> Void) async throws {
-        self.receive = receive
-        await withCheckedContinuation { completion = $0 }
-    }
-
-    func emit(_ text: String, final: Bool = false) {
-        receive?(text)
-        if final {
-            completion?.resume()
-            completion = nil
-            receive = nil
-        }
+// Only test-rendered PNGs and the bundled icon are used. Every screen is a real
+// app view with synthetic content, including the local translation example.
+private enum DemoError: Error, CustomStringConvertible {
+    case invalid(String)
+    var description: String {
+        switch self { case .invalid(let message): return message }
     }
 }
 
-@main @MainActor enum Demo {
+private struct Scene {
+    let name: String
+    let title: String
+    let shortcut: String
+    let width: CGFloat
+    let radius: CGFloat
+    let start: CGFloat
+
+    init(_ name: String, _ title: String, _ shortcut: String, width: CGFloat,
+         radius: CGFloat = 20, start: CGFloat) {
+        self.name = name
+        self.title = title
+        self.shortcut = shortcut
+        self.width = width
+        self.radius = radius
+        self.start = start
+    }
+}
+
+@main @MainActor private enum Demo {
     static let files = FileManager.default
-    static let media = URL(fileURLWithPath: "Docs/Media", isDirectory: true)
-    static let canvas = CGRect(x: 0, y: 0, width: 1600, height: 900)
-    static let fps: Int32 = 24
-    static let seconds = 4
-    static let ink = NSColor(srgbRed: 0.10, green: 0.11, blue: 0.14, alpha: 1)
-    static let orange = NSColor(srgbRed: 0.79, green: 0.26, blue: 0.07, alpha: 1)
-    static var images = [String: NSImage]()
+    static let canvas = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    static let fps: Int32 = 30
+    static let duration = 24
+    static let chapters = ["Shelf", "截图", "录屏", "标注", "翻译", "资料库"]
+    static let published = ["Shelf", "Editor", "Translation", "Library"]
+    static let scenes = [
+        Scene("Shelf", "在 Shelf 找回最近复制的内容", "⇧⌘V", width: 1736, start: 0),
+        Scene("Shelf-Queue", "排好顺序，逐条粘贴", "⌥⌘V", width: 1500, start: 2.1),
+        Scene("Capture", "框选要截取的区域", "⇧⌘4", width: 1344, start: 4),
+        Scene("Recording", "录下操作和按键", "⇧⌘7", width: 1344, start: 8),
+        Scene("Editor", "标出操作步骤，模糊敏感信息", "⌘E", width: 1380, start: 12),
+        Scene("Translation", "选中文字，查看译文", "⌥D", width: 1240, radius: 37, start: 16),
+        Scene("TranslationCompare", "并排比较两种译文", "⌥D", width: 1520, radius: 45, start: 18.1),
+        Scene("Library", "用截图中的文字搜索资料库", "⌥⌘L", width: 1380, start: 20)
+    ]
+    static let accent = color(0xD45823)
+    static let ink = color(0x131418)
+    static let secondary = color(0x575D67)
+    static let space = CGColorSpace(name: CGColorSpace.sRGB)!
 
-    static func main() async throws {
-        _ = NSApplication.shared
-        NSApp.setActivationPolicy(.prohibited)
-        try files.createDirectory(at: media, withIntermediateDirectories: true)
-        for name in ["Shelf", "Library"] {
-            let file = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent(name + ".png")
-            try Data(contentsOf: file).write(to: media.appendingPathComponent(name + ".png"), options: .atomic)
-            images[name] = NSImage(contentsOf: file)
-        }
-        images["logo"] = NSImage(contentsOfFile: "Resources/Stash.icns")
-        try await nativeViews()
-        let video = media.appendingPathComponent("Stash.mp4")
-        let output = files.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
-        defer { try? files.removeItem(at: output) }
-        try await encode(output)
-        let asset = AVURLAsset(url: output)
-        let duration = try await asset.load(.duration)
-        precondition(abs(duration.seconds - Double(seconds * 6)) < 0.05)
-        try Data(contentsOf: output).write(to: video, options: .atomic)
-        print("Rendered \(duration.seconds) seconds, 1600 × 900. Synthetic release assets in Docs/Media.")
-    }
-
-    static func nativeViews() async throws {
-        let domain = "Stash.Media." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: domain)!
-        defer { defaults.removePersistentDomain(forName: domain) }
-        let preferences = TranslationPreferences(defaults: defaults)
-        let example = ExampleTranslator()
-        preferences.plugins = [TranslationPlugin(id: "demo", name: "Demo", privacyNotice: "Local sample", engine: example)]
-        preferences.options.enabledPlugins = ["demo"]
-        preferences.options.provider = "demo"
-        preferences.options.ask = false
-        let workspace = TranslationWorkspace(preferences: preferences,
-            text: "Offline edits now merge automatically when you reconnect. If two people edit the same line, the newer edit wins and the older one is kept in version history.",
-            isSelection: true, onSave: { _, _ in })
-        workspace.request()
-        let card = TranslationCard(workspace: workspace, copy: { _ in }, paste: { _ in }, manage: nil, close: {})
-            .background(Color(nsColor: .windowBackgroundColor))
-        try await capture("reading", 620, 306, card)
-        example.emit("重新联网后，离线编辑会自动合并。")
-        try await capture("partial", 620, 306, card)
-        example.emit("如果两个人修改了同一行，以较新的修改为准，较早的修改会保留在版本历史中。", final: true)
-        try await capture("Translation", 620, 306, card, save: true)
-        precondition(workspace.result.complete)
-
-        // Match the graph in InterfaceTests and anchor the callout to its peak.
-        let source = NSImage(size: NSSize(width: 960, height: 540), flipped: true) { bounds in
-            NSColor.white.setFill()
-            bounds.fill()
-            label("Weekly active users", 42, 39, 32, .bold)
-            for (i, h) in [120, 210, 166, 265, 372, 294].enumerated() {
-                NSColor(srgbRed: 0.93, green: 0.38, blue: 0.16, alpha: i == 4 ? 1 : 0.45).setFill()
-                NSRect(x: 42 + 150 * i, y: 508 - h, width: 125, height: h).fill()
+    static func main() async {
+        do {
+            guard CommandLine.arguments.count == 3 else {
+                throw DemoError.invalid("Expected a snapshots folder and a media folder.")
             }
-            return true
-        }
-        images["chart"] = source
-        let chart = source.cgImage(forProposedRect: nil, context: nil, hints: nil)!
-        let scale = CGFloat(chart.width) / 960
-        var state = Markup(backdrop: Backdrop(paper: Ink.papers[0], padding: 42 * scale, radius: 10 * scale, shadow: .soft))
-        func add(_ tool: Tool, _ x: CGFloat, _ y: CGFloat, _ x2: CGFloat, _ y2: CGFloat, _ text: String = "") {
-            state.put(Layer(tool: tool, points: [CGPoint(x: scale * x, y: scale * y), CGPoint(x: scale * x2, y: scale * y2)],
-                            width: 4 * scale, label: text))
-        }
-        add(.rectangle, 631, 124, 778, 520)
-        add(.arrow, 477, 154, 604, 182)
-        add(.counter, 752, 100, 798, 146, "1")
-        add(.text, 246, 118, 455, 166, "Peak activity")
-        for count in 0...4 {
-            var stage = state
-            stage.layers = Array(state.layers.prefix(count))
-            let editor = EditingSession(image: chart, markup: stage, onSave: { _, _ in })
-            try await capture(count == 4 ? "Editor" : "step" + String(count),
-                              1180, 760, EditorView(session: editor).ignoresSafeArea(), save: count == 4)
-        }
-
-        if let setup = NSImage(contentsOfFile: "tmp/StashCaptureMovie/setup.png"),
-           let tool = NSImage(contentsOfFile: "tmp/StashCaptureMovie/capture.png") {
-            images["record"] = setup
-            images["tool"] = tool
-        } else {
-            let session = RecordingSession()
-            try await capture("record", 460, 316, RecordingSetup(session: session).padding(10)
-                .background(Color(red: 0.08, green: 0.084, blue: 0.1)).tint(.captureAccent))
-            let picker = CapturePicker(mode: .window, cursor: false, shadow: true)
-            picker.record = {}
-            try await capture("tool", 600, 64, CaptureTools(picker: picker, capture: {}))
+            _ = NSApplication.shared
+            NSApp.setActivationPolicy(.prohibited)
+            let source = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+            let media = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+            try await render(source: source, media: media)
+        } catch {
+            FileHandle.standardError.write(Data("Demo failed: \(error)\n".utf8))
+            exit(1)
         }
     }
 
-    static func capture<V: View>(_ name: String, _ width: Int, _ height: Int, _ content: V, save: Bool = false) async throws {
-        let frame = NSRect(x: 0, y: 0, width: width, height: height)
-        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = .clear
-        let host = NSHostingView(rootView: content)
-        host.sizingOptions = []
-        window.contentView = host
-        defer { window.contentView = nil; window.close() }
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(200))
-        host.layoutSubtreeIfNeeded()
-        precondition(!window.isVisible)
-        let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
-        host.cacheDisplay(in: host.bounds, to: rep)
-        images[name] = NSImage(cgImage: rep.cgImage!, size: frame.size)
-        if save {
-            let png = rep.representation(using: .png, properties: [:])!
-            try png.write(to: media.appendingPathComponent(name + ".png"), options: .atomic)
+    static func render(source: URL, media: URL) async throws {
+        guard let logo = NSImage(contentsOfFile: "Resources/Stash.icns") else {
+            throw DemoError.invalid("Missing Resources/Stash.icns")
+        }
+        var originals: [String: Data] = [:]
+        var panels = [Panel]()
+        for scene in scenes {
+            let url = source.appendingPathComponent(scene.name + ".png")
+            if !files.fileExists(atPath: url.path),
+               scene.name == "Shelf-Queue" || scene.name == "TranslationCompare" { continue }
+            guard let bytes = try? Data(contentsOf: url), let image = NSImage(data: bytes),
+                  image.isValid, image.size.width > 0, image.size.height > 0 else {
+                throw DemoError.invalid("Missing or unreadable native snapshot at \(url.path)")
+            }
+            if published.contains(scene.name) { originals[scene.name] = bytes }
+            panels.append(try panel(scene, image: image))
+        }
+
+        let wallpaper = try background(logo: logo)
+        let temporary = files.temporaryDirectory.appendingPathComponent("Stash-\(UUID().uuidString).mp4")
+        defer { try? files.removeItem(at: temporary) }
+        try await encode(temporary, wallpaper: wallpaper, panels: panels)
+        let asset = AVURLAsset(url: temporary)
+        let time = try await asset.load(.duration)
+        guard abs(time.seconds - Double(duration)) < 0.005,
+              let track = try await asset.loadTracks(withMediaType: .video).first,
+              try await track.load(.naturalSize) == canvas.size else {
+            throw DemoError.invalid("Unexpected encoded duration or frame size")
+        }
+
+        try files.createDirectory(at: media, withIntermediateDirectories: true)
+        for (name, data) in originals {
+            let destination = media.appendingPathComponent(name + ".png")
+            // Never rasterize the view again or change the PNG's color space, scale or metadata.
+            if (try? Data(contentsOf: destination)) != data {
+                try data.write(to: destination, options: .atomic)
+            }
+        }
+        let output = media.appendingPathComponent("Stash.mp4")
+        try Data(contentsOf: temporary).write(to: output, options: .atomic)
+        print("Rendered \(time.seconds) s at 1920 × 1080, \(fps) fps, using \(panels.count) native views. \(output.path)")
+    }
+
+    struct Panel {
+        let scene: Scene
+        let image: CGImage
+        let frame: CGRect
+    }
+
+    static func color(_ hex: Int) -> NSColor {
+        NSColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat((hex >> 8) & 255) / 255,
+                blue: CGFloat(hex & 255) / 255, alpha: 1)
+    }
+
+    static func stamp(_ context: CGContext, _ draw: () -> Void) {
+        context.saveGState()
+        NSGraphicsContext.saveGraphicsState()
+        defer {
+            NSGraphicsContext.restoreGraphicsState()
+            context.restoreGState()
+        }
+        context.translateBy(x: 0, y: CGFloat(context.height))
+        context.scaleBy(x: 1, y: -1)
+        context.interpolationQuality = .high
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        draw()
+    }
+
+    static func raster(_ size: CGSize, draw: () -> Void) throws -> CGImage {
+        guard let context = CGContext(data: nil, width: Int(size.width), height: Int(size.height),
+            bitsPerComponent: 8, bytesPerRow: 0, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { throw DemoError.invalid("Unable to allocate a graphics surface") }
+        stamp(context, draw)
+        guard let image = context.makeImage() else { throw DemoError.invalid("Failed to rasterize panel") }
+        return image
+    }
+
+    static func panel(_ scene: Scene, image: NSImage) throws -> Panel {
+        let ratio = image.size.width / image.size.height
+        let width = min(scene.width, 848 * ratio).rounded()
+        let height = (width / ratio).rounded()
+        let bounds = CGRect(x: 68, y: 48, width: width, height: height)
+        let size = CGSize(width: width + 136, height: height + 136)
+        let frame = CGRect(x: (canvas.midX - width / 2).rounded() - 68,
+                           y: (554 - height / 2).rounded() - 48,
+                           width: size.width, height: size.height)
+        let cgImage = try raster(size) {
+            let shape = NSBezierPath(roundedRect: bounds, xRadius: scene.radius, yRadius: scene.radius)
+            NSGraphicsContext.saveGraphicsState()
+            let shadow = NSShadow()
+            shadow.shadowColor = color(0x14192A).withAlphaComponent(0.31)
+            shadow.shadowBlurRadius = 44
+            shadow.shadowOffset = NSSize(width: 0, height: -19)
+            shadow.set()
+            ink.setFill()
+            shape.fill()
+            NSGraphicsContext.restoreGraphicsState()
+            shape.addClip()
+            image.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+        return Panel(scene: scene, image: cgImage, frame: frame)
+    }
+
+    static func label(_ text: String, center: CGPoint, size: CGFloat, weight: NSFont.Weight, color: NSColor) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color
+        ]
+        let bounds = (text as NSString).size(withAttributes: attrs)
+        (text as NSString).draw(at: CGPoint(x: (center.x - bounds.width / 2).rounded(),
+                                            y: (center.y - bounds.height / 2).rounded()), withAttributes: attrs)
+    }
+
+    static func background(logo: NSImage) throws -> CGImage {
+        try raster(canvas.size) {
+            NSGradient(starting: color(0xF1F2F5), ending: color(0xCED3DE))?.draw(in: canvas, angle: 82)
+            logo.draw(in: CGRect(x: 62, y: 32, width: 68, height: 68), from: .zero,
+                      operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            label("Stash", center: .init(x: 192, y: 65), size: 38, weight: .bold, color: ink)
+            label("macOS  ·  示例数据", center: .init(x: 158, y: 1031), size: 21, weight: .medium, color: secondary)
+            label("github.com/hedeqiang/stash", center: .init(x: 1707, y: 1031),
+                  size: 21, weight: .medium, color: secondary)
         }
     }
 
-    static func encode(_ output: URL) async throws {
+    static func ease(_ value: CGFloat) -> CGFloat {
+        let t = min(1, max(0, value))
+        return t * t * (3 - 2 * t)
+    }
+
+    static func draw(_ context: CGContext, time: CGFloat, panels: [Panel]) {
+        // The native view stays at a fixed scale while readable. Only the handoff
+        // between two states moves, so toolbar details remain pixel-aligned.
+        for (index, panel) in panels.enumerated() {
+            let start = panel.scene.start
+            let end = index + 1 == panels.count ? CGFloat(duration) + 1 : panels[index + 1].scene.start
+            let entering = index == 0 ? 1 : ease((time - start + 0.4) / 0.4)
+            let leaving = ease((time - end + 0.4) / 0.4)
+            if entering == 0 || leaving == 1 { continue }
+            let offset = (1 - entering - leaving) * canvas.width
+            context.saveGState()
+            // Core Graphics images are bottom-up. AppKit text below uses flipped coordinates.
+            var rect = panel.frame
+            rect.origin.y = canvas.height - rect.maxY
+            rect.origin.x += offset.rounded()
+            context.draw(panel.image, in: rect)
+            // Never superimpose two different titles or shortcut labels.
+            context.setAlpha(ease((entering - 0.5) * 2) * (1 - ease(leaving * 2)))
+            stamp(context) {
+                label(panel.scene.title, center: .init(x: 960, y: 65),
+                      size: 42, weight: .semibold, color: ink)
+                let key = NSRect(x: 1715, y: 39, width: 136, height: 54)
+                color(0xFFFFFF).withAlphaComponent(0.68).setFill()
+                NSBezierPath(roundedRect: key, xRadius: 13, yRadius: 13).fill()
+                label(panel.scene.shortcut, center: .init(x: key.midX, y: key.midY),
+                      size: 29, weight: .semibold, color: ink)
+            }
+            context.restoreGState()
+        }
+        stamp(context) {
+            for (i, name) in chapters.enumerated() {
+                let progress = min(1, max(0, time / 4 - CGFloat(i)))
+                let x = CGFloat(483 + 162 * i)
+                let bar = NSRect(x: x, y: 1013, width: 144, height: 5)
+                ink.withAlphaComponent(0.13).setFill()
+                NSBezierPath(roundedRect: bar, xRadius: 2.5, yRadius: 2.5).fill()
+                if progress > 0 {
+                    accent.setFill()
+                    let filled = NSRect(x: x, y: bar.minY, width: bar.width * progress, height: bar.height)
+                    NSBezierPath(roundedRect: filled, xRadius: 2.5, yRadius: 2.5).fill()
+                }
+                let active = i == Int(time / 4)
+                label(name, center: .init(x: bar.midX, y: 1041), size: 20,
+                      weight: active ? .bold : .medium, color: active ? ink : secondary)
+            }
+        }
+    }
+
+    static func encode(_ output: URL, wallpaper: CGImage, panels: [Panel]) async throws {
         let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
         let settings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 1600, AVVideoHeightKey: 900,
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: Int(canvas.width), AVVideoHeightKey: Int(canvas.height),
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+            ],
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 1_100_000, AVVideoMaxKeyFrameIntervalKey: 48,
+                AVVideoAverageBitRateKey: 2_800_000,
+                AVVideoMaxKeyFrameIntervalKey: Int(fps) * 2,
+                AVVideoExpectedSourceFrameRateKey: fps,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
             ]
         ]
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         let adapter = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: 1600, kCVPixelBufferHeightKey as String: 900
+            kCVPixelBufferWidthKey as String: Int(canvas.width),
+            kCVPixelBufferHeightKey as String: Int(canvas.height)
         ])
+        guard writer.canAdd(input) else { throw DemoError.invalid("H.264 encoder unavailable") }
         writer.add(input)
         writer.shouldOptimizeForNetworkUse = true
-        guard writer.startWriting() else { throw writer.error! }
+        guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
         writer.startSession(atSourceTime: .zero)
-        for index in 0..<(seconds * 6 * Int(fps)) {
+        guard let pool = adapter.pixelBufferPool else { throw DemoError.invalid("Missing pixel buffer pool") }
+        for index in 0..<(duration * Int(fps)) {
             while !input.isReadyForMoreMediaData {
-                if let error = writer.error { throw error }
+                guard writer.status == .writing else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
                 try await Task.sleep(for: .milliseconds(5))
             }
             try autoreleasepool {
                 var raw: CVPixelBuffer?
-                CVPixelBufferPoolCreatePixelBuffer(nil, adapter.pixelBufferPool!, &raw)
-                let buffer = raw!
-                CVPixelBufferLockBaseAddress(buffer, [])
-                let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: 1600, height: 900,
-                    bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
-                context.translateBy(x: 0, y: 900)
-                context.scaleBy(x: 1, y: -1)
-                NSGraphicsContext.saveGraphicsState()
-                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
-                draw(time: CGFloat(index) / CGFloat(fps))
-                NSGraphicsContext.restoreGraphicsState()
-                CVPixelBufferUnlockBaseAddress(buffer, [])
-                guard adapter.append(buffer, withPresentationTime: CMTime(value: Int64(index), timescale: fps)) else {
+                guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &raw) == kCVReturnSuccess, let buffer = raw,
+                      CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else {
+                    throw DemoError.invalid("Unable to reserve video frame \(index)")
+                }
+                do {
+                    defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+                    guard let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer),
+                        width: Int(canvas.width), height: Int(canvas.height),
+                        bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                        space: space,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+                    else { throw DemoError.invalid("Could not draw frame \(index)") }
+                    context.draw(wallpaper, in: canvas)
+                    draw(context, time: CGFloat(index) / CGFloat(fps), panels: panels)
+                }
+                let time = CMTime(value: Int64(index), timescale: fps)
+                guard adapter.append(buffer, withPresentationTime: time) else {
                     throw writer.error ?? CocoaError(.fileWriteUnknown)
                 }
             }
         }
+        writer.endSession(atSourceTime: CMTime(value: Int64(duration), timescale: 1))
         input.markAsFinished()
         await writer.finishWriting()
-        if let error = writer.error { throw error }
-    }
-
-    static func label(_ text: String, _ x: CGFloat, _ y: CGFloat, _ size: CGFloat,
-                      _ weight: NSFont.Weight = .medium, color: NSColor? = nil) {
-        (text as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: [
-            .font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color ?? ink
-        ])
-    }
-
-    static func panel(_ name: String, x: CGFloat, y: CGFloat, width: CGFloat, radius: CGFloat = 18) {
-        let image = images[name]!
-        let rect = NSRect(x: x.rounded(), y: y.rounded(), width: width, height: width * image.size.height / image.size.width)
-        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-        NSGraphicsContext.saveGraphicsState()
-        if radius > 0 {
-            let shadow = NSShadow()
-            shadow.shadowBlurRadius = 30
-            shadow.shadowOffset = NSSize(width: 0, height: -12)
-            shadow.shadowColor = ink.withAlphaComponent(0.2)
-            shadow.set()
-            ink.setFill()
-            path.fill()
-        }
-        NSGraphicsContext.restoreGraphicsState()
-        NSGraphicsContext.saveGraphicsState()
-        path.addClip()
-        image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        NSGraphicsContext.restoreGraphicsState()
-    }
-
-    static func ease(_ t: CGFloat) -> CGFloat {
-        let x = min(1, max(0, t))
-        return x * x * (3 - 2 * x)
-    }
-
-    static func draw(time: CGFloat) {
-        let index = Int(time) / seconds
-        let t = time - CGFloat(index * seconds)
-        let incoming = 1 - ease(t / 0.42)
-        NSColor(srgbRed: 0.966, green: 0.958, blue: 0.947, alpha: 1).setFill()
-        canvas.fill()
-        panel("logo", x: 62, y: 42, width: 72, radius: 0)
-        label("Stash", 143, 56, 34, .bold)
-        label("macOS", 260, 67, 21, color: ink.withAlphaComponent(0.65))
-        for chapter in 0..<6 {
-            let bar = NSRect(x: 1176 + chapter * 63, y: 74, width: 51, height: 5)
-            (chapter <= index ? orange : ink.withAlphaComponent(0.15)).setFill()
-            NSBezierPath(roundedRect: bar, xRadius: 2.5, yRadius: 2.5).fill()
-        }
-        let title = ["截图、剪贴板和翻译，都在 Shelf。", "截下图表\n录下操作", "标出峰值", "划词翻译", "用文字找图", "回到原应用，按回车粘贴。"][index]
-        let subtitle = ["⇧⌘V  呼出最近的图片、文字和录屏", "⇧⌘5  窗口截图\n⇧⌘7  开始录屏", "⌘E  打开标注\n⌘S  保存到 Shelf", "⌥D  翻译选中文字\nReturn  替换原文", "⌥⌘L  打开资料库\n搜索截图中的文字", "⇧⌘V  →  Return"][index]
-        if index == 0 || index == 5 {
-            label(title, 80, 184 + incoming * 15, 66, .bold)
-            label(subtitle, 84, 295, 34, .semibold, color: orange)
-            panel("Shelf", x: 76, y: 408 + incoming * 12, width: 1448)
-        } else {
-            label(title, 76, 304 + incoming * 15, 62, .bold)
-            label(subtitle, 81, index == 1 ? 524 : 433, 29, color: orange)
-            switch index {
-            case 1:
-                panel("chart", x: 587, y: 184, width: 894)
-                let enter = ease((t - 1.65) / 0.45)
-                if enter == 0 {
-                    panel("tool", x: 656, y: 638, width: 760)
-                } else {
-                    panel("record", x: 714, y: 281 + 650 * (1 - enter), width: 645)
-                }
-            case 2:
-                let step = Int(t / 0.57)
-                panel(step < 4 ? "step" + String(step) : "Editor", x: 467, y: 150 + incoming * 30, width: 1060)
-            case 3:
-                let state = t < 0.7 ? "reading" : t < 1.46 ? "partial" : "Translation"
-                panel(state, x: 509, y: 229 + incoming * 48, width: 985)
-            default:
-                panel("Library", x: 466, y: 165 + incoming * 30, width: 1061)
-                if t > 0.6 {
-                    let rect = t < 1.9 ? NSRect(x: 927, y: 172, width: 280, height: 39)
-                        : NSRect(x: 1290, y: 510, width: 224, height: 96)
-                    let border = NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12)
-                    border.lineWidth = 3
-                    NSColor.systemOrange.setStroke()
-                    border.stroke()
-                }
-            }
-        }
-        label(index == 5 ? "github.com/hedeqiang/stash" : "示例数据", 80, 836, 19, .medium, color: ink.withAlphaComponent(0.62))
-        orange.setFill()
-        if index > 0 && t < 0.26 {
-            let left = 1600 * ease(t / 0.26)
-            NSRect(x: left, y: 0, width: 1600 - left, height: 900).fill()
-        } else if index != 5 {
-            NSRect(x: 0, y: 0, width: 1600 * ease((t - 3.74) / 0.26), height: 900).fill()
-        }
+        guard writer.status == .completed else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
     }
 }
