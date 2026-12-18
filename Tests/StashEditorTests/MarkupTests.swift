@@ -580,7 +580,9 @@ private func press(_ window: NSWindow, _ code: Int, _ text: String, _ flags: NSE
     #expect(window.titleVisibility == .hidden)
     #expect(window.title == session.title)
     #expect(session.annotations.count == 5)
-    for size in [CGSize(width: 1380, height: 846), window.minSize] {
+    for (name, size) in [("Editor", CGSize(width: 1380, height: 846)),
+                         ("Editor-compact", window.minSize), ("Editor-Keys", window.minSize)] {
+        session.showingShortcuts = name == "Editor-Keys"
         window.setFrame(CGRect(origin: .zero, size: size), display: false)
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(125))
@@ -594,9 +596,8 @@ private func press(_ window: NSWindow, _ code: Int, _ text: String, _ flags: NSE
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            let name = size.width == 1380 ? "Editor.png" : "Editor-compact.png"
             let png = try #require(bitmap.representation(using: .png, properties: [:]))
-            try png.write(to: folder.appendingPathComponent(name), options: .atomic)
+            try png.write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
         }
     }
 }
