@@ -5,6 +5,9 @@ struct ServiceEditor: View {
     let preferences: TranslationPreferences
     @ViewState var draft: ModelService
     let editsChanged: (Bool) -> Void
+    var modelLoader: ModelCatalog.Loader = { service, key in
+        try await ModelEngine(service: service, key: key).models()
+    }
     let didFinish: (String) -> Void
     @ViewState private var secret = ""
     @ViewState private var eraseKey = false
@@ -68,10 +71,12 @@ struct ServiceEditor: View {
                                 Spacer()
                             } else {
                                 // Keep secure input active even when checking the key suffix.
-                                SecureField(placeholder, text: Binding(get: { secret }, set: editSecret),
-                                            prompt: Style.placeholder(placeholder))
+                                SecureField(placeholder, text: Binding(get: { secret }, set: { value in
+                                    // AppKit also writes the current value back on focus changes.
+                                    if value != secret { editSecret(value) }
+                                }), prompt: Style.placeholder(placeholder))
                                     .focused($enteringKey)
-                                    .onSubmit { loadModels(open: true) }
+                                    .onSubmit { if !catalog.loading { loadModels(open: true) } }
                                 if showSecret {
                                     Text(Self.keyPreview(secret)).lineLimit(1).fixedSize()
                                         .textSelection(.disabled).accessibilityHidden(true)
@@ -346,7 +351,7 @@ struct ServiceEditor: View {
         do {
             let key = try newKey ?? preferences.savedKey(for: draft)
             if ModelCatalog.requiresKey(draft), key.isEmpty { enteringKey = true }
-            catalog.load(draft, key: key, afterPaste: afterPaste, completed: {
+            catalog.load(draft, key: key, afterPaste: afterPaste, loader: modelLoader, completed: {
                 if open || (afterPaste && enteringKey) { choosing = true }
             })
         } catch {
@@ -452,10 +457,7 @@ final class ModelCatalog {
     }
 
     func load(_ service: ModelService, key: String, afterPaste: Bool = false,
-              loader: @escaping Loader = { service, key in
-                  let engine = ModelEngine(service: service, key: key)
-                  return try await engine.models()
-              }, completed: @escaping @MainActor () -> Void = {}) {
+              loader: @escaping Loader, completed: @escaping @MainActor () -> Void = {}) {
         // Keep the last successful list through transient failures, scoped to
         // this exact endpoint, format and credential without retaining the key.
         let digest = SHA256.hash(data: Data(key.utf8))

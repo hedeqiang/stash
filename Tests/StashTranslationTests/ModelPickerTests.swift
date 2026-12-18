@@ -1,9 +1,53 @@
-import Foundation
+import SwiftUI
 import Testing
 @testable import StashTranslation
 
 @MainActor
 struct ModelPickerTests {
+    @Test func pastingImmediatelyAfterFocusAndPressingReturnStartsOneRequest() async throws {
+        _ = NSApplication.shared
+        let suite = "Stash.KeyPaste." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = TranslationPreferences(defaults: defaults, keys: .init(
+            read: { _ in Issue.record("Unexpected key read"); return "" },
+            write: { _, _ in Issue.record("Unexpected key save") }
+        ))
+        var attempts = 0
+        var pending: CheckedContinuation<Void, Never>?
+        let view = ServiceEditor(preferences: preferences, draft: ModelService.presets[0], editsChanged: { _ in },
+                                 modelLoader: { _, _ in
+            attempts += 1
+            if attempts == 1 { await withCheckedContinuation { pending = $0 } }
+            throw TranslationFailure.http(401)
+        }, didFinish: { _ in Issue.record("Unexpected save") })
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 520),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { pending?.resume(); window.close() }
+        host.layoutSubtreeIfNeeded()
+        func keyField(_ view: NSView) -> NSSecureTextField? {
+            if let field = view as? NSSecureTextField { return field }
+            for child in view.subviews { if let field = keyField(child) { return field } }
+            return nil
+        }
+        let field = try #require(keyField(host))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("synthetic-pasted-key", forType: .string)
+        try #require(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        try #require(editor.readSelection(from: board))
+        for _ in 0..<150 where pending == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(attempts == 1)
+        editor.insertNewline(nil)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(attempts == 1)
+        #expect(!window.isVisible)
+    }
+
     private func ready(_ catalog: ModelCatalog) async throws {
         for _ in 0..<250 where catalog.loading { try await Task.sleep(for: .milliseconds(4)) }
         try #require(!catalog.loading)
