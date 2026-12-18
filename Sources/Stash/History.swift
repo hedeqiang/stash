@@ -53,8 +53,9 @@ struct Entry: Identifiable, Codable, Equatable {
         return fields.joined(separator: " ").lowercased()
     }
     var title: String {
-        let first = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-        return first.isEmpty ? kind.title : String(first.prefix(96))
+        // A grid can ask for this several times per card. Never split the whole clipboard payload.
+        let first = text.drop(while: \.isNewline).prefix(96).prefix(while: { !$0.isNewline })
+        return first.isEmpty ? kind.title : String(first)
     }
 }
 

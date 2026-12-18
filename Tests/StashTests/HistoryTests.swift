@@ -183,3 +183,13 @@ private struct ImageDraft {
         #expect(!FileManager.default.fileExists(atPath: store.directory(item.id).path))
     }
 }
+
+@Test func titleSkipsEmptyLinesAndStopsAtTheFirstLineOr96Characters() {
+    func title(_ text: String) -> String { Entry(kind: .code, text: text, source: "Test").title }
+    #expect(title("") == Kind.code.title)
+    #expect(title("\r\n\n\u{2028}\u{2029}") == Kind.code.title)
+    #expect(title("\n\r\n  keep spaces \u{2028}next") == "  keep spaces ")
+    #expect(title("first\r\n" + String(repeating: "tail\n", count: 200_000)) == "first")
+    let prefix = String(repeating: "👩🏾‍💻", count: 96)
+    #expect(title("\n" + prefix + "e\u{301} and more") == prefix)
+}
