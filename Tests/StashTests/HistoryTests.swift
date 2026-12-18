@@ -87,6 +87,34 @@ private struct ImageDraft {
     }
 }
 
+@Test func copyingTheOriginalAfterEditingKeepsBothImages() throws {
+    try temporaryHistory { store in
+        let bytes = Data([7, 8, 9])
+        let board = Board(name: "Review", color: 1)
+        try store.save(board)
+        let image = Entry(kind: .image, text: "Image", source: "Canvas", favorite: true, boards: [board.id])
+        try store.insert(image, payload: bytes, thumbnail: Data([0]))
+        let draft = ImageDraft(number: 1)
+        let edited = try draft.save(store, image.id, replacing: nil)
+        let reopened = try History(root: store.root)
+        let fresh = Entry(kind: .image, text: image.text, source: "New copy")
+        let copy = try reopened.insert(fresh, payload: bytes, thumbnail: Data([3]))
+        #expect(copy == fresh)
+        #expect(try Data(contentsOf: reopened.url(copy)) == bytes)
+        #expect(try reopened.item(image.id) == edited)
+        #expect(try reopened.editLayers(for: edited) == draft.layers)
+        #expect(try Data(contentsOf: reopened.url(edited)) == draft.rendered)
+        #expect(try reopened.list(filter: .board(board.id)) == [edited])
+        // A second copy must deduplicate with the fresh version, even when
+        // the older annotated record is first in the original digest index.
+        let again = Entry(kind: .image, text: image.text, source: "Third copy")
+        let promoted = try reopened.insert(again, payload: bytes)
+        #expect(promoted.id == fresh.id)
+        #expect(promoted.source == again.source)
+        #expect(try reopened.list() == [promoted, edited])
+    }
+}
+
 @Test func annotationRevisionRollbackAndRetry() throws {
     try temporaryHistory { store in
         let item = Entry(kind: .screenshot, text: "Fixture", source: "Canvas", favorite: true,

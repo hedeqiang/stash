@@ -283,8 +283,12 @@ final class History {
     func insert(_ entry: Entry, payload: Data? = nil, movie: URL? = nil, thumbnail: Data? = nil,
                 deduplicate: Bool = true) throws -> Entry {
         let fingerprint = Self.digest(entry, payload: payload)
-        if deduplicate, !entry.kind.isCapture, var existing: Entry = try fetch(
-            "SELECT data FROM entries WHERE digest=? LIMIT 1", [fingerprint]).first {
+        // An annotation keeps the original digest but pastes its rendered
+        // pixels. Exclude these rows before LIMIT, including in older libraries.
+        if deduplicate, !entry.kind.isCapture, !entry.edited, var existing: Entry = try fetch("""
+            SELECT data FROM entries WHERE digest=? AND json_extract(CAST(data AS TEXT),'$.edited')=0
+            ORDER BY stamp DESC, rowid ASC LIMIT 1
+            """, [fingerprint]).first {
             existing.date = entry.date
             existing.source = entry.source
             if entry.kind == .link, !entry.detail.isEmpty { existing.detail = entry.detail }
