@@ -14,6 +14,34 @@ private final class PreviewKeyPanel: FloatingPanel {
 @MainActor
 @Suite(.serialized)
 struct PanelTests {
+    @Test func preparingShelfDoesNotShowTheWindowOrFetchLinks() async throws {
+        _ = NSApplication.shared
+        let id = UUID().uuidString
+        let root = URL.temporaryDirectory.appendingPathComponent(id)
+        let defaults = try #require(UserDefaults(suiteName: id))
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            defaults.removePersistentDomain(forName: id)
+        }
+        let store = try History(root: root)
+        let entry = try store.insert(Entry(kind: .link, text: "https://example.org/notes", source: "Browser"))
+        store.linkPreviews.connect(defaults) { _ in
+            Issue.record("Hidden Shelf requested a URL")
+            return LinkMetadata()
+        }
+        store.linkPreviews.setAutomatic(true)
+        let browser = Browser(store)
+        let panels = Panels()
+        let panel = panels.prepareShelf(browser, width: 1200)
+        defer { panel.close() }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(panel === panels.prepareShelf(browser, width: 1200))
+        #expect(panel.contentView?.bounds.size == CGSize(width: 1200, height: 440))
+        #expect(!panels.key && !panels.showing && !panel.isVisible)
+        #expect(browser.selection == entry.id)
+        #expect(store.linkPreviews.state(for: entry) == nil)
+    }
+
     @Test func previewKeysUseTheDisplayedItemAndPreserveTextSelectionAndQueue() throws {
         _ = NSApplication.shared
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)

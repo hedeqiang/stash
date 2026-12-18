@@ -46,12 +46,22 @@ final class Panels {
     var quickChanged: ((Bool) -> Void)?
     var quickItem: Entry? { didSet { quickChanged?(quickItem != nil) } }
 
+    // Lay out the actual Shelf once, without ordering a window, attaching
+    // a global event monitor or visiting links while the window is hidden.
+    @discardableResult
+    func prepareShelf(_ model: Browser, width: CGFloat) -> FloatingPanel {
+        if let shelf { return shelf }
+        let panel = FloatingPanel(Shelf(model: model), size: CGSize(width: width, height: 440))
+        shelf = panel
+        panel.contentView?.layoutSubtreeIfNeeded()
+        return panel
+    }
+
     func show(_ model: Browser) {
         statusMenu.dismiss()
         if showing { dismiss(); return }
         let screen = FloatingPanel.screen
-        if shelf == nil { shelf = FloatingPanel(Shelf(model: model), size: CGSize(width: screen.width, height: 440)) }
-        guard let shelf else { return }
+        let shelf = prepareShelf(model, width: screen.width)
         let top = UserDefaults.standard.bool(forKey: "shelfTop")
         let height = min(screen.height, 440)
         let target = CGRect(x: screen.minX, y: top ? screen.maxY - height : screen.minY, width: screen.width, height: height)

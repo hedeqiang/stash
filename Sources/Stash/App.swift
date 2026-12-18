@@ -120,6 +120,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         timer?.tolerance = 0.04
         tick()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.monitoring, !self.model.library, let screen = NSScreen.main else { return }
+            self.panels.prepareShelf(self.model, width: screen.visibleFrame.width)
+        }
     }
 
     private func tick() {
