@@ -1,0 +1,132 @@
+import SwiftUI
+
+enum Prompt: String, Codable, CaseIterable {
+    case translate, polish, explain
+
+    var title: String {
+        switch self {
+        case .translate: localized("Translate", "翻译")
+        case .polish: localized("Polish", "润色")
+        case .explain: localized("Explain", "解释")
+        }
+    }
+
+    var instruction: String {
+        switch self {
+        case .translate: TranslationRequest.defaultPrompt
+        case .polish: "Rewrite this {source} text in clear, idiomatic {target}. Preserve tone and meaning. Return only the edited text."
+        case .explain: "Explain the meaning and context of this {source} text concisely in {target}."
+        }
+    }
+}
+
+struct TranslationOptions: Codable {
+    var preferred = "zh-Hans"
+    var reverse = "en"
+    var swap = true
+    var save = true
+    var fallback = true
+    var ask = true
+    var provider = "apple"
+    var services = ModelService.presets
+    var prompts: [String: String] = [:]
+    var accepted: Set<String> = []
+    var enabledPlugins: Set<String> = []
+}
+
+struct TranslationPlugin: Identifiable {
+    let id: String
+    let name: String
+    let privacyNotice: String
+    let engine: TranslationEngine
+}
+
+@MainActor @Observable
+final class TranslationPreferences {
+    struct Choice: Identifiable {
+        let id: String
+        let name: String
+        let destination: String?
+    }
+
+    private static let storageKey = "Stash.Translation.Options.v1"
+    private let defaults: UserDefaults
+    var options: TranslationOptions {
+        didSet {
+            if let data = try? JSONEncoder().encode(options) { defaults.set(data, forKey: Self.storageKey) }
+        }
+    }
+
+    var plugins: [TranslationPlugin] = []
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.storageKey),
+           let stored = try? JSONDecoder().decode(TranslationOptions.self, from: data) {
+            self.options = stored
+        } else {
+            self.options = TranslationOptions()
+        }
+    }
+
+    var choices: [Choice] {
+        [Choice(id: "apple", name: localized("Apple Translation", "系统翻译"), destination: nil)] +
+        options.services.filter { $0.enabled && !$0.model.isEmpty }.map {
+            Choice(id: $0.id, name: $0.name, destination: $0.baseURL)
+        } + plugins.filter { options.enabledPlugins.contains($0.id) }.map {
+            Choice(id: $0.id, name: $0.name, destination: $0.privacyNotice)
+        }
+    }
+
+    var defaultID: String { choices.contains { $0.id == options.provider } ? options.provider : "apple" }
+
+    func engine(id: String, system: SystemEngine) throws -> TranslationEngine {
+        guard choices.contains(where: { $0.id == id }) else { throw TranslationFailure.missingModel }
+        if id == "apple" { return system }
+        if let plugin = plugins.first(where: { $0.id == id }) { return plugin.engine }
+        guard let service = options.services.first(where: { $0.id == id }) else { throw TranslationFailure.missingModel }
+        return ModelEngine(service: service, key: try ModelKeychain.read(service.keyAccount))
+    }
+
+    func update(_ service: ModelService, key: String?) throws {
+        let existing = options.services.first { $0.id == service.id }
+        _ = try service.request(for: nil, key: key ?? "")
+        if let key { try ModelKeychain.write(key, for: service.keyAccount) }
+        if let existing, existing.keyAccount != service.keyAccount {
+            try ModelKeychain.write("", for: existing.keyAccount)
+            options.accepted.remove(service.id)
+        }
+        if let index = options.services.firstIndex(where: { $0.id == service.id }) {
+            options.services[index] = service
+        } else {
+            options.services.append(service)
+        }
+        if !service.enabled { disable(service.id) }
+    }
+
+    func remove(_ service: ModelService) throws {
+        guard service.preset == nil else { return }
+        try ModelKeychain.write("", for: service.keyAccount)
+        options.services.removeAll { $0.id == service.id }
+        disable(service.id)
+    }
+
+    func disable(_ id: String) {
+        options.accepted.remove(id)
+        options.enabledPlugins.remove(id)
+        if options.provider == id { options.provider = "apple" }
+    }
+
+    static let languages = [
+        "zh-Hans", "zh-Hant", "en", "ja", "ko", "fr", "de", "es", "pt", "it", "ru", "ar",
+        "nl", "tr", "uk", "th", "vi", "id", "hi", "pl", "sv", "da", "fi", "he", "el", "cs", "ms", "ro"
+    ]
+
+    static func name(_ tag: String) -> String {
+        Locale.current.localizedString(forIdentifier: tag) ?? tag
+    }
+}
+
+// The command-line SDK may declare the optional State macro without its plugin.
+// Refer to the public SwiftUI property wrapper explicitly.
+typealias ViewState<Value> = SwiftUI.State<Value>
