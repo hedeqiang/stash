@@ -8,6 +8,7 @@ struct CanvasHost: NSViewRepresentable {
     func updateNSView(_ nsView: MarkupCanvas, context: Context) {
         nsView.needsDisplay = true
         nsView.window?.invalidateCursorRects(for: nsView)
+        nsView.updateAccessibility()
     }
 }
 
@@ -35,6 +36,12 @@ struct Viewport {
     func point(_ pixel: CGPoint) -> CGPoint {
         CGPoint(x: (pixel.x + inset.x) * scale + origin.x, y: (pixel.y + inset.y) * scale + origin.y)
     }
+
+    func visiblePixels(in bounds: CGRect) -> CGRect {
+        let area = CGRect(origin: pixel(bounds.origin),
+                          size: CGSize(width: bounds.width / scale, height: bounds.height / scale))
+        return area.integral.intersection(crop)
+    }
 }
 
 private extension CGRect {
@@ -56,6 +63,7 @@ final class MarkupCanvas: NSView {
         didSet { session.hasMaskDraft = draft?.tool.isMask == true }
     }
     private var holdingSpace = false
+    private var lastAccessibilityValue = ""
     private var viewport: Viewport {
         Viewport(session.renderer.composition, in: bounds, zoom: session.magnification, pan: session.pan)
     }
@@ -65,14 +73,33 @@ final class MarkupCanvas: NSView {
         super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel(L("Image canvas. Return inserts a layer. Command brackets switch layers. Arrow keys move, Shift resizes.",
-                               "标注画布。回车插入图层，⌘[ 和 ⌘] 切换图层，方向键移动，按住 Shift 调整大小。"))
+        setAccessibilityLabel(L("Image canvas", "标注画布"))
+        setAccessibilityHelp(L("X then Return adds a redaction. Arrows move, Shift resizes, Option steps by ten. Command brackets switch layers. Command slash lists shortcuts.",
+                              "按 X 再按回车添加遮盖。方向键移动，按住 Shift 调整大小，按住 Option 每次调整十像素。Command 加方括号切换图层，Command 加斜杠查看快捷键。"))
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+
+    override func accessibilityValue() -> Any? {
+        guard let layer = session.selected else {
+            return session.tool.name + L(", no layer selected", "，未选择图层")
+        }
+        let box = layer.box.integral
+        let state = layer.visible ? L("shown", "显示") : L("hidden", "隐藏")
+        let position = "X \(Int(box.minX)), Y \(Int(box.minY))"
+        return "\(layer.tool.name), \(state), \(position), " +
+            L("width \(Int(box.width)), height \(Int(box.height)) pixels",
+              "宽 \(Int(box.width))，高 \(Int(box.height)) 像素")
+    }
+
+    func updateAccessibility() {
+        guard let value = accessibilityValue() as? String, value != lastAccessibilityValue else { return }
+        lastAccessibilityValue = value
+        NSAccessibility.post(element: self, notification: .valueChanged)
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -135,7 +162,32 @@ final class MarkupCanvas: NSView {
 
     private func point(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
 
+    /// Keep the selected layer in view as it moves at high magnification.
+    func revealSelection() {
+        guard let layer = session.selected, layer.visible, !bounds.isEmpty else { return }
+        let view = viewport
+        let box = layer.box.insetBy(dx: -1, dy: -1).intersection(view.crop)
+        guard !box.isEmpty else { return }
+        let start = view.point(box.origin)
+        let end = view.point(CGPoint(x: box.maxX, y: box.maxY))
+        func shift(_ a: CGFloat, _ b: CGFloat, in range: ClosedRange<CGFloat>) -> CGFloat {
+            if b - a > range.upperBound - range.lowerBound {
+                if b < range.lowerBound || a > range.upperBound {
+                    return (range.lowerBound + range.upperBound - a - b) / 2
+                }
+                return 0
+            }
+            return max(0, range.lowerBound - a) + min(0, range.upperBound - b)
+        }
+        let dx = shift(start.x, end.x, in: 10...max(10, bounds.width - 10))
+        let dy = shift(start.y, end.y, in: 10...max(10, bounds.height - 48))
+        if dx != 0 || dy != 0 {
+            session.pan = CGSize(width: session.pan.width + dx, height: session.pan.height + dy)
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
+        session.showingShortcuts = false
         window?.makeFirstResponder(self)
         let location = point(event), view = viewport
         let p = view.pixel(location)
@@ -227,7 +279,15 @@ final class MarkupCanvas: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        guard !session.editingText, event.modifierFlags.intersection([.control, .command]).isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
         let code = Int(event.keyCode)
+        if session.showingShortcuts {
+            session.showingShortcuts = false
+            if code == kVK_Escape { return }
+        }
         switch code {
         case kVK_Space:
             holdingSpace = true
@@ -239,8 +299,12 @@ final class MarkupCanvas: NSView {
             needsDisplay = true
         case kVK_Delete, kVK_ForwardDelete: session.removeSelected()
         case kVK_Return, kVK_ANSI_KeypadEnter:
-            let crop = viewport.crop
-            session.add(at: CGPoint(x: crop.midX, y: crop.midY))
+            var area = viewport.visiblePixels(in: bounds)
+            if area.isEmpty {
+                session.fit()
+                area = viewport.crop
+            }
+            session.add(at: CGPoint(x: area.midX, y: area.midY), keyboardArea: area)
         case kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow:
             let step: CGFloat = event.modifierFlags.contains(.option) ? 10 : 1
             let dx: CGFloat = code == kVK_LeftArrow ? -step : (code == kVK_RightArrow ? step : 0)
@@ -259,13 +323,14 @@ final class MarkupCanvas: NSView {
             }
             if next.canPlace(in: viewport.crop) {
                 session.edit { $0.put(next) }
+                if session.tool != .select { session.select(next) }
+                revealSelection()
             }
         default:
-            if !event.modifierFlags.intersection([.control, .command, .option]).isEmpty {
-                super.keyDown(with: event)
-            } else if let tool = Tool.allCases.first(where: { $0.key == event.charactersIgnoringModifiers?.lowercased() }) {
-                session.choose(tool)
-            } else { super.keyDown(with: event) }
+            if event.modifierFlags.intersection([.option, .shift]).isEmpty,
+               let key = event.charactersIgnoringModifiers?.lowercased(),
+               session.applyToolShortcut(key) { return }
+            super.keyDown(with: event)
         }
     }
 

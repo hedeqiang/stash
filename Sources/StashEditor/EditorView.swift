@@ -110,10 +110,8 @@ struct EditorView: View {
         .foregroundStyle(Palette.ink)
         .tint(Palette.accent)
         .preferredColorScheme(.dark)
-        .alert(L("Annotation text", "标注文字"), isPresented: $session.editingText) {
-            TextField(L("Text", "文字"), text: $session.text)
-            Button(L("Cancel", "取消"), role: .cancel) {}
-            Button(L("Apply", "应用")) { session.finishText() }.keyboardShortcut(.defaultAction)
+        .onChange(of: session.editingText) { _, editing in
+            if editing { session.presentTextPrompt() }
         }
     }
 
@@ -219,14 +217,17 @@ struct EditorView: View {
 
     private func swatch(_ ink: Ink) -> some View {
         let active = session.ink == ink
-        let hex = String(format: "#%06X", ink.rgb)
+        let names = [L("Orange", "橙色"), L("Yellow", "黄色"), L("Blue", "蓝色"),
+                     L("Green", "绿色"), L("White", "白色"), L("Black", "黑色")]
+        let title = Ink.paints.firstIndex(of: ink).map { names[$0] + "  \($0 + 1)" }
+            ?? String(format: "#%06X", ink.rgb)
         let color = Color(nsColor: ink.color)
         return Button { session.setInk(ink) } label: {
             Circle().fill(color).padding(4)
                 .overlay { Circle().strokeBorder(active ? .white : color, lineWidth: 1.6) }
                 .frame(width: 22, height: 22).contentShape(Circle())
         }
-        .buttonStyle(.plain).accessibilityLabel(hex).help(hex)
+        .buttonStyle(.plain).accessibilityLabel(title).help(title)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
@@ -288,20 +289,91 @@ struct EditorView: View {
                     }
                     Text("\(count) " + L(count == 1 ? "annotation" : "annotations", "个标注"))
                         .padding(.horizontal, 9).frame(height: 26).card(radius: 6)
+                    Button {
+                        session.showingShortcuts.toggle()
+                        session.focusCanvas()
+                    } label: {
+                        Image(systemName: "keyboard").frame(width: 34, height: 26).card(radius: 6)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L("Keyboard shortcuts", "键盘快捷键") + "  ⌘/")
+                    .help(L("Keyboard shortcuts", "键盘快捷键") + "  ⌘/")
+                    if session.tool == .select, let layer = session.selected {
+                        let box = layer.box.integral
+                        Text(verbatim: "X \(Int(box.minX))   Y \(Int(box.minY))   ·   \(Int(box.width)) × \(Int(box.height)) px")
+                            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
+                            .padding(.horizontal, 9).frame(height: 26).card(radius: 6)
+                    }
                 }
                 .font(.system(size: 12)).foregroundStyle(Palette.secondary)
                 .padding(.leading, 16).padding(.bottom, 14)
+                if session.showingShortcuts {
+                    shortcuts.padding(.leading, 16).padding(.bottom, 50)
+                }
             }
         }
         .clipped()
         .overlay(alignment: .top) {
-            if let message = session.message {
+            if let message = session.message, !session.showingShortcuts {
                 Text(message).font(.callout).padding(10)
                     .background(.regularMaterial, in: Capsule()).padding(.top, 14)
                     .accessibilityLabel(message)
                     .allowsHitTesting(false)
             }
         }
+    }
+
+    private var shortcuts: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(L("Keyboard shortcuts", "键盘快捷键")).font(.system(size: 14, weight: .semibold))
+                Spacer()
+                ToolButton(symbol: "xmark", title: L("Close shortcuts", "关闭快捷键") + "  Esc", size: 20, fontSize: 10) {
+                    session.showingShortcuts = false
+                    session.focusCanvas()
+                }
+            }
+            Palette.outline.frame(height: 1)
+            HStack(alignment: .top, spacing: 20) {
+                VStack(spacing: 5) {
+                    ForEach(Tool.allCases) { tool in
+                        shortcut(tool.name, tool.key.uppercased(), symbol: tool.symbol)
+                    }
+                    shortcut(L("Privacy scan", "隐私识别"), "⇧⌘F", symbol: "text.viewfinder")
+                }.frame(width: 176)
+                Palette.outline.frame(width: 1)
+                VStack(spacing: 5) {
+                    shortcut(L("Insert layer / edit text", "插入图层 / 编辑文字"), "↩")
+                    shortcut(L("Move / resize", "移动 / 调整大小"), "←↑↓→ / ⇧←↑↓→")
+                    shortcut(L("Step by 10 pixels", "每次调整 10 像素"), "⌥←↑↓→")
+                    shortcut(L("Switch layers", "切换图层"), "⌘[ / ⌘]")
+                    shortcut(L("Show / hide", "显示 / 隐藏"), "⇧⌘H")
+                    shortcut(L("Delete / deselect", "删除 / 取消选择"), "⌫ / Esc")
+                    shortcut(L("Color / line width", "颜色 / 线宽"), "1–6 / [ ]")
+                    shortcut(L("Undo / redo", "撤销 / 重做"), "⌘Z / ⇧⌘Z")
+                    shortcut(L("Zoom / fit", "缩放 / 适应"), "⌘+ − / ⌘0")
+                    shortcut(L("Save to Shelf", "保存到 Shelf"), "⌘S")
+                    shortcut(L("Copy / export", "复制 / 导出"), "⌘C / ⇧⌘S")
+                    shortcut(L("Redact matches / dismiss", "遮盖匹配项 / 忽略"), "⌘↩ / ⌘.")
+                    shortcut(L("Keyboard shortcuts", "键盘快捷键"), "⌘/")
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16).frame(width: 510).card(Palette.inspector, radius: 12)
+        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func shortcut(_ title: String, _ key: String, symbol: String? = nil) -> some View {
+        HStack(spacing: 7) {
+            if let symbol { Image(systemName: symbol).frame(width: 16).accessibilityHidden(true) }
+            Text(title)
+            Spacer(minLength: 4)
+            Text(verbatim: key).foregroundStyle(Palette.secondary)
+        }
+        .font(.system(size: 12.5)).frame(height: 17).lineLimit(1)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -483,6 +555,7 @@ private struct Inspector: View {
                     Text(L("Scanning locally…", "本机识别中…"))
                     Spacer()
                     Button(L("Cancel", "取消"), action: session.cancelScan)
+                        .help(L("Cancel scan", "取消识别") + "  ⌘.")
                 }.frame(height: 20)
             } else {
                 HStack {
@@ -504,7 +577,7 @@ private struct Inspector: View {
                     .buttonStyle(.plain)
                     .accessibilityValue(session.autoBlurred ? L("On", "开启") : L("Off", "关闭"))
                     Spacer()
-                    ToolButton(symbol: "text.viewfinder", title: L("Find emails & keys to redact", "查找邮箱和密钥并遮盖"),
+                    ToolButton(symbol: "text.viewfinder", title: L("Find emails & keys to redact", "查找邮箱和密钥并遮盖") + "  ⇧⌘F",
                                size: 20) { session.scan() }
                 }.frame(height: 20)
             }
@@ -517,7 +590,9 @@ private struct Inspector: View {
                 HStack {
                     Button(L("Redact", "遮盖") + " (\(session.suggestions.count))") { session.coverSuggestions() }
                         .buttonStyle(.borderedProminent)
+                        .help(L("Redact matches", "遮盖匹配项") + "  ⌘↩")
                     Button(L("Dismiss", "忽略")) { session.suggestions.removeAll() }
+                        .help(L("Dismiss matches", "忽略匹配项") + "  ⌘.")
                 }
             }
         }
@@ -535,7 +610,8 @@ private struct Inspector: View {
                 }
             }.frame(height: 19)
             if layers.isEmpty {
-                Text(L("Drag on the image to annotate. Hold Space to pan.", "在画布上拖动添加标注，按住空格键平移。"))
+                Text(L("Drag to annotate or choose a tool and press Return. Try X then Return to redact. Press ⌘/ for shortcuts.",
+                       "拖动添加标注，或选择工具后按回车。按 X 再按回车添加遮盖，按 ⌘/ 查看快捷键。"))
                     .foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(spacing: 0) {
@@ -577,6 +653,7 @@ private struct Inspector: View {
                     .fixedSize().frame(maxHeight: .infinity).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel((layer.visible ? L("Hide", "隐藏") : L("Show", "显示")) + " " + layer.title)
             .help((layer.visible ? L("Hide", "隐藏") : L("Show", "显示")) + (selected ? "  ⇧⌘H" : ""))
         }
         .font(.system(size: 12)).frame(height: 30)

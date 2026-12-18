@@ -316,6 +316,175 @@ private func mark(_ tool: Tool = .rectangle) -> Layer {
     #expect(session.selected == label)
 }
 
+/// Deliver only to this test window. Never dispatch to NSApplication or the active app.
+@MainActor
+private func press(_ window: NSWindow, _ code: Int, _ text: String, _ flags: NSEvent.ModifierFlags = []) throws {
+    let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                                              timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                              characters: text, charactersIgnoringModifiers: text,
+                                              isARepeat: false, keyCode: UInt16(code)))
+    if !window.performKeyEquivalent(with: event) {
+        let canvas = try #require(window.firstResponder as? MarkupCanvas)
+        canvas.keyDown(with: event)
+    }
+}
+
+@MainActor
+@Test func keyboardOnlyRedactionInZoomedWindow() throws {
+    _ = NSApplication.shared
+    let original = try fixture(width: 450, height: 280)
+    var savedLayers: Data?
+    var output: CGImage?
+    let session = EditingSession(image: original) { image, data in output = image; savedLayers = data }
+    let window = EditorController.makeWindow(for: session, size: CGSize(width: 900, height: 540))
+    defer { window.contentView = nil; window.close() }
+    let host = try #require(window.contentView)
+    host.layoutSubtreeIfNeeded()
+    let canvas = try #require(canvasIn(host))
+    window.makeFirstResponder(nil)
+    try press(window, kVK_ANSI_Slash, "/", .command)
+    #expect(session.showingShortcuts)
+    #expect(window.firstResponder === canvas)
+    try press(window, kVK_Escape, "\u{1b}")
+    #expect(!session.showingShortcuts)
+
+    // Pan until the original centre is outside the viewport. X must work even when
+    // the More popover is closed and keyboard focus was previously in the inspector.
+    for _ in 0..<6 { try press(window, kVK_ANSI_Equal, "=", .command) }
+    for _ in 0..<7 { try press(window, kVK_RightArrow, "\u{F703}", .option) }
+    for _ in 0..<4 { try press(window, kVK_DownArrow, "\u{F701}", .option) }
+    let view = Viewport(session.renderer.composition, in: canvas.bounds,
+                        zoom: session.magnification, pan: session.pan)
+    let area = view.visiblePixels(in: canvas.bounds)
+    #expect(!area.contains(CGPoint(x: 225, y: 140)))
+    window.makeFirstResponder(nil)
+    try press(window, kVK_ANSI_X, "x")
+    #expect(window.firstResponder === canvas)
+    try press(window, kVK_Return, "\r")
+    let mask = try #require(session.selected)
+    #expect(mask.tool == .conceal)
+    #expect(session.tool == .select)
+    #expect(area.contains(mask.box))
+    #expect(mask.box == mask.box.integral)
+    let accessibility = try #require(canvas.accessibilityValue() as? String)
+    #expect(accessibility.contains(Tool.conceal.name))
+    #expect(accessibility.contains("X \(Int(mask.box.minX))"))
+    #expect(canvas.accessibilityHelp()?.contains("X") == true)
+
+    try press(window, kVK_LeftArrow, "\u{F702}", .option)
+    try press(window, kVK_DownArrow, "\u{F701}")
+    try press(window, kVK_UpArrow, "\u{F700}", [.option, .shift])
+    try press(window, kVK_RightArrow, "\u{F703}", .shift)
+    let edited = try #require(session.selected)
+    #expect(edited.box.minX == mask.box.minX - 10)
+    #expect(edited.box.minY == mask.box.minY + 1)
+    #expect(edited.box.width == mask.box.width + 1)
+    #expect(edited.box.height == mask.box.height - 10)
+    #expect(canvas.accessibilityValue() as? String != accessibility)
+    for _ in 0..<6 { try press(window, kVK_LeftArrow, "\u{F702}", .option) }
+    let moved = try #require(session.selected)
+    let adjusted = Viewport(session.renderer.composition, in: canvas.bounds,
+                            zoom: session.magnification, pan: session.pan)
+    #expect(adjusted.visiblePixels(in: canvas.bounds).contains(moved.box))
+    try press(window, kVK_ANSI_Z, "z", .command)
+    #expect(session.selected?.box.minX == moved.box.minX + 10)
+    try press(window, kVK_ANSI_Z, "Z", [.command, .shift])
+    #expect(session.selected == moved)
+    try press(window, kVK_ANSI_S, "s", .command)
+    #expect(try Markup.restore(savedLayers, imageSize: original.pixelSize).layers == [moved])
+    let rendered = try #require(output)
+    let pixelsInside = try pixels(#require(rendered.cropping(to: moved.box)))
+    #expect(pixelsInside[0] < 32 && pixelsInside[3] == 255)
+    #expect(!window.isVisible)
+}
+
+@MainActor
+@Test func keyboardPrivacyReviewKeepsOutputBlockedUntilResolved() throws {
+    _ = NSApplication.shared
+    var bytes: Data?
+    let session = EditingSession(image: try fixture()) { _, data in bytes = data }
+    let window = EditorController.makeWindow(for: session, size: CGSize(width: 900, height: 540))
+    defer { window.contentView = nil; window.close() }
+    window.contentView?.layoutSubtreeIfNeeded()
+    try press(window, kVK_ANSI_F, "F", [.command, .shift])
+    #expect(session.scanning)
+    try press(window, kVK_ANSI_S, "s", .command)
+    #expect(bytes == nil)
+    try press(window, kVK_ANSI_Period, ".", .command)
+    #expect(!session.scanning)
+    let rect = CGRect(x: 14, y: 14, width: 120, height: 32)
+    session.suggestions = [rect]
+    try press(window, kVK_ANSI_Period, ".", .command)
+    #expect(session.suggestions.isEmpty)
+    #expect(!session.dirty)
+    session.suggestions = [rect]
+    try press(window, kVK_ANSI_S, "s", .command)
+    #expect(bytes == nil)
+    try press(window, kVK_Return, "\r", .command)
+    #expect(session.suggestions.isEmpty)
+    try press(window, kVK_ANSI_S, "s", .command)
+    let result = try Markup.restore(bytes)
+    #expect(result.layers.map(\.tool) == [.conceal])
+    #expect(result.layers.first?.box == rect)
+    #expect(!window.isVisible)
+}
+
+@MainActor
+@Test func keyboardTextInsertionReeditAndCancel() throws {
+    _ = NSApplication.shared
+    let session = EditingSession(image: try fixture()) { _, _ in Issue.record("Unsaved text was exported") }
+    let window = EditorController.makeWindow(for: session, size: CGSize(width: 900, height: 540))
+    defer { window.contentView = nil; window.close() }
+    let host = try #require(window.contentView)
+    host.layoutSubtreeIfNeeded()
+    let canvas = try #require(canvasIn(host))
+    try press(window, kVK_ANSI_T, "t")
+    try press(window, kVK_ANSI_3, "3")
+    try press(window, kVK_ANSI_RightBracket, "]")
+    try press(window, kVK_Return, "\r")
+    #expect(session.editingText)
+    #expect(session.annotations.isEmpty)
+    #expect(!session.save())
+    // Verify the actual field without ordering its sheet on screen during CI.
+    let initial = session.makeTextPrompt()
+    #expect(initial.alert.window.initialFirstResponder === initial.field)
+    #expect(initial.field.stringValue.isEmpty)
+    session.text = "示例 X · 123"
+    session.finishText()
+    let label = try #require(session.selected)
+    #expect(label.tool == .text)
+    #expect(label.ink == Ink.paints[2])
+    #expect(label.width == 5)
+    #expect(label.label == "示例 X · 123")
+    #expect(abs(label.box.midX - 128) <= 0.5)
+    #expect(abs(label.box.midY - 64) <= 0.5)
+    #expect(!session.editingText)
+    #expect(window.firstResponder === canvas)
+    try press(window, kVK_Return, "\r")
+    #expect(session.text == label.label)
+    let reopened = session.makeTextPrompt()
+    #expect(reopened.field !== initial.field)
+    #expect(reopened.field.stringValue == label.label)
+    #expect(reopened.alert.window.initialFirstResponder === reopened.field)
+    session.text = "Discard"
+    session.cancelText()
+    #expect(session.selected == label)
+    #expect(session.text.isEmpty)
+    try press(window, kVK_Return, "\r")
+    session.text = "Updated"
+    session.finishText()
+    #expect(session.annotations.count == 1)
+    #expect(session.selected?.id == label.id)
+    #expect(session.selected?.label == "Updated")
+    try press(window, kVK_ANSI_M, "m")
+    try press(window, kVK_Return, "\r")
+    #expect(session.selected?.tool == .mosaic)
+    try press(window, kVK_ANSI_B, "b")
+    try press(window, kVK_Return, "\r")
+    #expect(session.selected?.tool == .blur)
+    #expect(!window.isVisible)
+}
+
 @MainActor
 @Test func canvasDragsAndKeyboardCommandsKeepMasksSafe() throws {
     _ = NSApplication.shared

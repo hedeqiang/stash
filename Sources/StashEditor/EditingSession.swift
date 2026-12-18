@@ -23,6 +23,7 @@ final class EditingSession: ObservableObject {
     @Published var pan = CGSize.zero
     @Published var format = ImageFormat.png
     @Published var scale = 1
+    @Published var showingShortcuts = false
     @Published var editingText = false
     @Published var text = ""
     @Published var message: String?
@@ -30,6 +31,7 @@ final class EditingSession: ObservableObject {
     @Published var scanning = false
     @Published var suggestions: [CGRect] = []
     private var textLayer: Layer?
+    private var keyboardTextCenter: CGPoint?
     private var messageTimer: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
 
@@ -51,9 +53,33 @@ final class EditingSession: ObservableObject {
     var selected: Layer? { markup.layers.first { $0.id == selection } }
     var renderer: Renderer { Renderer(image, markup) }
 
+    func focusCanvas() {
+        if let canvas = window?.initialFirstResponder as? MarkupCanvas,
+           window?.firstResponder !== canvas {
+            window?.makeFirstResponder(canvas)
+        }
+    }
+
+    func applyToolShortcut(_ key: String) -> Bool {
+        if let tool = Tool.allCases.first(where: { $0.key == key }) {
+            choose(tool)
+            return true
+        }
+        if let index = Int(key), (1...Ink.paints.count).contains(index) {
+            setInk(Ink.paints[index - 1])
+        } else if key == "[" || key == "]" {
+            setWidth(width + (key == "[" ? -1 : 1))
+        } else { return false }
+        showingShortcuts = false
+        focusCanvas()
+        return true
+    }
+
     func choose(_ tool: Tool) {
+        showingShortcuts = false
         self.tool = tool
         if tool != .select { selection = nil }
+        focusCanvas()
     }
 
     func select(_ layer: Layer?) {
@@ -135,10 +161,13 @@ final class EditingSession: ObservableObject {
     }
 
     func nextLayer(step: Int) {
+        showingShortcuts = false
+        focusCanvas()
         let choices = annotations
         guard !choices.isEmpty else { return }
         let current = choices.firstIndex { $0.id == selection } ?? (step > 0 ? -1 : 0)
         select(choices[(current + choices.count + step) % choices.count])
+        (window?.initialFirstResponder as? MarkupCanvas)?.revealSelection()
     }
 
     func toggleVisibility(_ layer: Layer) {
@@ -147,8 +176,9 @@ final class EditingSession: ObservableObject {
         edit { $0.put(next) }
     }
 
-    func add(at point: CGPoint) {
-        let diameter = 24 + width * 2
+    func add(at point: CGPoint, keyboardArea: CGRect? = nil) {
+        let rect = keyboardArea ?? renderer.composition.crop
+        let diameter = min(24 + width * 2, rect.width, rect.height)
         let next = CGPoint(x: point.x + diameter, y: point.y + diameter)
         var layer = Layer(tool: tool, points: [point, next], ink: ink, width: width)
         switch tool {
@@ -156,29 +186,44 @@ final class EditingSession: ObservableObject {
             layer.label = String(markup.nextNumber)
             layer = layer.moved(by: CGSize(width: -diameter / 2, height: -diameter / 2))
         case .text:
-            askText(layer)
+            askText(layer, keyboardCenter: keyboardArea == nil ? nil : point)
             return
         case .select:
             if let selected, selected.tool == .text { askText(selected) }
             else { nextLayer(step: 1) }
             return
         default:
-            let rect = renderer.composition.crop
-            let box = CGRect(x: point.x - rect.width / 6, y: point.y - rect.height / 6,
-                             width: rect.width / 3, height: rect.height / 3)
+            // Whole-pixel origins make a 1 px keyboard resize exactly 1 px at export.
+            let w = max(1, (rect.width / 3).rounded())
+            let h = max(1, (rect.height / 3).rounded())
+            let box = CGRect(x: (point.x - w / 2).rounded(), y: (point.y - h / 2).rounded(),
+                             width: w, height: h)
             layer = layer.resized(to: box)
         }
         edit { $0.put(layer) }
-        selection = layer.id
+        if keyboardArea != nil { select(layer) }
+        else { selection = layer.id }
+        if layer.tool == .crop { fit() }
     }
 
-    func askText(_ layer: Layer) {
+    func askText(_ layer: Layer, keyboardCenter: CGPoint? = nil) {
+        showingShortcuts = false
+        keyboardTextCenter = keyboardCenter
         text = layer.label
         textLayer = layer
         editingText = true
     }
 
+    func cancelText() {
+        editingText = false
+        textLayer = nil
+        keyboardTextCenter = nil
+        text = ""
+        focusCanvas()
+    }
+
     func finishText() {
+        defer { cancelText() }
         guard var layer = textLayer, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let wasEmpty = layer.label.isEmpty
         layer.label = text
@@ -187,12 +232,14 @@ final class EditingSession: ObservableObject {
         let measured = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize, weight: .semibold)])
         let w = min(bounds.width, ceil(measured.width * 1.12 + 12))
         let h = min(bounds.height, ceil(measured.height * 1.35))
-        let box = CGRect(x: min(layer.box.minX, bounds.maxX - w), y: min(layer.box.minY, bounds.maxY - h),
+        let x = keyboardTextCenter.map { max(bounds.minX, ($0.x - w / 2).rounded()) } ?? layer.box.minX
+        let y = keyboardTextCenter.map { max(bounds.minY, ($0.y - h / 2).rounded()) } ?? layer.box.minY
+        let box = CGRect(x: min(x, bounds.maxX - w), y: min(y, bounds.maxY - h),
                          width: w, height: h)
         layer = layer.resized(to: box)
         edit { $0.put(layer) }
-        selection = layer.id
-        textLayer = nil
+        if keyboardTextCenter != nil { select(layer) }
+        else { selection = layer.id }
     }
 
     var annotations: [Layer] { markup.layers.filter { $0.automatic != true } }
@@ -271,6 +318,7 @@ final class EditingSession: ObservableObject {
 
     func notify(_ value: String) {
         messageTimer?.cancel()
+        if showingShortcuts { showingShortcuts = false }
         message = value
         messageTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
@@ -281,7 +329,9 @@ final class EditingSession: ObservableObject {
     /// The canvas may still be showing a temporary mask or unresolved scan outlines.
     /// All output paths, including save-and-share, must use the same committed image.
     private func readyForOutput() -> Bool {
-        if hasMaskDraft {
+        if editingText {
+            notify(L("Apply or cancel the text edit first.", "请先应用或取消文字修改。"))
+        } else if hasMaskDraft {
             notify(L("Finish drawing the mask first.", "请先完成当前遮挡。"))
         } else if scanning {
             notify(L("Wait for the privacy scan or cancel it first.", "请等待隐私识别完成，或先取消识别。"))
