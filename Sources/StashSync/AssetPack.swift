@@ -26,18 +26,26 @@ struct AssetPack {
 
     static func attributes(_ url: URL, name: String) throws -> (size: Int, modified: Double) {
         guard valid(name), url.isFileURL else { throw SyncError.invalid }
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
+        // Foundation may cache the previous file's metadata on a URL after an
+        // atomic replacement. Recheck the path each time, including symlinks.
+        var file = url
+        file.removeAllCachedResourceValues()
+        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true,
               let size = values.fileSize, let date = values.contentModificationDate else { throw SyncError.invalid }
         return (size, date.timeIntervalSinceReferenceDate)
     }
 
-    static func pack(_ item: SyncItem, at staging: URL, chunkSize: Int = 32 * 1_024 * 1_024) throws -> AssetPack {
+    static func pack(_ item: SyncItem, at staging: URL, matching fingerprint: Data? = nil,
+                     chunkSize: Int = 32 * 1_024 * 1_024) throws -> AssetPack {
         var descriptors = [Manifest.File]()
         var pieces = [URL]()
         var inputs = item.files
         let inline = item.data.count <= 128 * 1024
         guard chunkSize > 0, inputs["metadata"] == nil else { throw SyncError.invalid }
+        // Upload batches wait behind earlier transfers. An editor can replace
+        // a revision while queued, or replace the first file as we pack the last.
+        if let fingerprint, try item.fingerprint() != fingerprint { throw SyncError.conflict }
         if !inline {
             let url = staging.appendingPathComponent(UUID().uuidString)
             try item.data.write(to: url)
@@ -62,6 +70,7 @@ struct AssetPack {
             descriptors.append(.init(name: name, size: size, pieces: pieces.count - start,
                                      digest: Data(hash.finalize())))
         }
+        if let fingerprint, try item.fingerprint() != fingerprint { throw SyncError.conflict }
         return AssetPack(manifest: Manifest(inline: inline ? item.data : nil, files: descriptors), urls: pieces)
     }
 

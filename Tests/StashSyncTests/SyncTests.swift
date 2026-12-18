@@ -7,14 +7,28 @@ private actor MemoryCloud: SyncService {
     var log = [RemoteChange]()
     var expireCursor = false
     var race: SyncItem?
+    var switchDuringRead = false
+    var switchAfterWrite = false
+    var dropAcknowledgement = false
+    var dropUpload = false
     var records = [String: RemoteChange]()
     var writeCount: Int { log.count }
     func expire() { expireCursor = true }
     func switchAccount() { account = "another-account" }
+    func useOriginalAccount() { account = "test-account" }
+    func currentAccount() -> String { account }
+    func switchOnNextRead() { switchDuringRead = true }
+    func switchOnNextWrite() { switchAfterWrite = true }
+    func interruptAfterCommit() { dropAcknowledgement = true }
+    func interruptBeforeCommit() { dropUpload = true }
     func interrupt(with item: SyncItem) { race = item }
     func connect(previousAccount: String?) async throws -> String { account }
 
     func changes(after cursor: Data?, known: [String: Data], staging: URL) async throws -> ChangePage {
+        if switchDuringRead {
+            switchDuringRead = false
+            switchAccount()
+        }
         if expireCursor, cursor != nil {
             expireCursor = false
             throw SyncError.staleCursor
@@ -29,6 +43,10 @@ private actor MemoryCloud: SyncService {
     }
 
     func save(_ batch: [PendingWrite], staging: URL) async throws -> [String: Data] {
+        if dropUpload {
+            dropUpload = false
+            throw URLError(.networkConnectionLost)
+        }
         if let race {
             self.race = nil
             _ = append(race.key, race)
@@ -36,6 +54,14 @@ private actor MemoryCloud: SyncService {
         for write in batch where records[write.key.name]?.revision != write.expected { throw SyncError.conflict }
         var versions = [String: Data]()
         for write in batch { versions[write.key.name] = append(write.key, write.item) }
+        if switchAfterWrite {
+            switchAfterWrite = false
+            switchAccount()
+        }
+        if dropAcknowledgement {
+            dropAcknowledgement = false
+            throw URLError(.networkConnectionLost)
+        }
         return versions
     }
 
@@ -174,9 +200,98 @@ private final class Mac {
 }
 
 @Test func unsignedBuildStopsBeforeCloudKit() async throws {
-    let privateCloud = PrivateCloud(containerIdentifier: "iCloud.invalid.stash.synthetic-test")
+    let identifier = "iCloud.invalid.stash.synthetic-test"
+    #expect(!ShelfSync.supportsCloudKit(containerIdentifier: identifier))
+    let privateCloud = PrivateCloud(containerIdentifier: identifier)
     do {
         _ = try await privateCloud.connect(previousAccount: nil)
         Issue.record("Invalid container accepted")
     } catch SyncError.entitlement {}
+}
+
+@MainActor
+@Test func interruptedFirstUploadDoesNotReviveLocalDeletion() async throws {
+    let service = MemoryCloud(), id = UUID()
+    let a = Mac(service), b = Mac(service)
+    a.put(id, "Removed locally")
+    await service.interruptAfterCommit()
+    do { try await a.sync(); Issue.record("Missing simulated disconnect") }
+    catch let error as URLError { #expect(error.code == .networkConnectionLost) }
+    try await b.sync()
+    #expect(b.read(id) == "Removed locally")
+    a.items.removeValue(forKey: id)
+    try await a.sync()
+    try await b.sync()
+    #expect(a.items.isEmpty && b.items.isEmpty)
+    #expect(await service.writeCount == 2)
+    #expect(try await a.sync() == 0)
+}
+
+@MainActor
+@Test func interruptedBeforeFirstUploadRetriesUnchangedItems() async throws {
+    let service = MemoryCloud(), id = UUID()
+    let mac = Mac(service)
+    mac.put(id, "Try again")
+    await service.interruptBeforeCommit()
+    do { try await mac.sync(); Issue.record("Missing simulated disconnect") }
+    catch let error as URLError { #expect(error.code == .networkConnectionLost) }
+    #expect(await service.writeCount == 0)
+    #expect(try await mac.sync() == 1)
+    #expect(await service.writeCount == 1)
+    #expect(try await mac.sync() == 0)
+}
+
+@MainActor
+@Test func snapshotDetectsAnAssetReplacedDuringTransfer() throws {
+    let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let image = root.appendingPathComponent("rendered.png")
+    try Data([1]).write(to: image)
+    let item = SyncItem(id: UUID(), kind: .entry, data: Data(), files: ["rendered.png": image])
+    let before = try item.fingerprint()
+    try Data([2, 3]).write(to: image, options: .atomic)
+    #expect(try item.fingerprint() != before)
+    #expect(throws: SyncError.conflict) { try AssetPack.pack(item, at: root, matching: before) }
+    let fresh = try item.fingerprint()
+    let pack = try AssetPack.pack(item, at: root, matching: fresh)
+    #expect(pack.manifest.files.first?.size == 2)
+    try FileManager.default.removeItem(at: image)
+    let other = root.appendingPathComponent("other")
+    try Data([9]).write(to: other)
+    try FileManager.default.createSymbolicLink(at: image, withDestinationURL: other)
+    #expect(throws: SyncError.self) { try item.fingerprint() }
+}
+
+@MainActor
+@Test func accountSwitchWhileReadingCannotApplyOrUpload() async throws {
+    let service = MemoryCloud(), id = UUID(), local = UUID()
+    let a = Mac(service), b = Mac(service)
+    a.put(id, "Remote")
+    try await a.sync()
+    b.put(local, "Local")
+    await service.switchOnNextRead()
+    do { try await b.sync(); Issue.record("Accepted a page after account switch") }
+    catch SyncError.accountChanged {}
+    #expect(b.applications == 0 && b.items[id] == nil)
+    #expect(await service.writeCount == 1)
+    await service.useOriginalAccount()
+    try await b.sync()
+    try await a.sync()
+    #expect(b.read(id) == "Remote" && a.read(local) == "Local")
+}
+
+@MainActor
+@Test func accountSwitchBetweenBatchesStopsRemainingWrites() async throws {
+    let service = MemoryCloud()
+    let mac = Mac(service)
+    for index in 0..<81 { mac.put(UUID(), "Item \(index)") }
+    await service.switchOnNextWrite()
+    do { try await mac.sync(); Issue.record("Uploaded another batch after account switch") }
+    catch SyncError.accountChanged {}
+    #expect(await service.writeCount == 80)
+    await service.useOriginalAccount()
+    try await mac.sync()
+    #expect(await service.writeCount == 81)
+    #expect(try await mac.sync() == 0)
 }

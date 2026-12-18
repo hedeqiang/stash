@@ -106,13 +106,25 @@ struct PendingWrite: Sendable {
 
 protocol SyncService: Sendable {
     func connect(previousAccount: String?) async throws -> String
+    func currentAccount() async throws -> String
     func changes(after cursor: Data?, known: [String: Data], staging: URL) async throws -> ChangePage
     func save(_ batch: [PendingWrite], staging: URL) async throws -> [String: Data]
 }
 
+extension SyncService {
+    func checkAccount(_ expected: String) async throws {
+        try Task.checkCancellation()
+        guard try await currentAccount() == expected else { throw SyncError.accountChanged }
+        try Task.checkCancellation()
+    }
+}
+
 private struct Checkpoint: Codable, Sendable {
     struct Tracked: Codable, Sendable {
-        let revision: Data
+        // Nil only while the first upload is unacknowledged. If a server committed
+        // that upload but the response was lost, a subsequent local delete must
+        // beat the remote copy, just like a delete of any acknowledged item.
+        let revision: Data?
         let fingerprint: Data?
     }
     var account: String
@@ -165,9 +177,9 @@ public actor ShelfSync {
                     try reset(work)
                     defer { try? manager.removeItem(at: work) }
                     let page = try await service.changes(after: state.cursor,
-                                                          known: state.tracked.mapValues(\.revision),
+                                                          known: state.tracked.compactMapValues(\.revision),
                                                           staging: work)
-                    try Task.checkCancellation()
+                    try await service.checkAccount(user)
                     if !page.changes.isEmpty {
                         let current = state
                         let result = try await MainActor.run {
@@ -196,7 +208,15 @@ public actor ShelfSync {
                         index += 1
                         if next.item?.files.isEmpty == false { break }
                     } while index < pending.count && batch.count < 80
+                    try await service.checkAccount(user)
+                    var hasNewItems = false
+                    for write in batch where state.tracked[write.key.name] == nil {
+                        state.tracked[write.key.name] = .init(revision: nil, fingerprint: write.fingerprint)
+                        hasNewItems = true
+                    }
+                    if hasNewItems { try persist(state) }
                     let versions = try await service.save(batch, staging: work)
+                    try await service.checkAccount(user)
                     for write in batch {
                         guard let revision = versions[write.key.name] else { throw SyncError.invalid }
                         state.tracked[write.key.name] = .init(revision: revision, fingerprint: write.fingerprint)
@@ -262,7 +282,7 @@ public actor ShelfSync {
         for (name, item) in local {
             let digest = try item.fingerprint()
             let previous = state.tracked[name]
-            if previous?.fingerprint != digest {
+            if previous?.revision == nil || previous?.fingerprint != digest {
                 writes.append(PendingWrite(key: item.key, expected: previous?.revision, item: item, fingerprint: digest))
             }
         }
