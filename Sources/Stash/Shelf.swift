@@ -306,17 +306,31 @@ struct MultiCheck: View {
 }
 
 struct Card: View {
-    @ObservedObject var model: Browser
+    let model: Browser
     let item: Entry
-    var index: Int? = nil
-    private var age: String {
-        let seconds = max(0, Int(-item.date.timeIntervalSinceNow))
+    let index: Int?
+    let selected: Bool
+    let checked: Bool
+    let position: Int?
+    private let age: String
+
+    init(model: Browser, item: Entry, index: Int? = nil) {
+        self.model = model
+        self.item = item
+        self.index = index
+        selected = item.id == model.selection || (index == nil && model.multi.contains(item.id))
+        checked = index == nil && selected && model.multi.count > 1
+        position = index == nil ? nil : model.queue.firstIndex(of: item.id)
+        age = index != nil && position == nil ? Self.age(of: item.date) : ""
+    }
+
+    private static func age(of date: Date) -> String {
+        let seconds = max(0, Int(-date.timeIntervalSinceNow))
         if seconds < 60 { return L("Just now", "刚刚") }
         if seconds < 3600 { return "\(seconds / 60)" + L(" min", " 分钟") }
         if seconds < 86400 { return "\(seconds / 3600)" + L(" h", " 小时") }
-        return item.date.formatted(.dateTime.month().day())
+        return date.formatted(.dateTime.month().day())
     }
-    var selected: Bool { item.id == model.selection || (index == nil && model.multi.contains(item.id)) }
     private func choose() {
         if index == nil { model.chooseInLibrary(item) }
         else { model.choose(item) }
@@ -328,7 +342,7 @@ struct Card: View {
                     Text(item.kind.title.uppercased()).fontWeight(.bold).tracking(0.7).foregroundStyle(item.kind.tint)
                     Spacer()
                     if item.favorite { Image(systemName: "star.fill").foregroundStyle(Ink.favorite) }
-                    if let number = model.queue.firstIndex(of: item.id) {
+                    if let number = position {
                         Text("\(number + 1)").bold().foregroundStyle(.white).padding(.horizontal, 6).background(Ink.action, in: Capsule())
                     } else { Text(age).foregroundStyle(Ink.muted) }
                 }.font(.system(size: 11)).lineLimit(1).frame(height: 15)
@@ -357,7 +371,7 @@ struct Card: View {
         }.padding(index == nil ? 10 : 13)
             .modifier(ItemSurface(selected: selected, radius: index == nil ? 12 : 14))
             .overlay(alignment: .topTrailing) {
-                if index == nil, selected, model.multi.count > 1 {
+                if checked {
                     MultiCheck().padding(6).allowsHitTesting(false)
                 }
             }
