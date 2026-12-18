@@ -175,7 +175,13 @@ extension App {
                 return
             }
             guard clipboard.write(item, url: store.url(item), plain: action == .plain) else {
-                panels.notify(L("Unable to copy this item", "无法复制此条目")); return
+                if item.kind == .file {
+                    panels.notify(L("Some files are unavailable. Use ⌥Return for paths only.",
+                                    "部分文件不可用。需要原路径时可按 ⌥Return。"))
+                } else {
+                    panels.notify(L("Unable to copy this item", "无法复制此条目"))
+                }
+                return
             }
             if action == .copy { panels.notify(L("Copied", "已复制")); return }
             if consumeQueue { model.queue.removeAll { $0 == item.id } }

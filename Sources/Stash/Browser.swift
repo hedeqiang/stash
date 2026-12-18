@@ -334,9 +334,7 @@ final class Browser: ObservableObject {
     /// opaque one-use token crosses the process boundary, never the board or session ID.
     func fileWriters(_ item: Entry) -> [NSPasteboardItem] {
         fileDrop = nil
-        guard item.kind == .file, let data = try? Data(contentsOf: store.url(item)),
-              let files = try? JSONDecoder().decode([URL].self, from: data),
-              !files.isEmpty, files.allSatisfy(\.isFileURL) else { return [] }
+        guard item.kind == .file, let files = ClipboardValue.files(at: store.url(item)) else { return [] }
         let token = Data(UUID().uuidString.utf8)
         var writers = [NSPasteboardItem]()
         for file in files {
@@ -357,7 +355,7 @@ final class Browser: ObservableObject {
               let view = event.window?.contentView else { return }
         let writers = fileWriters(item)
         guard !writers.isEmpty, let token = fileDrop?.token else {
-            failed(L("Unable to drag these files. Use Copy or Paste.", "无法拖出这些文件，请使用复制或粘贴。"))
+            failed(L("Check the original files. Use ⌥Return to copy their paths.", "请检查原文件。可按 ⌥Return 使用文件路径。"))
             return
         }
         let point = view.convert(event.locationInWindow, from: nil)

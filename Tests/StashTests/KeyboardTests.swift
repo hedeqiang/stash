@@ -158,6 +158,43 @@ struct KeyboardTests {
         #expect(try f.app.store.list().allSatisfy { $0.pastes == 0 })
     }
 
+    @Test func unavailableFilesKeepTheEntireQueueAndClipboardIntact() throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let app = f.app
+        let urls = ["Draft 1", "Draft 2"].map { f.root.appendingPathComponent($0) }
+        for file in urls { try Data([1]).write(to: file) }
+        let entry = try app.store.insert(Entry(kind: .file, text: urls.map(\.path).joined(separator: "\n"),
+                                               source: "Finder"), payload: JSONEncoder().encode(urls))
+        app.model.reload()
+        app.model.selection = entry.id
+        app.model.enqueue(entry)
+        app.model.transfer = .copy
+        let board = app.clipboard.board
+        board.clearContents()
+        board.setString("pending", forType: .string)
+        app.clipboard.observe(source: "Notes", bundle: "example", ignored: false)
+        let stamp = board.changeCount
+        try FileManager.default.removeItem(at: urls[1])
+        #expect(app.model.fileWriters(entry).isEmpty)
+        app.performAction(.pasteNext)
+        #expect(app.model.queue == [entry.id])
+        #expect(board.changeCount == stamp)
+        #expect(app.clipboard.consume()?.entry.text == "pending")
+        try Data([1]).write(to: urls[1])
+        #expect(app.model.fileWriters(entry).count == 2)
+        let manifest = app.store.url(entry)
+        for corrupt in [Data([0]), try JSONEncoder().encode([URL]()), try JSONEncoder().encode([URL(string: "https://example.org/")!])] {
+            try corrupt.write(to: manifest)
+            app.performAction(.pasteNext)
+            #expect(app.model.queue == [entry.id])
+            #expect(board.changeCount == stamp)
+        }
+        #expect(try f.key(kVK_Return, .option))
+        #expect(board.string(forType: .string) == entry.text)
+        #expect(app.model.queue.isEmpty)
+    }
+
     @Test func queueAdvancesOnlyOnSuccessfulWrites() throws {
         let f = try Fixture()
         defer { f.close() }

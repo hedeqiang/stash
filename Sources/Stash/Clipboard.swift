@@ -124,6 +124,16 @@ struct ClipboardValue {
         return .text
     }
 
+    /// Finder references are links to the original files. Never replace an
+    /// unavailable group with a partial set or accidentally paste its paths.
+    static func files(at manifest: URL) -> [URL]? {
+        guard let data = try? Data(contentsOf: manifest),
+              let urls = try? JSONDecoder().decode([URL].self, from: data), !urls.isEmpty,
+              urls.allSatisfy({ $0.isFileURL && FileManager.default.fileExists(atPath: $0.path) })
+        else { return nil }
+        return urls
+    }
+
     static func read(_ board: NSPasteboard, source: String, ignored: Set<String> = []) -> ClipboardValue? {
         let types = Set((board.types ?? []).map(\.rawValue))
         guard types.isDisjoint(with: privateTypes) else { return nil }
@@ -238,10 +248,11 @@ final class Clipboard {
 
     @discardableResult
     func write(_ item: Entry, url: URL, plain: Bool) -> Bool {
-        defer { reset() }
+        let before = board.changeCount
+        defer { if board.changeCount != before { reset() } }
         if !plain {
-            if item.kind == .file, let data = try? Data(contentsOf: url),
-               let urls = try? JSONDecoder().decode([URL].self, from: data) {
+            if item.kind == .file {
+                guard let urls = ClipboardValue.files(at: url) else { return false }
                 board.clearContents()
                 return board.writeObjects(urls as [NSURL])
             }
