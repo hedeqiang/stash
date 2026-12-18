@@ -74,7 +74,9 @@ case "$action" in
     verify)
         expected=$(shasum -a 256 "dist/$archive" | cut -d ' ' -f 1)
         [[ $(cat dist/SHA256SUMS) == "$expected  $archive" ]] || fail 'Archive checksum mismatch.'
-        Scripts/release.sh cask "$tag" "$expected" | cmp - dist/stash.rb
+        # beta.1 shipped before Homebrew deprecated the equivalent string form.
+        sed 's/^  depends_on macos: ">= :sequoia"$/  depends_on macos: :sequoia/' dist/stash.rb > "$scratch/checked.rb"
+        Scripts/release.sh cask "$tag" "$expected" | cmp - "$scratch/checked.rb"
         ruby -c dist/stash.rb
         ditto -x -k "dist/$archive" "$scratch/unpacked"
         verify "$scratch/unpacked/Stash.app"
