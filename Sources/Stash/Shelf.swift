@@ -481,21 +481,31 @@ struct ItemMenu: View {
     }
 }
 
-/// Pinboards with a checkmark on each one that holds the item, then "New pinboard…".
+/// Pinboards with a checkmark on each one that holds every item, then "New pinboard…".
 struct PinboardChoices: View {
     @ObservedObject var model: Browser
-    let item: Entry
+    let items: [Entry]
     var inLibrary = true
+
+    init(model: Browser, item: Entry, inLibrary: Bool = true) {
+        self.init(model: model, items: [item], inLibrary: inLibrary)
+    }
+    init(model: Browser, items: [Entry], inLibrary: Bool = true) {
+        self.model = model
+        self.items = items
+        self.inLibrary = inLibrary
+    }
+
     var body: some View {
         ForEach(model.boards) { board in
-            Toggle(board.name, isOn: Binding(get: { item.boards.contains(board.id) }, set: { on in
-                model.modify(item) { entry in
+            Toggle(board.name, isOn: Binding(get: { items.allSatisfy { $0.boards.contains(board.id) } }, set: { on in
+                model.modify(all: items) { entry in
                     if on { entry.boards.insert(board.id) } else { entry.boards.remove(board.id) }
                 }
             }))
         }
         if !model.boards.isEmpty { Divider() }
-        Button(L("New pinboard…", "新建固定板…")) { model.startBoard(pinning: item, inLibrary: inLibrary) }
+        Button(L("New pinboard…", "新建固定板…")) { model.startBoard(pinning: items, inLibrary: inLibrary) }
     }
 }
 
@@ -610,10 +620,27 @@ struct Shelf: View {
                 }.buttonStyle(HoverButton(radius: 7)).stashSelection(model.filter == filter)
                     .accessibilityLabel(filter.label + ", \(model.scopedCounts[filter, default: 0])")
             }
+            Rectangle().fill(Ink.line).frame(width: 1, height: 16).padding(.horizontal, 3).accessibilityHidden(true)
+            typeMenu
         }.font(.system(size: 12.5, weight: .medium))
             .padding(4).background(Ink.card, in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Ink.line))
             .accessibilityElement(children: .contain).accessibilityLabel(L("Filter by type", "按类型筛选"))
+    }
+
+    /// Every type, including those the strip has no room for, with a checkmark on the current one.
+    private var typeMenu: some View {
+        Menu {
+            Picker(L("Filter by type", "按类型筛选"), selection: Binding(get: { activeType }, set: { model.filter = $0 })) {
+                ForEach(filters, id: \.self) { filter in
+                    Text(filter.label + " · \(model.scopedCounts[filter, default: 0])").tag(filter)
+                }
+            }.pickerStyle(.inline).labelsHidden()
+        } label: {
+            Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 24, height: 26).fixedSize()
+            .accessibilityLabel(L("All types", "全部类型")).accessibilityValue(activeType.label)
+            .help(L("All types", "全部类型"))
     }
 
     /// Orange while on, with the number of queued cards in a badge.
@@ -656,17 +683,9 @@ struct Shelf: View {
                 filterStrip(compactFilters(limit: 3)).fixedSize()
                 filterStrip(compactFilters(limit: 2)).fixedSize()
                 filterStrip(compactFilters(limit: 1)).fixedSize()
-                Color.clear.frame(width: 0)
+                typeMenu.padding(4).background(Ink.card, in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Ink.line)).fixedSize()
             }.frame(maxWidth: .infinity, alignment: .leading)
-            Menu {
-                ForEach(filters, id: \.self) { filter in
-                    Button((model.filter == filter ? "✓ " : "") + filter.label) { model.filter = filter }
-                }
-            } label: {
-                Image(systemName: activeType == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
-                    .foregroundStyle(activeType == .all ? Ink.muted : Ink.orange)
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20)
-                .accessibilityLabel(L("Filter by type", "按类型筛选")).help(L("Filter by type", "按类型筛选"))
             queueToggle
             Symbol("square.grid.2x2", Action.library.label, size: 34, shortcut: model.shortcutLabel(.library)) { model.launch(.library) }
             Symbol(Action.settings.icon, Action.settings.label, size: 34, shortcut: model.shortcutLabel(.settings)) { model.launch(.settings) }

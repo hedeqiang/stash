@@ -26,9 +26,13 @@ enum TranslationStyle {
     static let ready = color(0x57c793, 0x23875e)
     static let warning = color(0xe2ad45, 0x90550c)
 
-    static func placeholder(_ label: String) -> Text {
-        Text(label).foregroundStyle(dim)
+    /// Without a font the placeholder inherits the field's font.
+    static func placeholder(_ label: String, font: Font? = nil) -> Text {
+        Text(label).font(font).foregroundStyle(dim)
     }
+    /// Service fields use a monospaced font for addresses, keys and model IDs.
+    /// Instructions in an empty field read as prose, so they stay proportional.
+    static let prose = Font.system(size: 12)
 }
 
 struct ServiceIcon: View {

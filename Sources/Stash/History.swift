@@ -412,6 +412,8 @@ final class History {
     }
 
     func update(_ entry: Entry) throws { try transaction { try replace(entry) } }
+    /// Saves every change or none of them.
+    func update(_ entries: [Entry]) throws { try transaction { for entry in entries { try replace(entry) } } }
 
     // Share the exact WHERE clause between sidebar totals and paginated results.
     private func smartConditions(_ rule: SmartFilter) -> (sql: String, arguments: [Any]) {
@@ -471,9 +473,13 @@ final class History {
 
     func boards() throws -> [Board] { try fetch("SELECT data FROM boards ORDER BY rowid") }
     func save(_ board: Board, pinning entryID: UUID? = nil) throws {
+        try save(board, pinning: entryID.map { [$0] } ?? [])
+    }
+    /// Saves the board and adds every listed item to it, or changes nothing.
+    func save(_ board: Board, pinning entryIDs: [UUID]) throws {
         try transaction {
             try run("INSERT OR REPLACE INTO boards VALUES(?,?)", [board.id.uuidString, try encoder.encode(board)])
-            if let entryID {
+            for entryID in entryIDs {
                 guard var entry = try item(entryID) else {
                     throw StorageError(L("This item is no longer available.", "此条目已被删除。"))
                 }

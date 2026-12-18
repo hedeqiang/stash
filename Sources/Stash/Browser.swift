@@ -162,9 +162,9 @@ final class Browser: ObservableObject {
     }
     @Published var editingFilter: SmartFilter?
     @Published var editingBoard: Board? {
-        didSet { if editingBoard == nil { pinOnSave = nil } }
+        didSet { if editingBoard == nil { pinOnSave = [] } }
     }
-    private var pinOnSave: UUID?
+    private var pinOnSave = [UUID]()
     private var boardInLibrary = false
     static let dragType = "com.hedeqiang.stash.entry"
     private let dragSession = UUID()
@@ -189,6 +189,8 @@ final class Browser: ObservableObject {
     var launch: (Action) -> Void = { _ in }
     var act: (ItemAction, Entry) -> Void = { _, _ in }
     var failed: (String) -> Void = { _ in }
+    /// Confirms a command that has no visible result in this window.
+    var announce: (String) -> Void = { _ in }
     var onChange: () -> Void = {}
     var selected: Entry? { items.first { $0.id == selection } }
     // Keep a deleted head as a placeholder until the next explicit gesture.
@@ -405,9 +407,67 @@ final class Browser: ObservableObject {
         }
     }
 
+    /// Keeps only the focused item of a multiple selection.
+    func collapseSelection() {
+        resetNavigation()
+        guard let focused = selection ?? items.first(where: { multi.contains($0.id) })?.id else { multi.removeAll(); return }
+        selection = focused
+        multi = [focused]
+    }
+
     func enqueue(_ item: Entry) {
         if queue.contains(item.id) { queue.removeAll { $0 == item.id } }
         else { queue.append(item.id) }
+    }
+
+    /// The Library's multiple selection in list order. Empty while one item is selected.
+    var chosenItems: [Entry] { multi.count > 1 ? items.filter { multi.contains($0.id) } : [] }
+
+    /// Change several items in one transaction, then refresh both windows once.
+    func modify(all entries: [Entry], _ change: (inout Entry) -> Void) {
+        do {
+            var changed = [Entry]()
+            for entry in entries {
+                guard var current = try store.item(entry.id) else { continue }
+                change(&current)
+                changed.append(current)
+            }
+            guard !changed.isEmpty else { return }
+            try store.update(changed)
+            reload()
+            onChange()
+        } catch { failed(error.localizedDescription) }
+    }
+
+    /// Favorites every item unless all of them already are favorites.
+    func toggleFavorite(_ entries: [Entry]) {
+        let on = !entries.allSatisfy(\.favorite)
+        modify(all: entries) { $0.favorite = on }
+    }
+
+    /// Appends items the queue doesn't hold yet to the Shelf's paste queue, in list order.
+    @discardableResult
+    func queueForPasting(_ entries: [Entry]) -> Int {
+        let owner = queueOwner
+        var added = 0
+        for entry in entries where !owner.queue.contains(entry.id) {
+            owner.queue.append(entry.id)
+            added += 1
+        }
+        return added
+    }
+
+    /// Queues the Library's selection and says how to paste it.
+    func queueSelection() {
+        let entries = chosenItems
+        guard !entries.isEmpty else { return }
+        let added = queueForPasting(entries)
+        var message = added == 0 ? L("Already in the paste queue", "已在粘贴队列中")
+            : L(added == 1 ? "1 item queued for pasting" : "\(added) items queued for pasting", "已加入粘贴队列 \(added) 项")
+        if let key = shortcutLabel(.pasteNext) {
+            message += " · " + key + " " + queueOwner.transfer.title(queued: true)
+        }
+        announce(message)
     }
 
     func modify(_ item: Entry, _ change: (inout Entry) -> Void) {
@@ -421,7 +481,10 @@ final class Browser: ObservableObject {
     }
 
     func startBoard(_ board: Board? = nil, pinning item: Entry? = nil, inLibrary: Bool) {
-        pinOnSave = item?.id
+        startBoard(board, pinning: item.map { [$0] } ?? [], inLibrary: inLibrary)
+    }
+    func startBoard(_ board: Board? = nil, pinning items: [Entry], inLibrary: Bool) {
+        pinOnSave = items.map(\.id)
         boardInLibrary = inLibrary
         editingBoard = board ?? Board(name: "", color: 0)
     }
@@ -438,7 +501,7 @@ final class Browser: ObservableObject {
                 if filter == .board(board.id) { filter = .all }
                 if pinboard == board.id { pinboard = nil }
             } else {
-                try store.save(board, pinning: editingBoard?.id == board.id ? pinOnSave : nil)
+                try store.save(board, pinning: editingBoard?.id == board.id ? pinOnSave : [])
             }
             editingBoard = nil
             reload()

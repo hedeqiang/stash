@@ -70,13 +70,14 @@ struct ServiceEditor: View {
                             let placeholder = keyPlaceholder
                             if eraseKey {
                                 Text(localized("Key will be erased on save", "保存后将清除密钥")).foregroundStyle(Style.warning)
+                                    .font(Style.prose)
                                 Spacer()
                             } else {
                                 // Keep secure input active even when checking the key suffix.
                                 SecureField(placeholder, text: Binding(get: { secret }, set: { value in
                                     // AppKit also writes the current value back on focus changes.
                                     if value != secret { editSecret(value) }
-                                }), prompt: Style.placeholder(placeholder))
+                                }), prompt: Style.placeholder(placeholder, font: Style.prose))
                                     .focused($enteringKey)
                                     .onSubmit { if !catalog.loading { loadModels(open: true) } }
                                 if showSecret {
@@ -385,7 +386,7 @@ struct ServiceEditor: View {
         if allowAlias {
             // Some custom gateways support chat but expose no discovery endpoint.
             let hint = localized("Gateway model alias", "网关模型别名")
-            TextField(hint, text: $draft.model, prompt: Style.placeholder(hint))
+            TextField(hint, text: $draft.model, prompt: Style.placeholder(hint, font: Style.prose))
                 .onChange(of: draft.model) { status = ""; failed = false }
         } else {
             Button {
@@ -398,6 +399,7 @@ struct ServiceEditor: View {
                     Text(verbatim: draft.model.isEmpty
                          ? (catalog.loading ? localized("Loading…", "正在获取…") : localized("Select a model", "选择模型"))
                          : draft.model).lineLimit(1).truncationMode(.middle)
+                        .font(draft.model.isEmpty ? Style.prose : nil)
                         .foregroundStyle(draft.model.isEmpty ? Style.muted : Style.label)
                     Spacer(minLength: 0)
                     if canUseAlias {

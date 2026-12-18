@@ -362,3 +362,53 @@ import Testing
     #expect(Detail.content(Entry(kind: .screenshot, text: "Shot", source: "App")).isEmpty)
     #expect(Detail.content(Entry(kind: .text, text: String(repeating: "a", count: 5000), source: "Notes"))[0].text.count == 4001)
 }
+
+@MainActor @Test func librarySelectionActsOnEveryChosenItem() throws {
+    try temporaryHistory { store in
+        let old = try store.insert(Entry(kind: .text, text: "Old", source: "Notes", favorite: true))
+        let middle = try store.insert(Entry(kind: .code, text: "let x = 1", source: "Xcode"))
+        let new = try store.insert(Entry(kind: .link, text: "https://example.org", source: "Safari"))
+        let shelf = Browser(store)
+        let library = Browser(store, library: true)
+        library.pasteQueue = shelf
+        var announced = [String]()
+        library.announce = { announced.append($0) }
+        library.onChange = { shelf.reload() }
+        #expect(library.chosenItems.isEmpty)
+        library.chooseInLibrary(library.items[0], extending: false, range: false)
+        library.chooseInLibrary(library.items[2], extending: false, range: true)
+        // List order, newest first, whichever end the range started from.
+        #expect(library.chosenItems.map(\.id) == [new.id, middle.id, old.id])
+
+        // One favorite among them: the first toggle favorites all, the second clears all.
+        library.toggleFavorite(library.chosenItems)
+        #expect(try [old, middle, new].allSatisfy { try store.item($0.id)?.favorite == true })
+        let shelfFavorites = shelf.items.allSatisfy { $0.favorite }
+        #expect(shelfFavorites)
+        library.toggleFavorite(library.chosenItems)
+        #expect(try [old, middle, new].allSatisfy { try store.item($0.id)?.favorite == false })
+        #expect(library.multi.count == 3)
+
+        // Queue on the Shelf in list order, never twice.
+        shelf.queue = [middle.id]
+        library.queueSelection()
+        #expect(shelf.queue == [middle.id, new.id, old.id])
+        #expect(library.queue.isEmpty)
+        library.queueSelection()
+        #expect(shelf.queue == [middle.id, new.id, old.id])
+        #expect(announced.count == 2)
+
+        // A new pinboard takes the whole selection in one save.
+        library.startBoard(pinning: library.chosenItems, inLibrary: true)
+        var board = try #require(library.editingBoard)
+        board.name = "Batch"
+        library.board(board)
+        #expect(try [old, middle, new].allSatisfy { try store.item($0.id)?.boards == [board.id] })
+        library.modify(all: library.chosenItems) { $0.boards.remove(board.id) }
+        #expect(try [old, middle, new].allSatisfy { try store.item($0.id)?.boards.isEmpty == true })
+
+        library.collapseSelection()
+        #expect(library.multi == [old.id] && library.chosenItems.isEmpty)
+        #expect(library.selection == old.id)
+    }
+}

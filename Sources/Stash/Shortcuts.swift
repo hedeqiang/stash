@@ -229,7 +229,12 @@ struct ShortcutSettings: View {
 
     private func row(_ action: Action) -> some View {
         HStack {
-            Label(action.label, systemImage: action.icon)
+            // Symbols differ in width. A fixed column keeps the titles aligned.
+            Label {
+                Text(action.label)
+            } icon: {
+                Image(systemName: action.icon).frame(width: 20)
+            }
             Spacer()
             if shortcuts.usedByMacOS(action) {
                 Text(L("Used by macOS", "已被 macOS 使用")).foregroundStyle(.orange)
