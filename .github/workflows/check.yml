@@ -1,5 +1,9 @@
 name: Build and test
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 concurrency:
   group: check-${{ github.ref }}
   cancel-in-progress: true
@@ -7,9 +11,14 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: macos-26-intel
+    # Apple silicon runners finish the serial suites roughly twice as fast as Intel ones.
+    # Intel stays covered by the universal preview build and the compatibility workflow.
+    runs-on: macos-26
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: Check native-only dependency policy
         run: swift package dump-package | python3 -c 'import json,sys; assert not json.load(sys.stdin)["dependencies"], "review and allowlist licenses before adding dependencies"'
       - run: Scripts/test.sh --no-parallel
@@ -17,3 +26,16 @@ jobs:
       - run: Scripts/build.sh
       - name: Verify native Xcode project
         run: xcodebuild -quiet -project Stash.xcodeproj -scheme Stash -configuration Debug -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
+      - name: Package the development build
+        id: package
+        run: |
+          name="Stash-dev-$(git rev-parse --short HEAD)-$(uname -m)"
+          ditto -c -k --keepParent dist/Stash.app "dist/$name.zip"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      # Ad hoc signed and not a release: for trying a commit, not for in-app updates.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist/${{ steps.package.outputs.name }}.zip
+          if-no-files-found: error
+          retention-days: 14
