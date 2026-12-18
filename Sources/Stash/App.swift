@@ -128,6 +128,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             browser.launch = { [weak self] in self?.performAction($0) }
             browser.act = { [weak self, weak browser] in self?.handle($0, item: $1, from: browser) }
             browser.failed = { [weak self] in self?.panels.notify($0) }
+            browser.announce = { [weak self] in self?.panels.notify($0) }
             browser.shortcutLabel = { [weak self] in self?.shortcutLabel($0) }
             // An edit in one window must show up in the other.
             browser.onChange = { [weak self, weak browser] in
@@ -482,6 +483,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if code == 53 {
             if panels.showingPreview { panels.closePreview() }
             else if !model.query.isEmpty { model.query = "" }
+            else if library && model.multi.count > 1 { model.collapseSelection() }
             else if library { libraryWindow?.orderOut(nil) }
             else { panels.dismiss() }
             return true
@@ -501,7 +503,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if code == 14, let item = model.selected, item.kind.isPicture { handle(.edit, item: item, from: model); return true }
             if code == 8, !editing, let entry = model.selected { handle(.copy, item: entry, from: model); return true }
             if code == 2, let entry = model.selected {
-                if !event.isARepeat { model.modify(entry) { $0.favorite.toggle() } }
+                if !event.isARepeat {
+                    let chosen = library ? model.chosenItems : []
+                    if chosen.isEmpty { model.modify(entry) { $0.favorite.toggle() } }
+                    else { model.toggleFavorite(chosen) }
+                }
                 return true
             }
             // ⌘⌫ deletes a whole line in the search field.
@@ -522,6 +528,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if code == 36 || code == 76 {
             guard modifiers.isEmpty || modifiers == .option else { return false }
             guard !event.isARepeat else { return true }
+            // Several items can't paste at once. The inspector offers to queue them instead.
+            if library && model.multi.count > 1 {
+                if modifiers.isEmpty { model.queueSelection() }
+                return true
+            }
             // The library's inspector always promises to paste its visible selection.
             if let entry = library ? model.selected : model.nextForTransfer() {
                 handle(flags.contains(.option) ? .plain : .paste, item: entry, from: model)

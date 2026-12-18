@@ -20,7 +20,9 @@ struct Library: View {
                 }.background(Ink.center)
                 Ink.line.frame(width: 1)
                 Group {
-                    if let selected = model.selected {
+                    if model.multi.count > 1, case let chosen = model.chosenItems, chosen.count > 1 {
+                        SelectionDetail(model: model, items: chosen)
+                    } else if let selected = model.selected {
                         Detail(model: model, item: selected)
                     } else if case .smart(let rule) = model.filter, model.items.isEmpty {
                         VStack(spacing: 12) {
@@ -112,6 +114,14 @@ struct Library: View {
                         }
                         tab(.links)
                         tab(.ocr)
+                    }.padding(.vertical, Self.fade)
+                }
+                // Rows fade out under the window's edge and the storage card instead of being cut in half.
+                .mask {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: Self.fade)
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: Self.fade)
                     }
                 }
                 .task(id: model.filter) {
@@ -141,8 +151,9 @@ struct Library: View {
                     .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Ink.line))
             }.buttonStyle(.plain).help(Action.settings.label)
                 .task(id: model.counts[.all]) { usage = await Preferences.storage(at: model.store.root) }
-        }.padding(.horizontal, 12).padding(.top, 64).padding(.bottom, 16)
+        }.padding(.horizontal, 12).padding(.top, 64 - Self.fade).padding(.bottom, 16)
     }
+    private static let fade: CGFloat = 12
     func section(_ title: String) -> some View {
         Text(title.uppercased()).font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundStyle(Ink.muted).padding(.leading, 10)
     }
@@ -301,6 +312,81 @@ struct LibraryEmpty: View {
     }
 }
 
+/// The inspector for several selected items. Batch commands act on all of them.
+struct SelectionDetail: View {
+    @ObservedObject var model: Browser
+    let items: [Entry]
+
+    /// Kinds in a stable order with how many of each were selected.
+    static func summary(_ items: [Entry]) -> [(title: String, count: Int)] {
+        Kind.allCases.compactMap { kind in
+            let count = items.filter { $0.kind == kind }.count
+            return count == 0 ? nil : (kind.title, count)
+        }
+    }
+
+    private var title: String { L("\(items.count) items selected", "已选择 \(items.count) 项") }
+
+    private var previews: some View {
+        let shown = Array(items.prefix(4))
+        let extra = items.count - shown.count
+        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+            ForEach(Array(shown.enumerated()), id: \.element.id) { index, entry in
+                EntryPreview(item: entry, store: model.store, compact: true).frame(height: 81)
+                    .overlay {
+                        if extra > 0 && index == shown.count - 1 {
+                            Text("+\(extra)").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+            }
+        }.accessibilityHidden(true)
+    }
+
+    var body: some View {
+        let favorites = items.allSatisfy(\.favorite)
+        VStack(alignment: .leading, spacing: 14) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    previews
+                    Text(title).font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    Grid(alignment: .leading, horizontalSpacing: 25, verticalSpacing: 8) {
+                        ForEach(Self.summary(items), id: \.title) { row in
+                            GridRow {
+                                Text(row.title).foregroundStyle(Ink.muted).frame(minWidth: 70, alignment: .leading)
+                                Text("\(row.count)").monospacedDigit()
+                            }
+                        }
+                    }.font(.system(size: 12))
+                    Text(L("Return queues them on the Shelf in this order. Paste them one by one with Paste next.",
+                           "按回车会按此顺序加入 Shelf 的粘贴队列，再用“粘贴队首”逐条粘贴。"))
+                        .font(.system(size: 12)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 0) {
+                Symbol(favorites ? "star.fill" : "star",
+                       favorites ? L("Remove all from Favorites", "全部取消收藏") : L("Add all to Favorites", "全部收藏"),
+                       tint: favorites ? Ink.favorite : nil, size: 32, shortcut: "⌘D") { model.toggleFavorite(items) }
+                Spacer(minLength: 0)
+                Menu { PinboardChoices(model: model, items: items) } label: { Image(systemName: "pin") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 32, height: 32)
+                    .accessibilityLabel(L("Add all to pinboard", "全部加入固定板")).help(L("Add all to pinboard", "全部加入固定板"))
+                Spacer(minLength: 0)
+                Symbol("xmark.circle", L("Clear selection", "取消多选"), size: 32, shortcut: "Esc") { model.collapseSelection() }
+                Spacer(minLength: 0)
+                Symbol("trash", L("Delete \(items.count) items…", "删除 \(items.count) 项…"), tint: Ink.destructive,
+                       size: 32, shortcut: "⌘⌫") { if let first = items.first { model.act(.delete, first) } }
+            }.padding(3).background(Ink.card, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Ink.line))
+                .accessibilityElement(children: .contain).accessibilityLabel(L("Selection actions", "所选条目操作"))
+            Button(action: model.queueSelection) {
+                Text(L("Queue \(items.count) for pasting", "加入粘贴队列（\(items.count) 项）") + "  ↩").frame(maxWidth: .infinity)
+            }.buttonStyle(Primary(height: 34))
+        }.padding(20)
+    }
+}
+
 struct Detail: View {
     @ObservedObject var model: Browser
     let item: Entry
@@ -373,7 +459,10 @@ struct Detail: View {
                         WebActions(item: item, previews: model.store.linkPreviews, inline: true)
                         Text(item.previewAddress).font(.system(size: 12)).lineLimit(4).truncationMode(.middle).textSelection(.enabled)
                     } else {
-                        Text(item.displayTitle).font(.system(size: 15, weight: .semibold)).lineLimit(3).textSelection(.enabled)
+                        // Text and code repeat in full below. Keep the title to a glance there.
+                        let repeated = Self.content(item).contains { $0.text.hasPrefix(item.displayTitle.prefix(40)) }
+                        Text(item.displayTitle).font(.system(size: 15, weight: .semibold)).lineLimit(repeated ? 1 : 3)
+                            .textSelection(.enabled)
                     }
                     Grid(alignment: .leading, horizontalSpacing: 25, verticalSpacing: 8) {
                         line(L("Type", "类型"), item.kindLabel)
@@ -396,7 +485,6 @@ struct Detail: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            if model.multi.count > 1 { Text(L("Selected", "已选") + " · \(model.multi.count)").foregroundStyle(Ink.orange) }
             toolbar
             Button { model.act(.paste, item) } label: {
                 Text(model.transfer.title() + "  ↩").frame(maxWidth: .infinity)
@@ -419,8 +507,9 @@ struct Detail: View {
                             }.font(.system(size: 12)).padding(.horizontal, 10).frame(height: 26)
                                 .background(Ink.card, in: Capsule()).overlay(Capsule().strokeBorder(Ink.line))
                         }.buttonStyle(.plain).help(board.name)
+                            .accessibilityLabel(L("Show pinboard ", "显示固定板 ") + board.name)
                     }
-                }
+                }.padding(1) // The scroll view clips the outer capsule strokes otherwise.
             }.scrollIndicators(.hidden)
         }
     }
@@ -445,10 +534,7 @@ struct Detail: View {
             Menu { PinboardChoices(model: model, item: item) } label: { Image(systemName: "pin") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 32, height: 32)
                 .accessibilityLabel(L("Add to pinboard", "加入固定板")).help(L("Add to pinboard", "加入固定板"))
-            if item.kind.isPicture {
-                Spacer(minLength: 0)
-                Symbol(Action.pin.icon, Action.pin.label, size: 32, shortcut: model.shortcutLabel(.pin)) { model.act(.pin, item) }
-            }
+            // Pin on screen, Save and Share live in More. Seven buttons fit the narrow inspector.
             Spacer(minLength: 0)
             Menu {
                 if !item.source.isEmpty {
