@@ -6,7 +6,7 @@ import StashEditor
 extension App {
     func connectFeatures() {
         capture.onPrivacySettings = { [weak self] screen in
-            guard let self, !self.demo else { return }
+            guard let self, !self.isolated else { return }
             self.permissionState.check()
             self.permissionState.open(screen ? .screen : .accessibility)
             if self.permissionState.failedToOpen {
@@ -52,7 +52,7 @@ extension App {
             } catch { self.panels.notify(error.localizedDescription) }
         }
         translation.onTranslated = { [weak self] in
-            if self?.demo == false { Diagnostics.record(.translation) }
+            if self?.isolated == false { Diagnostics.record(.translation) }
         }
         translation.onCopy = { [weak self] in self?.writeText($0) }
         translation.onPaste = { [weak self] text, target, validate in
@@ -60,7 +60,7 @@ extension App {
             guard self.pendingPaste == nil else { self.notifyPasteBusy(); return }
             if self.writeText(text) { self.paste(to: target, validate: validate) }
         }
-        if !demo {
+        if !isolated {
             translation.onManageServices = { [weak self] in self?.showSettings(.translate) }
             translation.onRequestAccessibility = model.enablePaste
         }
@@ -92,7 +92,7 @@ extension App {
                     return (data, Bitmap.thumbnail(data))
                 }.value
                 try store.insert(entry, payload: png, thumbnail: thumb)
-                if !demo { Diagnostics.record(.capture) }
+                if !isolated { Diagnostics.record(.capture) }
                 model.reload(reset: true)
                 switch defaults.string(forKey: "afterCapture") ?? "copy" {
                 case "save": savePicture(entry, automatic: true)
@@ -132,7 +132,7 @@ extension App {
                           source: source, detail: detail)
         try Task.checkCancellation()
         try store.insert(movie, movie: url, thumbnail: image.flatMap(Bitmap.png))
-        if !demo { Diagnostics.record(.recording) }
+        if !isolated { Diagnostics.record(.recording) }
         model.reload(reset: true)
         panels.notify(L("Recording saved to Shelf", "录屏已存入 Shelf"))
     }
@@ -203,7 +203,7 @@ extension App {
         case .pin: panels.pin(item, store: store)
         case .preview: panels.preview(item, store: store)
         case .translate, .ocr:
-            if demo && action == .translate { translation.translateSelection(); return }
+            if isolated && action == .translate { return }
             if item.kind.isPicture && item.ocr.isEmpty {
                 panels.notify(L("Reading text on this Mac…", "正在本机识别文字…"))
                 indexImage(item, then: action)
@@ -222,7 +222,7 @@ extension App {
                 } catch { panels.notify(error.localizedDescription) }
             }
         case .share:
-            guard !demo else { panels.notify(L("Sharing is off in demo mode.", "演示模式下不上传文件。")); return }
+            guard !isolated else { return }
             guard let current = try? store.item(item.id), current.kind.isPicture || current.kind == .recording else { return }
             cloud.share.share(file: store.url(current))
         }
@@ -235,7 +235,7 @@ extension App {
     func paste(to target: NSRunningApplication?, entry: Entry? = nil, consumeQueue: Bool = false,
                validate: @escaping @MainActor () -> Bool = { true }) {
         let fallback = L("Copied · press ⌘V to paste. Check Accessibility in Settings → Privacy.", "已复制，按 ⌘V 粘贴。可在设置 → 隐私中检查辅助功能权限。")
-        guard !demo, AXIsProcessTrusted(), let target, !target.isTerminated,
+        guard !isolated, AXIsProcessTrusted(), let target, !target.isTerminated,
               target.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
             if consumeQueue, let entry { model.queue.removeAll { $0 == entry.id } }
             panels.notify(fallback)
@@ -275,7 +275,7 @@ extension App {
             switch outcome {
             case .sent:
                 if consumeQueue, let entry { model.queue.removeAll { $0 == entry.id } }
-                if !demo { Diagnostics.record(.paste) }
+                if !isolated { Diagnostics.record(.paste) }
                 if let entry { model.modify(entry) { $0.pastes += 1 } }
             case .targetChanged:
                 panels.notify(L("Input target changed. Check the destination before pressing ⌘V.",

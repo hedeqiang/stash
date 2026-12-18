@@ -48,7 +48,6 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     public var settingsView: some View { TranslationSettings(preferences: preferences) }
 
     private let preferences: TranslationPreferences
-    private let sample: SampleTranslation?
     private var panel: TranslationPanel?
     private var modeBar: NSPanel?
     private var enginePopup: NSPanel?
@@ -60,20 +59,8 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         SelectionReader(ignored: { [weak self] in self?.isIgnored($0) != false }, suspend: setCopySuspended)
     }
 
-    public override convenience init() { self.init(demo: false) }
-
-    public init(demo: Bool) {
-        if demo {
-            let domain = "Stash.Demo.Translation." + UUID().uuidString
-            let defaults = UserDefaults(suiteName: domain)!
-            preferences = TranslationPreferences(defaults: defaults)
-            preferences.options = TranslationOptions()
-            defaults.removePersistentDomain(forName: domain)
-            sample = SampleTranslation()
-        } else {
-            preferences = TranslationPreferences()
-            sample = nil
-        }
+    public override init() {
+        preferences = TranslationPreferences()
         super.init()
     }
 
@@ -91,10 +78,6 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     }
 
     public func translateSelection() {
-        if sample != nil {
-            present(SampleTranslation.source, target: nil, selection: true)
-            return
-        }
         close()
         guard let app = NSWorkspace.shared.frontmostApplication else { requests.invalidate(); return }
         requests.read { [weak self] current in
@@ -114,10 +97,10 @@ public final class TranslationController: NSObject, NSWindowDelegate {
                          screenshot: Bool = false, error: Error? = nil, focus: SelectionReader.Focus? = nil) {
         close()
         requests.invalidate()
-        let originalFocus = selection || sample != nil ? focus : target.flatMap {
+        let originalFocus = selection ? focus : target.flatMap {
             try? reader.focus(in: $0, includeSelection: false)
         }
-        let workspace = TranslationWorkspace(preferences: preferences, text: text, isSelection: selection, local: sample, onSave: onSave)
+        let workspace = TranslationWorkspace(preferences: preferences, text: text, isSelection: selection, onSave: onSave)
         if selection, let id = target?.bundleIdentifier {
             workspace.sourceAllowed = { [weak self] in self?.isIgnored(id) == false }
         }
@@ -155,7 +138,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
             paste: paste,
             manage: onManageServices,
             close: { [weak self] in self?.close() },
-            screenshot: screenshot, demo: sample != nil,
+            screenshot: screenshot,
             showEngines: { [weak self] in self?.toggleEngines() },
             resize: { [weak self, weak panel] comparing, height in
                 guard let self, self.panel === panel else { return }
@@ -257,7 +240,6 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     }
 
     private func toggleEngines() {
-        guard sample == nil else { return }
         guard enginePopup == nil else { dismissEngines(); return }
         guard let panel, let workspace, let screen = panel.screen?.visibleFrame else { return }
         let menu = EngineMenuState(workspace)
@@ -386,18 +368,4 @@ final class TranslationPanel: NSPanel {
         return super.performKeyEquivalent(with: event)
     }
 
-}
-
-/// No selection reader, language packs, network requests or credentials in --demo.
-@MainActor final class SampleTranslation: TranslationEngine {
-    static let source = "Offline edits now merge automatically when you reconnect. If two people changed the same line, the newer edit wins and the older one is kept in version history."
-    static let output = "重新联网后，离线编辑会自动合并。如果两个人修改了同一行，以较新的修改为准，较早的修改会保留在版本历史中。"
-
-    func translate(_ request: TranslationRequest, receive: @escaping @MainActor (String) -> Void) async throws {
-        switch (request.text, request.target) {
-        case (Self.source, "zh-Hans"): receive(Self.output)
-        case (Self.output, "en"): receive(Self.source)
-        default: throw TranslationFailure.unsupportedPair
-        }
-    }
 }

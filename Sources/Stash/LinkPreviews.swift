@@ -62,8 +62,7 @@ extension Entry {
     }
 }
 
-/// One in-memory cache per history. Constructing a History (including demos
-/// and tests) never enables requests. The main app explicitly opts in.
+/// One in-memory cache per history. Only the main app opts in to requests.
 @MainActor
 final class LinkPreviews: ObservableObject {
     enum State {

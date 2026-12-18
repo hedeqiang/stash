@@ -44,8 +44,7 @@ struct RecordingImportTests {
         _ = NSApplication.shared
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let app = App()
-        app.demo = true
+        let app = App(isolated: true)
         let store = try History(root: root.appendingPathComponent("History"))
         app.store = store
         app.model = Browser(store)

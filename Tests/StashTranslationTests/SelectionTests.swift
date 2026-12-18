@@ -73,7 +73,7 @@ import Testing
     #expect(board.string(forType: .string) == "original")
 }
 
-@MainActor @Test func demoOnlyTranslatesTheBuiltInExample() async throws {
+@MainActor @Test func fixtureRejectsUnrecognizedTranslationRequests() async throws {
     let sample = SampleTranslation()
     var results = [String]()
     let example = TranslationRequest(text: SampleTranslation.source, source: "en", target: "zh-Hans")
@@ -286,4 +286,17 @@ import Testing
     }
     #expect(active)
     #expect(board.string(forType: .string) == "snapshot")
+}
+
+@MainActor final class SampleTranslation: TranslationEngine {
+    static let source = "Offline edits now merge automatically when you reconnect. If two people changed the same line, the newer edit wins and the older one is kept in version history."
+    static let output = "重新联网后，离线编辑会自动合并。如果两个人修改了同一行，以较新的修改为准，较早的修改会保留在版本历史中。"
+
+    func translate(_ request: TranslationRequest, receive: @escaping @MainActor (String) -> Void) async throws {
+        switch (request.text, request.target) {
+        case (Self.source, "zh-Hans"): receive(Self.output)
+        case (Self.output, "en"): receive(Self.source)
+        default: throw TranslationFailure.unsupportedPair
+        }
+    }
 }

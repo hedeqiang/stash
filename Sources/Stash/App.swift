@@ -12,6 +12,9 @@ func L(_ en: String, _ zh: String) -> String {
 @MainActor
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func main() {
+        // Older builds used this flag to guarantee a temporary library. Never
+        // fall through to a normal launch with real history in that case.
+        if CommandLine.arguments.dropFirst().contains("--demo") { exit(64) }
         // Launch via Launch Services to query the signed app's own grants.
         // Never open history, register shortcuts or request access in this mode.
         if CommandLine.arguments.dropFirst().contains("--permission-status") {
@@ -37,10 +40,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let permissionState = PermissionState()
     let capture = CaptureController()
     let editor = EditorController()
-    lazy var translation = TranslationController(demo: demo)
+    lazy var translation = TranslationController()
     let defaults = UserDefaults.standard
-    var demo = CommandLine.arguments.contains("--demo")
-    lazy var clipboard = Clipboard(board: demo ? .withUniqueName() : .general)
+    let isolated: Bool
+    lazy var clipboard = Clipboard(board: isolated ? .withUniqueName() : .general)
     var pendingPaste: Task<Void, Never>?
     var store: History!
     var model: Browser!
@@ -55,33 +58,30 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastCleanup = Date.distantPast
     private var monitoring = false
     private var lastSource: NSRunningApplication?
-    var demoRoot: URL?
     var foreground: NSRunningApplication? {
         guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
         return app
     }
 
+    init(isolated: Bool = false) {
+        self.isolated = isolated
+        super.init()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard !isolated else { return }
         do {
-            let root: URL
-            if demo {
-                root = FileManager.default.temporaryDirectory.appendingPathComponent("StashDemo-" + UUID().uuidString)
-                demoRoot = root
-            } else {
-                root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("Stash")
-            }
+            let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                   appropriateFor: nil, create: true).appendingPathComponent("Stash")
             store = try History(root: root)
-            if demo { try populateDemo() }
         } catch {
             NSAlert(error: error).runModal()
             NSApp.terminate(nil)
             return
         }
-        if !demo {
-            store.linkPreviews.connect(defaults)
-            do { try store.importSourceFilters(defaults) }
-            catch { panels.notify(L("Could not import saved filters. ", "无法迁移已保存的筛选。") + error.localizedDescription) }
-        }
+        store.linkPreviews.connect(defaults)
+        do { try store.importSourceFilters(defaults) }
+        catch { panels.notify(L("Could not import saved filters. ", "无法迁移已保存的筛选。") + error.localizedDescription) }
         model = Browser(store)
         observeDeletions()
         model.resumeHistory = { [weak self] in
@@ -89,7 +89,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.pauseHistory(false)
         }
         model.enablePaste = { [weak self] in
-            guard let self, !self.demo else { return }
+            guard let self, !self.isolated else { return }
             self.panels.dismiss()
             self.permissionState.check()
             self.permissionState.request(.accessibility)
@@ -107,7 +107,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         localEvents = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             self?.key(event) == true ? nil : event
         }
-        if demo { performAction(.shelf); return }
         Diagnostics.record(.launch)
         if !defaults.bool(forKey: "welcomed") { welcome() }
         else { begin() }
@@ -127,11 +126,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pendingPaste?.cancel()
         timer?.invalidate()
         if let localEvents { NSEvent.removeMonitor(localEvents) }
-        if let demoRoot { clipboard.board.releaseGlobally(); try? FileManager.default.removeItem(at: demoRoot) }
     }
 
     private func begin() {
-        guard !monitoring, !demo else { return }
+        guard !monitoring, !isolated else { return }
         monitoring = true
         cloud.configure(model)
         clipboard.paused = defaults.bool(forKey: "paused")
@@ -183,7 +181,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshTransferMode() {
-        guard let model, !demo else { return }
+        guard let model, !isolated else { return }
         let mode: TransferMode = AXIsProcessTrusted() ? .paste : .copy
         if model.transfer != mode { model.transfer = mode }
     }
@@ -242,7 +240,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshTransferMode()
         let wasShowing = panels.statusMenu.showing
         panels.statusMenu.dismiss()
-        if native || !(monitoring || demo) {
+        if native || !(monitoring || isolated) {
             let menu = NSMenu()
             menuNeedsUpdate(menu)
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.isFlipped ? button.bounds.maxY + 3 : -3), in: button)
@@ -252,7 +250,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let target = foreground
         let recent = (try? store.list(limit: 4)) ?? []
         let menu = StatusChoices(recent: recent, paused: clipboard.paused, skip: clipboard.skipNext,
-                                 history: !demo, pins: panels.hasPins, queued: !model.queue.isEmpty,
+                                 history: !isolated, pins: panels.hasPins, queued: !model.queue.isEmpty,
                                  transfer: model.transfer, queueHeadDeleted: model.queueHeadDeleted)
         menu.shortcuts = shortcuts.bindings.filter { !shortcuts.conflicts.contains($0.key) }
         menu.choose = { [weak self] command in
@@ -288,7 +286,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             add(label, #selector(clicked), value: action.rawValue, icon: action.icon)
         }
-        if monitoring || demo {
+        if monitoring || isolated {
             for action in StatusChoices.captureActions { line(action) }
             menu.addItem(.separator())
             for action in StatusChoices.translationAndShelf { line(action) }
@@ -302,12 +300,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             menu.addItem(.separator())
-            if !demo { line(.pause); line(.skip) }
+            if !isolated { line(.pause); line(.skip) }
             if panels.hasPins { add(L("Restore pinned window controls", "恢复悬浮窗口操作"), #selector(restorePins)) }
             line(.library)
         } else { add(L("Set up Stash…", "设置 Stash…"), #selector(welcome)) }
         line(.settings)
-        if !demo { add(L("Check for updates…", "检查更新…"), #selector(checkUpdates)) }
+        if !isolated { add(L("Check for updates…", "检查更新…"), #selector(checkUpdates)) }
         menu.addItem(.separator())
         add(L("Quit Stash", "退出 Stash"), #selector(quit))
     }
@@ -324,13 +322,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func performAction(_ action: Action) {
         if let app = foreground { previous = app }
         if action != .shelf { panels.dismiss() }
-        if demo {
+        if isolated {
             switch action {
-            case .selection, .input, .translate:
-                translation.translateSelection()
-                return
-            case .region, .window, .display, .record, .scroll, .text, .pause, .skip, .settings:
-                panels.notify(L("Demo mode uses sample data. Relaunch normally to use this action.", "演示模式仅使用示例数据，请正常启动后使用此功能。"))
+            case .selection, .input, .translate, .region, .window, .display, .record, .scroll, .text, .pause, .skip, .settings:
                 return
             default: break
             }

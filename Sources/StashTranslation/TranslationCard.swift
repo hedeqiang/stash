@@ -40,7 +40,6 @@ struct TranslationCard: View {
     let manage: (() -> Void)?
     let close: () -> Void
     var screenshot = false
-    var demo = false
     var showEngines: (() -> Void)?
     var resize: ((Bool, CGFloat) -> Void)?
     @ViewState private var heights = TextHeights()
@@ -140,9 +139,7 @@ struct TranslationCard: View {
                 Text(localized("Auto-detected", "自动检测")).font(.system(size: 12)).foregroundStyle(Style.muted)
             }
             Spacer(minLength: 0)
-            if demo {
-                Text(localized("Demo", "示例")).foregroundStyle(Style.muted)
-            } else if let showEngines {
+            if let showEngines {
                 Button(action: showEngines) { engineLabel }.buttonStyle(.plain)
                     .modifier(TranslationHover())
                     .accessibilityLabel(localized("Change translation service", "切换翻译服务"))
@@ -387,7 +384,6 @@ struct TranslationCard: View {
     }
 
     private var privacyStatus: String {
-        if demo { return localized("Offline demo · sample text only", "离线演示 · 仅支持示例原文") }
         if local { return workspace.localStatus }
         var destinations = [workspace.result.requestedDestination, workspace.comparison.requestedDestination]
             .compactMap { $0 }

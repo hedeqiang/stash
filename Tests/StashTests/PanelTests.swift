@@ -61,8 +61,7 @@ struct PanelTests {
     @Test func retentionCleanupDismissesDeletedMediaWithoutSendingTheNextCopy() throws {
         _ = NSApplication.shared
         try temporaryHistory { store in
-            let app = App()
-            app.demo = true
+            let app = App(isolated: true)
             app.store = store
             let expired = try store.insert(Entry(date: .distantPast, kind: .screenshot, text: "Expired", source: "QA"))
             let kept = try store.insert(Entry(kind: .text, text: "Kept", source: "QA"))
@@ -130,8 +129,7 @@ struct PanelTests {
         _ = NSApplication.shared
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let app = App()
-        app.demo = true
+        let app = App(isolated: true)
         app.store = try History(root: root)
         let selected = try app.store.insert(Entry(kind: .text, text: "Selected", source: "Notes"))
         let shown = try app.store.insert(Entry(kind: .link, text: "https://example.org/page?q=1", source: "Browser"))
@@ -297,8 +295,7 @@ struct PanelTests {
         #expect(short.size.height == 400 && short.scrolls)
         try await snapshot("Menu-Short", short, short.size)
         let model = Browser(store)
-        let app = App()
-        app.demo = true
+        let app = App(isolated: true)
         app.store = store
         app.model = model
         let native = NSMenu()

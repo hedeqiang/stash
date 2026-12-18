@@ -152,7 +152,7 @@ final class CloudLink: ObservableObject {
 
     func enable(_ value: Bool) {
         guard supportsSync else { feedback = unavailableMessage; return }
-        guard sync != nil else { feedback = L("Unavailable in demo mode", "演示模式下不可用"); return }
+        guard sync != nil else { feedback = L("Sync is unavailable", "同步不可用"); return }
         timer?.invalidate()
         timer = nil
         enabled = value

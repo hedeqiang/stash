@@ -29,8 +29,7 @@ struct KeyboardTests {
             window = RoutingWindow(contentRect: .init(x: 0, y: 0, width: 400, height: 200),
                                    styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
-            app = App()
-            app.demo = true
+            app = App(isolated: true)
             app.store = try History(root: root)
             app.libraryWindow = window
             app.panels.notificationHandler = { [weak self] text in self?.alerts.append(text) }
