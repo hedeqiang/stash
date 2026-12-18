@@ -192,21 +192,11 @@ final class History {
                 add(String(cString: text), Int(sqlite3_column_int64(row, 1)))
             }
         }
+        var kinds = [Kind: Int]()
         try grouped("SELECT json_extract(CAST(data AS TEXT),'$.kind'), count(*) FROM entries GROUP BY 1") { raw, count in
-            guard let kind = Kind(rawValue: raw) else { return }
-            values[.all, default: 0] += count
-            if kind.isPicture { values[.captures, default: 0] += count }
-            if !kind.isCapture && kind != .translation { values[.clipboard, default: 0] += count }
-            if kind.isText { values[.text, default: 0] += count }
-            switch kind {
-            case .recording: values[.recordings] = count
-            case .translation: values[.translations] = count
-            case .link: values[.links] = count
-            case .color: values[.colors] = count
-            case .file: values[.files] = count
-            default: break
-            }
+            if let kind = Kind(rawValue: raw) { kinds[kind] = count }
         }
+        values.merge(Filter.totals(kinds)) { $1 }
         try grouped("SELECT json_extract(CAST(data AS TEXT),'$.source'), count(*) FROM entries GROUP BY 1") {
             values[.source($0)] = $1
         }
@@ -228,25 +218,22 @@ final class History {
         return values
     }
 
-    func list(_ query: String = "", limit: Int = 200, filter: Filter = .all,
-              previewMatches: [UUID] = []) throws -> [Entry] {
+    /// One WHERE clause for a scope, a type and a search. A nil `probe` always
+    /// uses the single scan plan, which suits counting every match.
+    private func conditions(_ query: String, filter: Filter, board: UUID?, previewMatches: [UUID],
+                            probe limit: Int?) throws -> (predicates: [String], args: [Any]) {
         var predicates = [String]()
         var args = [Any]()
-        func matchKinds(_ kinds: [Kind]) {
+        if let kinds = filter.kinds {
             let parameters = Array(repeating: "?", count: kinds.count).joined(separator: ",")
             predicates.append("json_extract(CAST(data AS TEXT), '$.kind') IN (\(parameters))")
             args.append(contentsOf: kinds.map(\.rawValue))
         }
+        func matchBoard(_ id: UUID) {
+            predicates.append("pinned=1 AND EXISTS (SELECT 1 FROM json_each(CAST(entries.data AS TEXT), '$.boards') WHERE value=?)")
+            args.append(id.uuidString)
+        }
         switch filter {
-        case .all: break
-        case .captures: matchKinds(Kind.allCases.filter(\.isPicture))
-        case .clipboard: matchKinds(Kind.allCases.filter { !$0.isCapture && $0 != .translation })
-        case .text: matchKinds(Kind.allCases.filter(\.isText))
-        case .links: matchKinds([.link])
-        case .colors: matchKinds([.color])
-        case .files: matchKinds([.file])
-        case .recordings: matchKinds([.recording])
-        case .translations: matchKinds([.translation])
         case .favorites: predicates.append("json_extract(CAST(data AS TEXT), '$.favorite')=1")
         case .ocr: predicates.append("json_extract(CAST(data AS TEXT), '$.ocr')!=''")
         case .source(let name):
@@ -256,10 +243,10 @@ final class History {
             let conditions = smartConditions(rule)
             predicates.append(conditions.sql)
             args += conditions.arguments
-        case .board(let id):
-            predicates.append("pinned=1 AND EXISTS (SELECT 1 FROM json_each(CAST(entries.data AS TEXT), '$.boards') WHERE value=?)")
-            args.append(id.uuidString)
+        case .board(let id): matchBoard(id)
+        default: break
         }
+        if let board, filter != .board(board) { matchBoard(board) }
         func matchSearch(_ term: String) throws {
             let ids = Array(repeating: "?", count: previewMatches.count).joined(separator: ",")
             let preview = ids.isEmpty ? "" : " OR entries.id IN (\(ids))"
@@ -273,8 +260,8 @@ final class History {
             let tokens = "SELECT rowid FROM search WHERE search MATCH ?"
             // Sample one Shelf page to choose a plan. It never limits the results.
             // A filtered search already has an indexed set of candidate entries.
-            var probeEachRow = filter != .all
-            if !probeEachRow, limit != 0 {
+            var probeEachRow = limit != nil && !predicates.isEmpty
+            if !probeEachRow, let limit, limit != 0 {
                 try run("""
                     SELECT 1 FROM (SELECT rowid AS id FROM entries ORDER BY stamp DESC LIMIT 100) recent
                     CROSS JOIN search WHERE search.rowid=recent.id AND instr(body,?) > 0 LIMIT 1
@@ -302,6 +289,13 @@ final class History {
             try matchSearch(term)
             args.append(contentsOf: previewMatches.map(\.uuidString))
         }
+        return (predicates, args)
+    }
+
+    func list(_ query: String = "", limit: Int = 200, filter: Filter = .all, board: UUID? = nil,
+              previewMatches: [UUID] = []) throws -> [Entry] {
+        let (predicates, args) = try conditions(query, filter: filter, board: board,
+                                                previewMatches: previewMatches, probe: limit)
         let clause = predicates.isEmpty ? "" : " WHERE " + predicates.joined(separator: " AND ")
         let sql = "SELECT data, rowid FROM entries" + clause + " ORDER BY stamp DESC, rowid ASC LIMIT ?"
         // Consecutive keystrokes often return hundreds of the same rows.
@@ -328,6 +322,30 @@ final class History {
         }
         previousPage = next
         return rows
+    }
+
+    /// Totals for each Shelf type within one pinboard and search, in a single grouped query.
+    func scopedCounts(_ query: String, board: UUID?, previewMatches: [UUID] = []) throws -> [Filter: Int] {
+        let (predicates, args) = try conditions(query, filter: .all, board: board,
+                                                previewMatches: previewMatches, probe: nil)
+        let clause = predicates.isEmpty ? "" : " WHERE " + predicates.joined(separator: " AND ")
+        var kinds = [Kind: Int]()
+        var favorites = 0, recognized = 0
+        try run("""
+            SELECT json_extract(CAST(data AS TEXT),'$.kind'), count(*),
+                   total(json_extract(CAST(data AS TEXT),'$.favorite')=1),
+                   total(json_extract(CAST(data AS TEXT),'$.ocr')!='')
+            FROM entries
+            """ + clause + " GROUP BY 1", args) { row in
+            guard let text = sqlite3_column_text(row, 0), let kind = Kind(rawValue: String(cString: text)) else { return }
+            kinds[kind] = Int(sqlite3_column_int64(row, 1))
+            favorites += Int(sqlite3_column_int64(row, 2))
+            recognized += Int(sqlite3_column_int64(row, 3))
+        }
+        var values = Filter.totals(kinds)
+        if favorites > 0 { values[.favorites] = favorites }
+        if recognized > 0 { values[.ocr] = recognized }
+        return values
     }
 
     func directory(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }

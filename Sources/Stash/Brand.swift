@@ -30,6 +30,8 @@ enum StashBrand {
 
 struct StashBadge: View {
     let size: CGFloat
+    /// Name the badge only where it stands in for the visible "Stash" title.
+    var label: String?
     var body: some View {
         Group {
             if let badge = StashBrand.badge {
@@ -37,6 +39,8 @@ struct StashBadge: View {
             } else {
                 Image(nsImage: NSApp.applicationIconImage).resizable().scaledToFit()
             }
-        }.frame(width: size, height: size).accessibilityHidden(true)
+        }.frame(width: size, height: size)
+            .accessibilityHidden(label == nil).accessibilityLabel(label ?? "")
+            .accessibilityAddTraits(label == nil ? [] : .isImage)
     }
 }

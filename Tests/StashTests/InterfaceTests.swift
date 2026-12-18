@@ -95,7 +95,7 @@ struct InterfaceTests {
         let library = Browser(libraryStore)
         library.library = true
         #expect(library.counts[.all] == 12)
-        #expect(library.counts[.captures] == 3)
+        #expect(library.counts[.captures] == 5 && library.counts[.recordings] == 2)
         #expect(library.counts[.source("Safari")] == 3)
         #expect(library.counts[.ocr] == 3)
         #expect(library.boards.allSatisfy { library.counts[.board($0.id)] == 4 })

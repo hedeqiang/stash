@@ -110,6 +110,12 @@ final class Panels {
         shelf?.orderOut(nil)
     }
 
+    /// Return keyboard focus to the Shelf after a confirmation closes.
+    func refocusShelf() {
+        guard showing, NSApp.modalWindow == nil else { return }
+        shelf?.makeKey()
+    }
+
     func closePreview() {
         previewPlayer?.pause()
         previewPlayer = nil
@@ -251,6 +257,8 @@ final class Panels {
         if let id = quickItem?.id, ids.contains(id) { hideQuick() }
         for id in pins.keys.filter({ ids.contains($0) }) { unpin(id) }
     }
+
+    var keyPin: UUID? { pins.first { $0.value.isKeyWindow }?.key }
 
     func unpin(_ id: UUID) { pins.removeValue(forKey: id)?.orderOut(nil) }
     func restorePins() { for panel in pins.values { panel.ignoresMouseEvents = false } }

@@ -109,7 +109,8 @@ final class CloudLink: ObservableObject {
     private var job: Task<Void, Never>?
     private var timer: Timer?
     private var sync: ShelfSync?
-    private var model: Browser?
+    private var models = [Browser]()
+    private var model: Browser? { models.first }
     private var preparation: Task<Void, Error>?
 
     init(defaults: UserDefaults = .standard) {
@@ -122,9 +123,10 @@ final class CloudLink: ObservableObject {
           "当前版本没有 iCloud 权限，历史记录仅保存在此 Mac 上。你仍可在下方配置链接分享。")
     }
 
-    func configure(_ model: Browser) {
+    /// Every browser reloads after a sync. They share one store.
+    func configure(_ model: Browser, _ others: Browser...) {
         guard self.model == nil else { return }
-        self.model = model
+        models = [model] + others
         let directory = model.store.root.appendingPathComponent("Sync", isDirectory: true)
         // A terminated process can leave upload chunks or downloaded originals, even
         // when sync is later disabled. A new transfer must not race this cleanup.
@@ -174,7 +176,7 @@ final class CloudLink: ObservableObject {
         active = true
         feedback = L("Syncing…", "同步中…")
         job = Task {
-            defer { active = false; model.reload() }
+            defer { active = false; for browser in models { browser.reload() } }
             do {
                 try await preparation?.value
                 try Task.checkCancellation()

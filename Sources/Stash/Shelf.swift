@@ -28,7 +28,10 @@ enum Ink {
     static let text = adaptive(0xF2F2F4, 0x1A1B20)
     static let overlay = adaptive(0xFFFFFF, 0x000000)
     static let link = adaptive(0x9FBBFA, 0x2655A7)
-    static let favorite = adaptive(0xFFD60A, 0x865100)
+    static let favorite = adaptive(0xE9B44C, 0x865100)
+    static let destructive = adaptive(0xF08A80, 0xA62E2A)
+    /// Background of a control that is switched on, such as the paste queue.
+    static let engaged = adaptive(0x3A2219, 0xFFE9DB)
     static let success = adaptive(0x52CD95, 0x12653F)
     static let dots = [0x779FFF, 0xF7BB51, 0x52CD95, 0xEA8EC4, 0xA695FB, 0xFD895A].map(rgb)
 }
@@ -48,6 +51,11 @@ extension Kind {
 }
 
 extension Entry {
+    /// A file card names one file in the singular.
+    var kindLabel: String {
+        guard kind == .file else { return kind.title }
+        return text.split(whereSeparator: \.isNewline).count > 1 ? Kind.file.title : L("File", "文件")
+    }
     var displayTitle: String {
         if kind == .file {
             let name = URL(fileURLWithPath: title).lastPathComponent
@@ -107,13 +115,16 @@ extension View {
 struct ItemSurface: ViewModifier {
     let selected: Bool
     let radius: CGFloat
+    /// The keyboard cursor while the orange border marks something else, like queue membership.
+    var cursor = false
     @Local private var hovered = false
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius)
         return content
             .background(hovered ? Ink.selected : Ink.card, in: shape)
-            .overlay(shape.strokeBorder(selected ? Ink.orange : hovered ? Ink.muted.opacity(0.65) : Ink.line,
+            .overlay(shape.strokeBorder(selected ? Ink.orange : cursor ? Ink.text.opacity(0.55)
+                                        : hovered ? Ink.muted.opacity(0.65) : Ink.line,
                                         lineWidth: selected ? 2 : 1.5))
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
@@ -121,17 +132,19 @@ struct ItemSurface: ViewModifier {
 }
 
 struct HoverButton: ButtonStyle {
+    var radius: CGFloat = 6
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.modifier(Highlight(pressed: configuration.isPressed))
+        configuration.label.modifier(Highlight(pressed: configuration.isPressed, radius: radius))
     }
 
     private struct Highlight: ViewModifier {
         let pressed: Bool
+        let radius: CGFloat
         @Local private var hovered = false
 
         func body(content: Content) -> some View {
             content.overlay {
-                RoundedRectangle(cornerRadius: 6)
+                RoundedRectangle(cornerRadius: radius)
                     .fill(Ink.overlay.opacity(pressed ? 0.14 : hovered ? 0.07 : 0))
                     .allowsHitTesting(false)
             }
@@ -145,16 +158,26 @@ struct Symbol: View {
     let name: String
     let label: String
     var active = false
+    var tint: Color?
+    var size: CGFloat = 30
+    var shortcut: String?
     let perform: () -> Void
-    init(_ name: String, _ label: String, active: Bool = false, _ perform: @escaping () -> Void) {
-        self.name = name; self.label = label; self.active = active; self.perform = perform
+    init(_ name: String, _ label: String, active: Bool = false, tint: Color? = nil, size: CGFloat = 30,
+         shortcut: String? = nil, _ perform: @escaping () -> Void) {
+        self.name = name; self.label = label; self.active = active; self.tint = tint
+        self.size = size; self.shortcut = shortcut; self.perform = perform
+    }
+    static func help(_ label: String, _ shortcut: String?) -> String {
+        shortcut.map { label + " (" + $0 + ")" } ?? label
     }
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size >= 34 ? 9 : size >= 32 ? 8 : 6)
         Button(action: perform) {
-            Image(systemName: name).font(.system(size: 13, weight: .regular)).frame(width: 30, height: 30).contentShape(Rectangle())
-                .foregroundStyle(active ? Color.white : Ink.text)
-                .background(active ? Ink.action : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-        }.buttonStyle(HoverButton()).help(label).accessibilityLabel(label)
+            Image(systemName: name).font(.system(size: size >= 32 ? 14 : 13, weight: .regular))
+                .frame(width: size, height: size).contentShape(Rectangle())
+                .foregroundStyle(active ? Color.white : tint ?? Ink.text)
+                .background(active ? Ink.action : Color.clear, in: shape)
+        }.buttonStyle(HoverButton(radius: shape.cornerSize.width)).help(Self.help(label, shortcut)).accessibilityLabel(label)
             .stashSelection(active)
     }
 }
@@ -172,6 +195,7 @@ struct SearchBar: View {
     @ObservedObject var model: Browser
     var inLibrary = false
     @FocusState var focused: Bool
+    @Local private var caretToEnd = false
     var body: some View {
         HStack {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -188,7 +212,17 @@ struct SearchBar: View {
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .init("FocusStashSearch"))) { notification in
-                    if (notification.object as? Bool) == inLibrary { focused = true }
+                    if (notification.object as? Bool) == inLibrary { caretToEnd = true; focused = true }
+                }
+                .onChange(of: focused) { _, now in
+                    guard now, caretToEnd else { return }
+                    caretToEnd = false
+                    // AppKit selects the whole field on focus. Type-to-search
+                    // must keep typing after the characters it already added.
+                    DispatchQueue.main.async {
+                        guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor else { return }
+                        editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+                    }
                 }
             if !model.query.isEmpty {
                 Symbol("xmark.circle.fill", L("Clear", "清除")) { model.query = "" }
@@ -336,13 +370,19 @@ struct Card: View {
     let position: Int?
     private let age: String
 
+    let cursor: Bool
+
     init(model: Browser, item: Entry, index: Int? = nil) {
         self.model = model
         self.item = item
         self.index = index
-        selected = item.id == model.selection || (index == nil && model.multi.contains(item.id))
-        checked = index == nil && selected && model.multi.count > 1
         position = index == nil ? nil : model.queue.firstIndex(of: item.id)
+        let current = item.id == model.selection || (index == nil && model.multi.contains(item.id))
+        // While queuing on the Shelf, the orange border shows queue membership.
+        let queuing = index != nil && model.queuing
+        selected = queuing ? position != nil : current
+        cursor = queuing && current
+        checked = index == nil && selected && model.multi.count > 1
         age = index != nil && position == nil ? Self.age(of: item.date) : ""
     }
 
@@ -361,7 +401,7 @@ struct Card: View {
         VStack(alignment: .leading, spacing: index == nil ? 5 : 9) {
             if index != nil {
                 HStack {
-                    Text(item.kind.title.uppercased()).fontWeight(.bold).tracking(0.7).foregroundStyle(item.kind.tint)
+                    Text(item.kindLabel.uppercased()).fontWeight(.bold).tracking(0.7).foregroundStyle(item.kind.tint)
                     Spacer()
                     if item.favorite { Image(systemName: "star.fill").foregroundStyle(Ink.favorite) }
                     if let number = position {
@@ -380,7 +420,7 @@ struct Card: View {
             }
             HStack(spacing: 0) {
                 if index == nil {
-                    Text(item.kind.title).foregroundStyle(item.kind.tint).fixedSize()
+                    Text(item.kindLabel).foregroundStyle(item.kind.tint).fixedSize()
                     Text(" · " + item.source).truncationMode(.middle)
                     Text(" · " + item.date.formatted(date: .omitted, time: .shortened)).fixedSize().monospacedDigit()
                 } else {
@@ -391,7 +431,7 @@ struct Card: View {
                 if let index, index < 9 { Text("⌘\(index + 1)").fixedSize() }
             }.font(.system(size: 11)).foregroundStyle(Ink.muted).lineLimit(1).frame(height: 14)
         }.padding(index == nil ? 10 : 13)
-            .modifier(ItemSurface(selected: selected, radius: index == nil ? 12 : 14))
+            .modifier(ItemSurface(selected: selected, radius: index == nil ? 12 : 14, cursor: cursor))
             .overlay(alignment: .topTrailing) {
                 if checked {
                     MultiCheck().padding(6).allowsHitTesting(false)
@@ -403,7 +443,7 @@ struct Card: View {
             .contextMenu { ItemMenu(model: model, item: item, inLibrary: index == nil) }
             .accessibilityElement(children: .ignore)
             .modifier(CardDescription(item: item, previews: model.store.linkPreviews, queueIndex: position))
-            .accessibilityAddTraits(.isButton).stashSelection(selected)
+            .accessibilityAddTraits(.isButton).stashSelection(selected || cursor)
             .accessibilityAction { choose() }
     }
 }
@@ -419,7 +459,8 @@ struct ItemMenu: View {
         Button(L("Copy", "复制")) { model.act(.copy, item) }
         Button(Action.preview.label) { model.act(.preview, item) }
         if item.kind == .link { WebActions(item: item, previews: model.store.linkPreviews) }
-        Button(model.queue.contains(item.id) ? L("Remove from queue", "移出队列") : L("Queue for pasting", "加入粘贴队列")) { model.enqueue(item) }
+        let queue = model.queueOwner
+        Button(queue.queue.contains(item.id) ? L("Remove from queue", "移出队列") : L("Queue for pasting", "加入粘贴队列")) { queue.enqueue(item) }
         if item.kind.isPicture {
             Divider()
             Button(Action.edit.label) { model.act(.edit, item) }
@@ -434,18 +475,27 @@ struct ItemMenu: View {
             Button(L("Translate", "翻译")) { model.act(.translate, item) }
         }
         Divider()
-        Button(item.favorite ? L("Unfavorite", "取消收藏") : L("Favorite", "收藏")) { model.modify(item) { $0.favorite.toggle() } }
-        Menu(L("Pinboards", "固定板")) {
-            ForEach(model.boards) { board in
-                Button((item.boards.contains(board.id) ? "✓ " : "") + board.name) {
-                    model.modify(item) { e in
-                        if e.boards.contains(board.id) { e.boards.remove(board.id) } else { e.boards.insert(board.id) }
-                    }
-                }
-            }
-            Button(L("New pinboard…", "新建固定板…")) { model.startBoard(pinning: item, inLibrary: inLibrary) }
-        }
+        Button(item.favorite ? L("Remove from Favorites", "取消收藏") : L("Add to Favorites", "收藏")) { model.modify(item) { $0.favorite.toggle() } }
+        Menu(L("Pinboards", "固定板")) { PinboardChoices(model: model, item: item, inLibrary: inLibrary) }
         Button(L("Delete…", "删除…"), role: .destructive) { model.act(.delete, item) }
+    }
+}
+
+/// Pinboards with a checkmark on each one that holds the item, then "New pinboard…".
+struct PinboardChoices: View {
+    @ObservedObject var model: Browser
+    let item: Entry
+    var inLibrary = true
+    var body: some View {
+        ForEach(model.boards) { board in
+            Toggle(board.name, isOn: Binding(get: { item.boards.contains(board.id) }, set: { on in
+                model.modify(item) { entry in
+                    if on { entry.boards.insert(board.id) } else { entry.boards.remove(board.id) }
+                }
+            }))
+        }
+        if !model.boards.isEmpty { Divider() }
+        Button(L("New pinboard…", "新建固定板…")) { model.startBoard(pinning: item, inLibrary: inLibrary) }
     }
 }
 
@@ -484,22 +534,15 @@ struct BoardChip: View {
     var compact = false
     @Local private var targeted = false
     var filter: Filter { board.map { .board($0.id) } ?? .all }
+    /// The Library lists boards with its other filters. The Shelf scopes its type segments to one.
+    private var chosen: Bool { inLibrary ? model.filter == filter : model.pinboard == board?.id }
+    private func choose() {
+        if inLibrary { model.filter = filter } else { model.pinboard = board?.id }
+    }
     var body: some View {
-        Button { model.filter = filter } label: {
-            HStack(spacing: 6) {
-                if let board { Circle().fill(Ink.dots[board.color % Ink.dots.count]).frame(width: 7) }
-                Text(board?.name ?? L("Inbox", "收件箱")).lineLimit(1)
-                    .frame(maxWidth: inLibrary ? nil : 185, alignment: .leading)
-                if inLibrary {
-                    Spacer(minLength: 0)
-                    Text("\(model.counts[filter, default: 0])").foregroundStyle(Ink.muted).font(.system(size: 12)).fixedSize()
-                } else if model.filter == filter && board != nil { Image(systemName: "checkmark").font(.caption) }
-            }.padding(.horizontal, compact ? 6 : 10).frame(height: inLibrary ? 32 : 26).contentShape(Rectangle())
-                .background(model.filter == filter ? Ink.selected : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                .overlay { if targeted { RoundedRectangle(cornerRadius: 6).strokeBorder(Ink.orange, lineWidth: 2) } }
-        }.buttonStyle(HoverButton())
+        Button(action: choose) { label }.buttonStyle(HoverButton())
             .help(board?.name ?? L("Inbox", "收件箱"))
-            .stashSelection(model.filter == filter)
+            .stashSelection(chosen)
             .contextMenu { if let board { Button(L("Edit pinboard…", "编辑固定板…")) { model.startBoard(board, inLibrary: inLibrary) } } }
             .onDrop(of: [Browser.dragType], isTargeted: $targeted) { providers in
                 guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(Browser.dragType) }) else { return false }
@@ -508,6 +551,20 @@ struct BoardChip: View {
                 }
                 return true
             }
+    }
+
+    private var label: some View {
+        HStack(spacing: 6) {
+            if let board { Circle().fill(Ink.dots[board.color % Ink.dots.count]).frame(width: 7) }
+            Text(board?.name ?? L("Inbox", "收件箱")).lineLimit(1)
+                .frame(maxWidth: inLibrary ? nil : 185, alignment: .leading)
+            if inLibrary {
+                Spacer(minLength: 0)
+                Text("\(model.counts[filter, default: 0])").foregroundStyle(Ink.muted).font(.system(size: 12)).fixedSize()
+            } else if chosen && board != nil { Image(systemName: "checkmark").font(.caption) }
+        }.padding(.horizontal, compact ? 6 : 10).frame(height: inLibrary ? 32 : 26).contentShape(Rectangle())
+            .background(chosen ? Ink.selected : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .overlay { if targeted { RoundedRectangle(cornerRadius: 6).strokeBorder(Ink.orange, lineWidth: 2) } }
     }
 }
 
@@ -531,7 +588,7 @@ struct Shelf: View {
         var choices: [Filter] = active == .all ? [.all] : [.all, active]
         for type in primary.dropFirst() + [.recordings, .translations] {
             guard choices.count < limit else { break }
-            if type != active && model.counts[type, default: 0] > 0 { choices.append(type) }
+            if type != active && model.scopedCounts[type, default: 0] > 0 { choices.append(type) }
         }
         return filters.filter { choices.contains($0) }
     }
@@ -546,15 +603,41 @@ struct Shelf: View {
                 Button { model.filter = filter } label: {
                     HStack(spacing: 6) {
                         Text(filter.label)
-                        Text("\(model.counts[filter, default: 0])")
+                        Text("\(model.scopedCounts[filter, default: 0])")
                             .font(.system(size: 11, weight: .medium)).foregroundStyle(model.filter == filter ? Ink.orange : Ink.muted)
                     }.padding(.horizontal, 10).frame(height: 26).contentShape(Rectangle())
                         .background(model.filter == filter ? Ink.segment : .clear, in: RoundedRectangle(cornerRadius: 7))
-                }.buttonStyle(HoverButton()).stashSelection(model.filter == filter)
+                }.buttonStyle(HoverButton(radius: 7)).stashSelection(model.filter == filter)
+                    .accessibilityLabel(filter.label + ", \(model.scopedCounts[filter, default: 0])")
             }
         }.font(.system(size: 12.5, weight: .medium))
             .padding(4).background(Ink.card, in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Ink.line))
+            .accessibilityElement(children: .contain).accessibilityLabel(L("Filter by type", "按类型筛选"))
+    }
+
+    /// Orange while on, with the number of queued cards in a badge.
+    private var queueToggle: some View {
+        let on = model.queuing
+        let count = model.queue.count
+        return Button { model.queuing.toggle() } label: {
+            Image(systemName: "list.bullet").font(.system(size: 14))
+                .foregroundStyle(on ? Ink.orange : Ink.text)
+                .frame(width: 34, height: 34).contentShape(Rectangle())
+                .background(on ? Ink.engaged : .clear, in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(on ? Ink.action : .clear))
+                .overlay(alignment: .topTrailing) {
+                    if on || count > 0 {
+                        Text("\(count)").font(.system(size: 11, weight: .bold)).monospacedDigit().foregroundStyle(.white)
+                            .padding(.horizontal, 4).frame(minWidth: 18, minHeight: 18)
+                            .background(Ink.action, in: Capsule()).overlay(Capsule().strokeBorder(Ink.base, lineWidth: 2))
+                            .offset(x: 6, y: -6).accessibilityHidden(true)
+                    }
+                }
+        }.buttonStyle(HoverButton(radius: 9))
+            .help(on ? L("Paste queue on · click cards in paste order", "粘贴队列已开启 · 按粘贴顺序点选卡片") : L("Paste queue", "粘贴队列"))
+            .accessibilityLabel(on ? L("Paste queue on, \(count) queued", "粘贴队列已开启，已排队 \(count) 项") : L("Paste queue", "粘贴队列"))
+            .accessibilityAddTraits(.isToggle).accessibilityValue(on ? L("On", "开") : L("Off", "关"))
     }
 
     private var header: some View {
@@ -564,7 +647,7 @@ struct Shelf: View {
                     StashBadge(size: 30)
                     Text("Stash").font(.system(size: 18, weight: .bold))
                 }.fixedSize()
-                StashBadge(size: 30).accessibilityLabel("Stash")
+                StashBadge(size: 30, label: "Stash")
             }.padding(.trailing, 5)
             SearchBar(model: model)
             ViewThatFits(in: .horizontal) {
@@ -584,14 +667,14 @@ struct Shelf: View {
                     .foregroundStyle(activeType == .all ? Ink.muted : Ink.orange)
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20)
                 .accessibilityLabel(L("Filter by type", "按类型筛选")).help(L("Filter by type", "按类型筛选"))
-            Symbol("list.bullet", L("Paste queue", "粘贴队列"), active: model.queuing) { model.queuing.toggle() }
-            Symbol("square.grid.2x2", Action.library.label) { model.launch(.library) }
-            Symbol(Action.settings.icon, Action.settings.label) { model.launch(.settings) }
+            queueToggle
+            Symbol("square.grid.2x2", Action.library.label, size: 34, shortcut: model.shortcutLabel(.library)) { model.launch(.library) }
+            Symbol(Action.settings.icon, Action.settings.label, size: 34, shortcut: model.shortcutLabel(.settings)) { model.launch(.settings) }
         }.frame(height: 34)
     }
 
     private var showPausedEmptyState: Bool {
-        model.historyPaused && model.items.isEmpty && model.query.isEmpty && model.filter == .all
+        model.historyPaused && model.items.isEmpty && model.query.isEmpty && model.filter == .all && model.pinboard == nil
     }
 
     private func boardChips(compact: Bool = false) -> some View {
@@ -624,7 +707,9 @@ struct Shelf: View {
                     .help(L("Resume clipboard history", "继续记录剪贴板"))
                     .accessibilityLabel(L("History paused. Resume clipboard history", "记录已暂停。继续记录剪贴板"))
             }
-            if model.queuing || !model.queue.isEmpty {
+            if model.queuing && model.queue.isEmpty {
+                Text(L("Click cards in paste order", "按粘贴顺序点选卡片")).foregroundStyle(Ink.orange).lineLimit(1)
+            } else if model.queuing || !model.queue.isEmpty {
                 Text(L("Queue", "队列") + " · \(model.queue.count)").foregroundStyle(Ink.orange)
                 Symbol("xmark", L("Clear queue", "清空队列")) { model.queue.removeAll(); model.queuing = false }
             }
@@ -633,10 +718,13 @@ struct Shelf: View {
 
     @ViewBuilder private var cards: some View {
         if model.items.isEmpty {
-            let empty = model.query.isEmpty && model.filter == .all
+            let emptyBoard = model.query.isEmpty && model.filter == .all && model.pinboard != nil
+            let empty = model.query.isEmpty && model.filter == .all && model.pinboard == nil
             ContentUnavailableView {
                 if showPausedEmptyState {
                     Label(L("Clipboard history is paused", "剪贴板记录已暂停"), systemImage: "pause.circle")
+                } else if emptyBoard {
+                    Label(L("Nothing on this pinboard yet", "这个固定板还是空的"), systemImage: "pin")
                 } else {
                     Label(empty ? L("Your Shelf is empty", "Shelf 还是空的") : L("No matches", "未找到结果"),
                           systemImage: empty ? "square.stack" : "magnifyingglass")
@@ -644,8 +732,9 @@ struct Shelf: View {
             } description: {
                 Text(showPausedEmptyState ? L("Screenshots still appear here. Only new copies will be saved after you resume.",
                                                "截图仍会保存在这里。恢复后只记录新复制的内容。")
+                     : emptyBoard ? L("Drag cards here, or use Pinboards in a card’s menu.", "把卡片拖到这里，或在卡片菜单的“固定板”中添加。")
                      : empty ? L("Copy something or take a screenshot.", "复制内容或截取屏幕后会显示在这里。")
-                     : model.query.isEmpty ? L("Choose a different filter.", "试试其他筛选条件。")
+                     : model.query.isEmpty ? L("Try another filter or pinboard.", "试试其他筛选条件或固定板。")
                      : L("Try a different search.", "试试其他关键词。"))
                     .foregroundStyle(Ink.muted)
             } actions: {
@@ -654,6 +743,9 @@ struct Shelf: View {
                         .buttonStyle(Primary())
                 } else if !model.query.isEmpty {
                     Button(L("Clear search", "清除搜索")) { model.query = "" }
+                        .buttonStyle(.plain).foregroundStyle(Ink.orange)
+                } else if emptyBoard {
+                    Button(L("Show Inbox", "显示收件箱")) { model.pinboard = nil }
                         .buttonStyle(.plain).foregroundStyle(Ink.orange)
                 } else if !empty {
                     Button(L("Show all", "显示全部")) { model.filter = .all }

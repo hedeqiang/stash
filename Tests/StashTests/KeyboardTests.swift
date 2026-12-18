@@ -44,9 +44,10 @@ struct KeyboardTests {
                 entry.date = Date(timeIntervalSince1970: Double(1000 - index))
                 try app.store.insert(entry, payload: index == 0 ? rich : nil)
             }
+            // The routed window is the Library. The Shelf's browser owns the paste queue.
             app.model = Browser(app.store)
-            app.model.failed = { [weak self] message in self?.alerts.append(message) }
-            app.model.library = true
+            app.libraryModel = Browser(app.store, library: true)
+            app.connectBrowsers()
             window.routed = true
         }
 
@@ -55,6 +56,7 @@ struct KeyboardTests {
             window.close()
             app.clipboard.board.releaseGlobally()
             app.model = nil
+            app.libraryModel = nil
             app.store = nil
             try? FileManager.default.removeItem(at: root)
         }
@@ -68,16 +70,19 @@ struct KeyboardTests {
             ))
             return app.key(event)
         }
+
+        @MainActor var library: Browser { app.libraryModel }
+        @MainActor var shelf: Browser { app.model }
     }
 
     @Test func heldKeysAndUnrelatedModifiersCannotSendAnotherItem() throws {
         let f = try Fixture()
         defer { f.close() }
         let app = f.app
-        let model = try #require(app.model)
+        let model = f.library
         model.transfer = .copy
         let first = model.items[0]
-        model.enqueue(first)
+        f.shelf.enqueue(first)
         let stamp = app.clipboard.board.changeCount
         for code in [kVK_Return, kVK_ANSI_KeypadEnter] {
             #expect(try f.key(code, repeated: true))
@@ -91,18 +96,18 @@ struct KeyboardTests {
         #expect(try !f.key(kVK_Space, .control))
         #expect(try !f.key(kVK_Delete, .option))
         #expect(app.clipboard.board.changeCount == stamp && f.alerts.isEmpty)
-        #expect(model.queue == [first.id])
+        #expect(f.shelf.queue == [first.id])
         #expect(try f.key(kVK_RightArrow, repeated: true))
         #expect(model.selected?.text == "Two")
         #expect(try f.key(kVK_LeftArrow))
         #expect(try f.key(kVK_Return, .numericPad))
-        #expect(model.queue.isEmpty && f.alerts.count == 1)
+        #expect(f.shelf.queue.isEmpty && f.alerts.count == 1)
     }
 
     @Test func navigationAndDismissal() throws {
         let f = try Fixture()
         defer { f.close() }
-        let model = try #require(f.app.model)
+        let model = f.library
         #expect(!f.window.isVisible)
         #expect(try !f.key(kVK_RightArrow, [.control, .option]))
         #expect(try !f.key(kVK_DownArrow, .option))
@@ -219,7 +224,7 @@ struct KeyboardTests {
     @Test func libraryGridMovesByRowAndShiftExtendsFromTheAnchor() throws {
         let f = try Fixture()
         defer { f.close() }
-        let model = try #require(f.app.model)
+        let model = f.library
         model.libraryColumns = 3
         let ids = model.items.map(\.id)
         model.selection = ids[2]
@@ -256,11 +261,12 @@ struct KeyboardTests {
         #expect(pasteboard.string(forType: .string) == "One")
         #expect(pasteboard.data(forType: .rtf) == nil)
         #expect(!f.app.clipboard.changed)
-        f.app.model.selection = f.app.model.items.last?.id
+        f.library.selection = f.library.items.last?.id
         #expect(try f.key(kVK_Return, .option))
         #expect(pasteboard.string(forType: .string) == "Text in picture")
         #expect(f.alerts.count == 4)
-        #expect(try f.app.store.list().allSatisfy { $0.pastes == 0 })
+        // Without Accessibility, each copy that stands in for a paste still counts.
+        #expect(try f.app.store.list().map(\.pastes) == [2, 0, 1, 1])
     }
 
     @Test func copyModeDescribesWhatReturnDoesAndAdvancesTheQueue() throws {
@@ -278,7 +284,7 @@ struct KeyboardTests {
         #expect(model.queue.isEmpty)
         #expect(f.app.clipboard.board.string(forType: .string) == item.text)
         #expect(f.alerts.last == L("Copied · press ⌘V to paste", "已复制，按 ⌘V 粘贴"))
-        #expect(try f.app.store.list().allSatisfy { $0.pastes == 0 })
+        #expect(try f.app.store.item(item.id)?.pastes == 1)
     }
 
     @Test func webPreviewShortcutOnlyVisitsTheSelectedLinkOnAnExplicitPress() async throws {
@@ -288,10 +294,10 @@ struct KeyboardTests {
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         let app = f.app
-        let model = try #require(app.model)
+        let model = f.library
         let link = try #require(model.items.first { $0.kind == .link })
         let first = model.items[0]
-        model.enqueue(first)
+        f.shelf.enqueue(first)
         let previews = app.store.linkPreviews
         var urls = [URL]()
         previews.connect(defaults) { url in
@@ -308,7 +314,7 @@ struct KeyboardTests {
         for _ in 0..<100 where previews.metadata(for: link) == nil { try await Task.sleep(for: .milliseconds(5)) }
         #expect(urls == [link.webURL])
         #expect(previews.metadata(for: link)?.title == "Requested title")
-        #expect(app.clipboard.board.changeCount == stamp && model.queue == [first.id])
+        #expect(app.clipboard.board.changeCount == stamp && f.shelf.queue == [first.id])
     }
 
     @Test func searchAllowsExplicitLinkPreviewButPreservesCompositionAndTextEditing() async throws {
@@ -317,7 +323,7 @@ struct KeyboardTests {
         let name = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let model = try #require(f.app.model)
+        let model = f.library
         let previews = f.app.store.linkPreviews
         var urls = [URL]()
         previews.connect(defaults) { url in
@@ -417,7 +423,7 @@ struct KeyboardTests {
     @Test func embeddedNullQueriesCannotTransferThePreviousSelection() throws {
         let f = try Fixture()
         defer { f.close() }
-        let model = try #require(f.app.model)
+        let model = f.library
         let board = f.app.clipboard.board
         let stamp = board.changeCount
         model.query = "One\0private"
@@ -435,11 +441,11 @@ struct KeyboardTests {
     @Test func failedSearchClearsStaleKeyboardTargetsButPreservesAnExplicitQueue() throws {
         let f = try Fixture()
         defer { f.close() }
-        let model = try #require(f.app.model)
+        let model = f.library
         let board = f.app.clipboard.board
         let stamp = board.changeCount
         let queued = model.items[1]
-        model.enqueue(queued)
+        f.shelf.enqueue(queued)
         model.selectAllLoaded()
         model.hasMore = true
         var db: OpaquePointer?
@@ -452,11 +458,11 @@ struct KeyboardTests {
         #expect(try f.key(kVK_Return))
         #expect(try !f.key(kVK_ANSI_1, .command, text: "1"))
         #expect(board.changeCount == stamp && f.alerts.count == 1)
-        #expect(model.queue == [queued.id])
+        #expect(f.shelf.queue == [queued.id])
         try #require(sqlite3_exec(db, "ALTER TABLE unavailable RENAME TO boards", nil, nil, nil) == SQLITE_OK)
         model.reload()
         #expect(model.selected?.kind == .link)
-        #expect(model.next?.id == queued.id)
+        #expect(f.shelf.next?.id == queued.id)
     }
 
     @Test func unreadableQueueHeadCanBeRetriedWithoutWritingTheClipboard() throws {
@@ -493,6 +499,8 @@ struct KeyboardTests {
         app.model.reload()
         app.model.selection = entry.id
         app.model.enqueue(entry)
+        f.library.reload()
+        f.library.selection = entry.id
         app.model.transfer = .copy
         let board = app.clipboard.board
         board.clearContents()
@@ -522,12 +530,12 @@ struct KeyboardTests {
     @Test func queueAdvancesOnlyOnSuccessfulWrites() throws {
         let f = try Fixture()
         defer { f.close() }
-        let model = try #require(f.app.model)
+        let model = f.shelf
         let items = model.items
         model.enqueue(items[2])
         model.enqueue(items[1])
         model.enqueue(items[3])
-        model.query = "One"
+        f.library.query = "One"
         // An active queue must not override the Library inspector's Return action.
         #expect(try f.key(kVK_Return))
         #expect(f.app.clipboard.board.data(forType: .rtf) != nil)
@@ -541,9 +549,26 @@ struct KeyboardTests {
         f.app.performAction(.pasteNext)
         #expect(model.queue == [items[3].id])
         #expect(f.app.clipboard.board.string(forType: .string) == items[1].text)
-        model.query = "Four"
+        f.library.query = "Four"
         #expect(try f.key(kVK_ANSI_KeypadEnter, .option))
         #expect(model.queue.isEmpty)
         #expect(f.app.clipboard.board.string(forType: .string) == "Text in picture")
+    }
+}
+
+extension KeyboardTests {
+    @Test func commandDTogglesTheFavoriteOfTheSelectionInTheLibraryOnly() throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let model = f.library
+        let first = try #require(model.selected)
+        #expect(try f.key(kVK_ANSI_D, .command, text: "d"))
+        #expect(try f.app.store.item(first.id)?.favorite == true)
+        #expect(f.shelf.items.first { $0.id == first.id }?.favorite == true)
+        #expect(try f.key(kVK_ANSI_D, .command, text: "d", repeated: true))
+        #expect(try f.app.store.item(first.id)?.favorite == true)
+        #expect(try f.key(kVK_ANSI_D, .command, text: "d"))
+        #expect(try f.app.store.item(first.id)?.favorite == false)
+        #expect(f.shelf.query.isEmpty && f.shelf.filter == .all)
     }
 }

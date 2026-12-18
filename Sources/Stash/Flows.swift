@@ -47,8 +47,9 @@ extension App {
         translation.onSave = { [weak self] original, text in
             guard let self else { return }
             do {
-                try self.store.insert(Entry(kind: .translation, text: text, source: "Stash", original: original))
-                self.model.reload()
+                let saved = try self.store.insert(Entry(kind: .translation, text: text, source: "Stash", original: original))
+                self.lastTranslation = saved.id
+                self.reloadBrowsers()
             } catch { self.panels.notify(error.localizedDescription) }
         }
         translation.onTranslated = { [weak self] in
@@ -58,7 +59,9 @@ extension App {
         translation.onPaste = { [weak self] text, target, validate in
             guard let self else { return }
             guard self.pendingPaste == nil else { self.notifyPasteBusy(); return }
-            if self.writeText(text) { self.paste(to: target, validate: validate) }
+            // Count the paste on the saved translation when this is its result.
+            let saved = self.lastTranslation.flatMap { try? self.store.item($0) }
+            if self.writeText(text) { self.paste(to: target, entry: saved?.text == text ? saved : nil, validate: validate) }
         }
         if !isolated {
             translation.onManageServices = { [weak self] in self?.showSettings(.translate) }
@@ -75,7 +78,7 @@ extension App {
         do {
             try store.insert(Entry(kind: .text, text: text, source: "Stash"))
             if copy { writeText(text) }
-            model.reload()
+            reloadBrowsers()
             panels.notify(copy ? L("Text copied", "文字已复制") : L("Clipboard changed. Text saved to Shelf.", "剪贴板已变化，文字已存入 Shelf。"))
         } catch { panels.notify(error.localizedDescription) }
     }
@@ -95,7 +98,7 @@ extension App {
                 }.value
                 try store.insert(entry, payload: png, thumbnail: thumb)
                 if !isolated { Diagnostics.record(.capture) }
-                model.reload(reset: true)
+                reloadBrowsers(resetShelf: true)
                 switch defaults.string(forKey: "afterCapture") ?? "copy" {
                 case "save": savePicture(entry, automatic: true)
                 case "edit": edit(entry)
@@ -124,18 +127,26 @@ extension App {
         guard !tracks.isEmpty, seconds.isFinite, seconds > 0, seconds < Double(Int.max) else {
             throw StorageError(L("The recording has no playable video.", "录屏中没有可播放的视频。"))
         }
+        // Keep the duration first. Cards read it from the start of the detail.
+        var pixels = ""
+        if let track = tracks.first, let natural = try? await track.load(.naturalSize),
+           let transform = try? await track.load(.preferredTransform) {
+            let size = CGRect(origin: .zero, size: natural).applying(transform).size
+            let width = Int(abs(size.width).rounded()), height = Int(abs(size.height).rounded())
+            if width > 0 && height > 0 { pixels = "\(width) × \(height) · " }
+        }
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 480, height: 480)
         let image = try? await generator.image(at: .zero).image
         let duration = Int(seconds)
-        let detail = String(format: "%d:%02d · MP4", duration/60, duration%60)
+        let detail = String(format: "%d:%02d · ", duration/60, duration%60) + pixels + "MP4"
         let movie = Entry(kind: .recording, text: L("Recording ", "录屏 ") + Self.timestamp(),
                           source: source, detail: detail)
         try Task.checkCancellation()
         try store.insert(movie, movie: url, thumbnail: image.flatMap(Bitmap.png))
         if !isolated { Diagnostics.record(.recording) }
-        model.reload(reset: true)
+        reloadBrowsers(resetShelf: true)
         panels.notify(L("Recording saved to Shelf", "录屏已存入 Shelf"))
     }
 
@@ -158,7 +169,7 @@ extension App {
                       stamp == (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) else { return }
                 current.ocr = text
                 try store.update(current)
-                model.reload()
+                reloadBrowsers()
                 if let action {
                     guard change == clipboard.board.changeCount, previous?.processIdentifier == target?.processIdentifier,
                           foreground == nil || foreground?.processIdentifier == target?.processIdentifier else {
@@ -172,12 +183,14 @@ extension App {
         }
     }
 
-    func handle(_ action: ItemAction, item: Entry, consumeQueue: Bool = true) {
+    /// `browser` is where the command came from. Only the Library can act on a multiple selection.
+    func handle(_ action: ItemAction, item: Entry, consumeQueue: Bool = true, from browser: Browser? = nil) {
         if (action == .paste || action == .plain) && pendingPaste != nil {
             notifyPasteBusy()
             return
         }
-        if action != .preview { panels.dismiss() }
+        // Delete asks first. Keep the Shelf open behind the confirmation.
+        if action != .preview && action != .delete { panels.dismiss() }
         switch action {
         case .paste, .plain, .copy:
             if action == .plain && item.kind.isPicture && item.ocr.isEmpty {
@@ -194,8 +207,10 @@ extension App {
                 return
             }
             if action == .copy { panels.notify(L("Copied", "已复制")); return }
-            if model.transfer == .copy {
+            // The queue lives on the Shelf, whichever window sent the item.
+            if (browser ?? model).transfer == .copy {
                 if consumeQueue { model.queue.removeAll { $0 == item.id } }
+                countUse(item)
                 panels.notify(L("Copied · press ⌘V to paste", "已复制，按 ⌘V 粘贴"))
             } else {
                 paste(to: previous, entry: item, consumeQueue: consumeQueue)
@@ -215,14 +230,19 @@ extension App {
             if action == .translate { translation.open(text: text, target: previous, screenshot: item.kind.isPicture) }
             else { saveText(text) }
         case .delete:
-            let ids: Set<UUID> = model.library && model.multi.contains(item.id) ? model.multi : [item.id]
-            if confirm(L("Delete \(ids.count) items and their local media?", "要删除 \(ids.count) 个条目及关联的本地媒体吗？"), label: L("Delete", "删除")) {
+            let source = browser ?? model!
+            let ids: Set<UUID> = source.library && source.multi.contains(item.id) ? source.multi : [item.id]
+            let message = ids.count == 1
+                ? L("Delete this item and its local media?", "要删除此条目及关联的本地媒体吗？")
+                : L("Delete \(ids.count) items and their local media?", "要删除 \(ids.count) 个条目及关联的本地媒体吗？")
+            if confirm(message, label: L("Delete", "删除")) {
                 do {
                     try store.delete(ids)
-                    model.multi.removeAll()
-                    model.reload()
+                    source.multi.removeAll()
+                    reloadBrowsers()
                 } catch { panels.notify(error.localizedDescription) }
             }
+            panels.refocusShelf()
         case .share:
             guard !isolated else { return }
             guard let current = try? store.item(item.id), current.kind.isPicture || current.kind == .recording else { return }
@@ -240,6 +260,7 @@ extension App {
         guard !isolated, AXIsProcessTrusted(), let target, !target.isTerminated,
               target.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
             if consumeQueue, let entry { model.queue.removeAll { $0 == entry.id } }
+            if let entry { countUse(entry) }
             panels.notify(fallback)
             return
         }
@@ -278,7 +299,7 @@ extension App {
             case .sent:
                 if consumeQueue, let entry { model.queue.removeAll { $0 == entry.id } }
                 if !isolated { Diagnostics.record(.paste) }
-                if let entry { model.modify(entry) { $0.pastes += 1 } }
+                if let entry { countUse(entry) }
             case .targetChanged:
                 panels.notify(L("Input target changed. Check the destination before pressing ⌘V.",
                                 "原输入位置已变化或无法核对，请确认后按 ⌘V 粘贴。"))
@@ -288,6 +309,17 @@ extension App {
                 panels.notify(L("Automatic paste unavailable. Press ⌘V to paste.", "无法自动粘贴，请按 ⌘V 粘贴。"))
             }
         }
+    }
+
+    /// "Pasted" counts every time Stash hands an item to another app: an
+    /// automatic paste, or a copy that stands in for it without Accessibility.
+    func countUse(_ entry: Entry) {
+        do {
+            guard var current = try store.item(entry.id) else { return }
+            current.pastes += 1
+            try store.update(current)
+            reloadBrowsers()
+        } catch { panels.notify(error.localizedDescription) }
     }
 
     func edit(_ item: Entry) {
@@ -312,7 +344,7 @@ extension App {
                                                     thumbnail: thumbnail,
                                                     detail: "\(flattened.width) × \(flattened.height) · PNG")
                 base = layers
-                self.model.reload(reset: true)
+                self.reloadBrowsers(resetShelf: true)
                 self.indexImage(saved)
                 self.panels.notify(L("Saved to Shelf", "已保存到 Shelf"))
             }

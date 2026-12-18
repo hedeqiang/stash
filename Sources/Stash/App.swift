@@ -46,8 +46,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     lazy var clipboard = Clipboard(board: isolated ? .withUniqueName() : .general)
     var pendingPaste: Task<Void, Never>?
     var pendingImages = 0
+    /// The most recent translation result saved to history.
+    var lastTranslation: UUID?
     var store: History!
+    /// The Shelf's browser. It owns the paste queue.
     var model: Browser!
+    /// The Library keeps its own scope, search and selection.
+    var libraryModel: Browser!
+    var browsers: [Browser] { [model, libraryModel].compactMap { $0 } }
     var previous: NSRunningApplication?
     var captureTarget: NSRunningApplication?
     var captureStamp: Int?
@@ -84,22 +90,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         do { try store.importSourceFilters(defaults) }
         catch { panels.notify(L("Could not import saved filters. ", "无法迁移已保存的筛选。") + error.localizedDescription) }
         model = Browser(store)
+        libraryModel = Browser(store, library: true)
+        connectBrowsers()
         observeDeletions()
-        model.resumeHistory = { [weak self] in
-            guard let self, self.monitoring, self.clipboard.paused else { return }
-            self.pauseHistory(false)
-        }
-        model.enablePaste = { [weak self] in
-            guard let self, !self.isolated else { return }
-            self.panels.dismiss()
-            self.permissionState.check()
-            self.permissionState.request(.accessibility)
-            self.refreshTransferMode()
-            if self.permissionState.failedToOpen { self.showSettings(.privacy) }
-        }
-        model.launch = { [weak self] in self?.performAction($0) }
-        model.act = { [weak self] in self?.handle($0, item: $1) }
-        model.failed = { [weak self] in self?.panels.notify($0) }
         panels.quickChanged = { [weak self] active in self?.shortcuts.quickEdit(active) }
         shortcuts.invoke = { [weak self] in self?.performAction($0) }
         Preferences.appearance(defaults.string(forKey: "appearance") ?? Preferences.defaultAppearance)
@@ -111,6 +104,51 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Diagnostics.record(.launch)
         if !defaults.bool(forKey: "welcomed") { welcome() }
         else { begin() }
+    }
+
+    func connectBrowsers() {
+        libraryModel?.pasteQueue = model
+        for browser in browsers {
+            browser.resumeHistory = { [weak self] in
+                guard let self, self.monitoring, self.clipboard.paused else { return }
+                self.pauseHistory(false)
+            }
+            browser.enablePaste = { [weak self] in
+                guard let self, !self.isolated else { return }
+                self.panels.dismiss()
+                self.permissionState.check()
+                self.permissionState.request(.accessibility)
+                self.refreshTransferMode()
+                if self.permissionState.failedToOpen { self.showSettings(.privacy) }
+            }
+            browser.launch = { [weak self] in self?.performAction($0) }
+            browser.act = { [weak self, weak browser] in self?.handle($0, item: $1, from: browser) }
+            browser.failed = { [weak self] in self?.panels.notify($0) }
+            browser.shortcutLabel = { [weak self] in self?.shortcutLabel($0) }
+            // An edit in one window must show up in the other.
+            browser.onChange = { [weak self, weak browser] in
+                for other in self?.browsers ?? [] where other !== browser { other.reload() }
+            }
+        }
+    }
+
+    func shortcutLabel(_ action: Action) -> String? {
+        if action == .settings { return "⌘," }
+        guard !shortcuts.conflicts.contains(action) else { return nil }
+        if let shortcut = shortcuts.bindings[action] { return shortcut.label }
+        // Annotate uses ⌘E right after a capture unless the user bound it.
+        return action == .edit && defaults.data(forKey: "shortcut.edit") == nil ? "⌘E" : nil
+    }
+
+    /// Reload both windows. Only the Shelf returns to its first page.
+    func reloadBrowsers(resetShelf: Bool = false) {
+        model?.reload(reset: resetShelf)
+        libraryModel?.reload()
+    }
+
+    /// The browser behind the key window, for commands that act on a selection.
+    var activeModel: Browser {
+        libraryWindow?.isKeyWindow == true ? libraryModel ?? model : model
     }
 
     // History calls this after commit, including retention cleanup and cloud deletes.
@@ -132,7 +170,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func begin() {
         guard !monitoring, !isolated else { return }
         monitoring = true
-        cloud.configure(model)
+        cloud.configure(model, libraryModel)
         clipboard.paused = defaults.bool(forKey: "paused")
         updateStatusIcon()
         lastSource = NSWorkspace.shared.frontmostApplication
@@ -143,7 +181,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer = Clipboard.monitor { [weak self] in self?.tick() }
         tick()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            guard let self, self.monitoring, !self.model.library, let screen = NSScreen.main else { return }
+            guard let self, self.monitoring, let screen = NSScreen.main else { return }
             self.panels.prepareShelf(self.model, width: screen.visibleFrame.width)
         }
     }
@@ -177,14 +215,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let thumb = value.entry.kind.isPicture ? value.payload.flatMap(Bitmap.thumbnail) : nil
             let entry = try store.insert(value.entry, payload: value.payload, thumbnail: thumb)
             if entry.kind.isPicture, entry.ocr.isEmpty { indexImage(entry) }
-            model.reload(reset: !panels.showing && !model.library)
+            reloadBrowsers(resetShelf: !panels.showing)
         } catch { panels.notify(error.localizedDescription) }
     }
 
     private func refreshTransferMode() {
-        guard let model, !isolated else { return }
+        guard !isolated else { return }
         let mode: TransferMode = AXIsProcessTrusted() ? .paste : .copy
-        if model.transfer != mode { model.transfer = mode }
+        for browser in browsers where browser.transfer != mode { browser.transfer = mode }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -192,7 +230,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateStatusIcon() {
-        model.historyPaused = clipboard.paused
+        for browser in browsers { browser.historyPaused = clipboard.paused }
         let label = clipboard.paused ? L("Stash · History paused", "Stash · 记录已暂停") : "Stash"
         status.button?.image = clipboard.paused
             ? NSImage(systemSymbolName: "pause.circle", accessibilityDescription: label)
@@ -280,12 +318,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         func line(_ action: Action) {
             var label = action.label
             if action == .pasteNext { label = model.transfer.title(queued: true, deleted: model.queueHeadDeleted) }
-            if action == .pause && clipboard.paused { label = L("Resume history", "继续记录") }
-            if action == .skip && clipboard.skipNext { label = "✓ " + label }
             if let shortcut = shortcuts.bindings[action] {
                 label += "      " + shortcut.label + (shortcuts.conflicts.contains(action) ? " ⚠︎" : "")
             }
             add(label, #selector(clicked), value: action.rawValue, icon: action.icon)
+            // Both are switches. A checkmark reads better than a changing title.
+            if action == .pause { menu.items.last?.state = clipboard.paused ? .on : .off }
+            if action == .skip { menu.items.last?.state = clipboard.skipNext ? .on : .off }
         }
         if monitoring || isolated {
             for action in StatusChoices.captureActions { line(action) }
@@ -341,18 +380,29 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             panels.show(model)
         case .library:
             refreshTransferMode()
-            model.library = true
-            model.reload(reset: true)
-            libraryWindow = showWindow(libraryWindow, title: L("Stash Library", "Stash 资料库"), size: CGSize(width: 1380, height: 846), unified: true, content: Library(model: model))
+            if libraryWindow?.isVisible != true { libraryModel.reload(reset: true) }
+            if let window = libraryWindow, window.contentView != nil {
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+            } else {
+                libraryWindow = showWindow(libraryWindow, title: L("Stash Library", "Stash 资料库"), size: CGSize(width: 1380, height: 846), unified: true, content: Library(model: libraryModel))
+            }
         case .settings: showSettings()
         case .pause:
             pauseHistory(!clipboard.paused)
-        case .skip: clipboard.skipNext.toggle()
+            panels.notify(clipboard.paused
+                          ? L("Clipboard history paused — copies aren’t saved", "剪贴板记录已暂停，复制的内容不会保存")
+                          : L("Clipboard history resumed", "剪贴板记录已恢复"))
+        case .skip:
+            clipboard.skipNext.toggle()
+            panels.notify(clipboard.skipNext
+                          ? L("Next copy won’t be saved to history", "下一次复制不会保存到历史")
+                          : L("Next copy will be saved as usual", "下一次复制将照常保存"))
         case .selection: translation.translateSelection()
         case .input: translation.open(target: previous)
         case .pasteNext: if let entry = model.nextForTransfer() { handle(.paste, item: entry) }
         case .preview, .edit, .pin:
-            if let entry = panels.quickItem ?? model.selected {
+            if let entry = panels.quickItem ?? activeModel.selected {
                 panels.hideQuick()
                 handle(action == .preview ? .preview : action == .edit ? .edit : .pin, item: entry)
             }
@@ -392,12 +442,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             performAction(.settings)
             return true
         }
-        let library = libraryWindow?.isKeyWindow == true
-        guard (panels.key || library), model.editingBoard == nil, model.editingFilter == nil,
-              NSApp.modalWindow == nil else { return false }
         let code = event.keyCode
         let flags = event.modifierFlags
         let modifiers = flags.intersection([.command, .option, .control, .shift])
+        // A floating pin takes key focus when clicked. Esc or ⌘W closes it.
+        if NSApp.modalWindow == nil, let pin = panels.keyPin,
+           (code == 53 && modifiers.isEmpty) || (code == 13 && modifiers == .command) {
+            panels.unpin(pin)
+            return true
+        }
+        let library = libraryWindow?.isKeyWindow == true
+        guard (panels.key || library), let model = library ? libraryModel : self.model,
+              model.editingBoard == nil, model.editingFilter == nil,
+              NSApp.modalWindow == nil else { return false }
         // A context menu can preview a different item from the one selected
         // behind it. Keep text selection, scrolling and other keys in the panel.
         if let review = panels.review, review.window.isKeyWindow {
@@ -405,12 +462,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 panels.closePreview()
             } else if code == 8 && modifiers == .command {
                 guard !panels.previewHasSelection else { return false }
-                handle(.copy, item: review.item)
+                handle(.copy, item: review.item, from: model)
             } else if code == 15 && modifiers == .command {
                 return requestWebPreview(review.item, event: event)
             } else if (code == 36 || code == 76) && (modifiers.isEmpty || modifiers == .option) {
                 guard !event.isARepeat else { return true }
-                handle(modifiers == .option ? .plain : .paste, item: review.item, consumeQueue: false)
+                handle(modifiers == .option ? .plain : .paste, item: review.item, consumeQueue: false, from: model)
             } else if code == 12 && modifiers == .command {
                 quit()
             } else { return false }
@@ -418,7 +475,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let editor = library ? libraryWindow?.firstResponder as? NSTextView : panels.searchEditor
         let editing = editor != nil
-        if library && !model.library { model.library = true }
         if editor?.hasMarkedText() == true { return false }
         if code == 53 {
             if panels.showingPreview { panels.closePreview() }
@@ -436,11 +492,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if let n = Int(event.charactersIgnoringModifiers ?? ""), (1...9).contains(n), n <= model.items.count {
                 guard !event.isARepeat else { return true }
-                handle(.paste, item: model.items[n - 1]); return true
+                handle(.paste, item: model.items[n - 1], from: model); return true
             }
             if code == 3 { NotificationCenter.default.post(name: .init("FocusStashSearch"), object: library); return true }
-            if code == 14, let item = model.selected, item.kind.isPicture { handle(.edit, item: item); return true }
-            if code == 8, !editing, let entry = model.selected { handle(.copy, item: entry); return true }
+            if code == 14, let item = model.selected, item.kind.isPicture { handle(.edit, item: item, from: model); return true }
+            if code == 8, !editing, let entry = model.selected { handle(.copy, item: entry, from: model); return true }
+            if code == 2, let entry = model.selected {
+                if !event.isARepeat { model.modify(entry) { $0.favorite.toggle() } }
+                return true
+            }
+            // ⌘⌫ deletes a whole line in the search field.
+            if code == 51, !editing, let entry = model.selected {
+                if !event.isARepeat { handle(.delete, item: entry, from: model) }
+                return true
+            }
             if code == 0, library, !editing {
                 model.selectAllLoaded()
                 return true
@@ -456,7 +521,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard !event.isARepeat else { return true }
             // The library's inspector always promises to paste its visible selection.
             if let entry = library ? model.selected : model.nextForTransfer() {
-                handle(flags.contains(.option) ? .plain : .paste, item: entry)
+                handle(flags.contains(.option) ? .plain : .paste, item: entry, from: model)
             }
             return true
         }
@@ -467,11 +532,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if editing { return false }
         if code == 49, modifiers.isEmpty, let entry = model.selected {
-            if !event.isARepeat { handle(.preview, item: entry) }
+            if !event.isARepeat { handle(.preview, item: entry, from: model) }
             return true
         }
         if code == 51, modifiers.isEmpty, let entry = model.selected {
-            if !event.isARepeat { handle(.delete, item: entry) }
+            if !event.isARepeat { handle(.delete, item: entry, from: model) }
             return true
         }
         if (123...126).contains(code) {
@@ -482,7 +547,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if !library, !flags.contains(.control), let input = event.characters,
            input.rangeOfCharacter(from: .alphanumerics) != nil {
-            model.query = input
+            // The field is not focused yet. Keep earlier keystrokes and type after them.
+            model.query += input
             NotificationCenter.default.post(name: .init("FocusStashSearch"), object: false)
             return true
         }
@@ -579,7 +645,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard all || Preferences.days > 0 else { return }
         do {
             try store.clean(before: all ? .distantFuture : Date().addingTimeInterval(-86400 * Double(Preferences.days)))
-            model.reload()
+            reloadBrowsers()
         } catch { panels.notify(error.localizedDescription) }
     }
 }
