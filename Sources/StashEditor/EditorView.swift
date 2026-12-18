@@ -142,10 +142,9 @@ struct EditorView: View {
             .frame(height: 54).contentShape(Rectangle()).gesture(WindowDragGesture())
             ToolButton(symbol: "arrow.uturn.backward", title: L("Undo", "撤销") + " ⌘Z", action: session.undo)
                 .keyboardShortcut("z").disabled(!session.canUndo)
-            if session.canRedo {
-                ToolButton(symbol: "arrow.uturn.forward", title: L("Redo", "重做") + " ⇧⌘Z", action: session.redo)
-                    .keyboardShortcut("z", modifiers: [.command, .shift])
-            }
+            // Always present so the title bar does not shift when redo becomes available.
+            ToolButton(symbol: "arrow.uturn.forward", title: L("Redo", "重做") + " ⇧⌘Z", action: session.redo)
+                .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!session.canRedo)
             separator.padding(.horizontal, 6)
             ToolButton(symbol: "arrow.down.to.line", title: L("Export", "导出") + " ⇧⌘S", action: session.export)
                 .keyboardShortcut("s", modifiers: [.command, .shift]).disabled(session.exporting)
@@ -644,20 +643,24 @@ private struct Inspector: View {
 
     private func annotation(_ layer: Layer) -> some View {
         let selected = session.selection == layer.id
+        // A hidden layer reads as inactive: neutral swatch and secondary text.
+        let swatch = layer.visible ? Color(nsColor: layer.ink.color) : Palette.windowButton
+        let mark = layer.visible ? Color(nsColor: layer.ink.contrasting) : Palette.secondary
         return HStack(spacing: 5) {
             Button { session.select(layer) } label: {
                 HStack(spacing: 10) {
                     RoundedRectangle(cornerRadius: 3)
-                        .fill(Color(nsColor: layer.ink.color))
+                        .fill(swatch)
                         .frame(width: 10, height: 10)
                         .overlay {
                             RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.ink.opacity(0.2), lineWidth: 0.5)
                             if selected {
                                 Image(systemName: "checkmark").font(.system(size: 8, weight: .bold))
-                                    .foregroundStyle(Color(nsColor: layer.ink.contrasting))
+                                    .foregroundStyle(mark)
                             }
                         }
                     Text(layer.title).lineLimit(1)
+                        .foregroundStyle(layer.visible ? Palette.ink : Palette.secondary)
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
