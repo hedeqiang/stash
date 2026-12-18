@@ -306,12 +306,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             line(.library)
         } else { add(L("Set up Stash…", "设置 Stash…"), #selector(welcome)) }
         line(.settings)
+        add(L("About Stash", "关于 Stash"), #selector(about))
         if !isolated { add(L("Check for updates…", "检查更新…"), #selector(checkUpdates)) }
         menu.addItem(.separator())
         add(L("Quit Stash", "退出 Stash"), #selector(quit))
     }
 
     @objc private func checkUpdates() { Updater.check() }
+    @objc private func about() { showSettings(.about) }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func restorePins() { panels.restorePins() }
     @objc private func clicked(_ sender: NSMenuItem) {

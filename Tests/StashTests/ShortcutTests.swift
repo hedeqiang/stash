@@ -127,3 +127,17 @@ struct ShortcutTests {
     #expect(Set(listed) == Set(Action.allCases))
     #expect(listed.count == Action.allCases.count)
 }
+
+@Test func ignoredAppsEditAsAListWithoutLosingRawEntries() {
+    let list = "com.example.One\n\n  com.example.two \ncom.EXAMPLE.one"
+    #expect(IgnoredApps.identifiers(list) == ["com.example.One", "com.example.two"])
+    #expect(IgnoredApps.removing("COM.example.one", from: list) == "com.example.two")
+    #expect(IgnoredApps.adding("com.example.two", to: list) == list)
+    #expect(IgnoredApps.adding("com.example.three", to: "com.example.one") == "com.example.one\ncom.example.three")
+}
+
+@MainActor @Test func aboutShowsTheLicenseInDevelopmentBuilds() {
+    #expect(AboutText.license.contains("MIT"))
+    #expect(AboutText.iconLicense.contains("MIT"))
+    #expect(Page.allCases.last == .about)
+}

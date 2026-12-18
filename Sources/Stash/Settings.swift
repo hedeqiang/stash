@@ -5,7 +5,7 @@ import StashEditor
 import StashTranslation
 
 enum Page: Int, CaseIterable {
-    case general, capture, clipboard, translate, shortcuts, privacy, cloud
+    case general, capture, clipboard, translate, shortcuts, privacy, cloud, about
     var title: String {
         switch self {
         case .general: L("General", "通用")
@@ -15,9 +15,93 @@ enum Page: Int, CaseIterable {
         case .shortcuts: L("Shortcuts", "快捷键")
         case .privacy: L("Privacy", "隐私")
         case .cloud: L("Cloud", "云")
+        case .about: L("About", "关于")
         }
     }
-    var icon: String { ["gearshape", "viewfinder", "doc.on.clipboard", "character.bubble", "keyboard", "shield", "icloud"][rawValue] }
+    var icon: String {
+        ["gearshape", "viewfinder", "doc.on.clipboard", "character.bubble", "keyboard", "shield", "icloud", "info.circle"][rawValue]
+    }
+}
+
+/// Bundle identifiers in the ignore list, one per line, in order and without repeats.
+enum IgnoredApps {
+    static func identifiers(_ list: String) -> [String] {
+        var seen = Set<String>()
+        return list.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+    }
+
+    static func removing(_ id: String, from list: String) -> String {
+        identifiers(list).filter { $0.lowercased() != id.lowercased() }.joined(separator: "\n")
+    }
+
+    static func adding(_ id: String, to list: String) -> String {
+        let current = identifiers(list)
+        guard !current.contains(where: { $0.lowercased() == id.lowercased() }) else { return list }
+        return (current + [id]).joined(separator: "\n")
+    }
+}
+
+private struct IgnoredAppRow: View {
+    let id: String
+    let remove: () -> Void
+    @MainActor private static var cache: [String: (name: String, icon: NSImage)?] = [:]
+
+    @MainActor private static func resolve(_ id: String) -> (name: String, icon: NSImage)? {
+        if let cached = cache[id] { return cached }
+        let found = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { url in
+            (name: FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: ""),
+             icon: NSWorkspace.shared.icon(forFile: url.path))
+        }
+        cache[id] = found
+        return found
+    }
+
+    var body: some View {
+        let app = Self.resolve(id)
+        HStack(spacing: 10) {
+            Group {
+                if let icon = app?.icon { Image(nsImage: icon).resizable() }
+                else { Image(systemName: "app.dashed").font(.system(size: 18)).foregroundStyle(Ink.muted) }
+            }.frame(width: 24, height: 24).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(app?.name ?? id).lineLimit(1)
+                if app != nil {
+                    Text(id).font(.system(size: 11)).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            Spacer()
+            Symbol("minus.circle", L("Remove \(app?.name ?? id)", "移除 \(app?.name ?? id)"), remove)
+        }.accessibilityElement(children: .contain)
+    }
+}
+
+/// The license texts that ship inside the app, readable from a SwiftPM build too.
+enum AboutText {
+    static func resource(_ path: String) -> String? {
+        var url = Bundle.main.resourceURL?.appendingPathComponent(path)
+        #if DEBUG || STASH_TESTING
+        if url.map({ !FileManager.default.fileExists(atPath: $0.path) }) ?? true {
+            let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .deletingLastPathComponent().deletingLastPathComponent()
+            url = root.appendingPathComponent(path == "LICENSE" ? "LICENSE" : "Resources/" + path)
+        }
+        #endif
+        return url.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+    }
+
+    static var license: String {
+        resource("LICENSE") ?? L("Stash is released under the MIT License. See LICENSE in the source repository.",
+                                 "Stash 以 MIT 许可证发布，详见源代码仓库中的 LICENSE。")
+    }
+    static var iconLicense: String {
+        resource("ServiceIcons/LICENSE") ?? L("MIT License, © LobeHub.", "MIT 许可证，© LobeHub。")
+    }
+    static var copyright: String {
+        Bundle.main.object(forInfoDictionaryKey: "NSHumanReadableCopyright") as? String
+            ?? "© 2026 hedeqiang and Stash contributors · MIT"
+    }
 }
 
 enum Preferences {
@@ -653,17 +737,51 @@ struct SettingsView: View {
                     Text(L("System", "跟随系统")).tag("auto")
                     Text(L("Light", "浅色")).tag("light")
                     Text(L("Dark", "深色")).tag("dark")
-                }.onChange(of: appearance) { _, v in Preferences.appearance(v) }
+                }.pickerStyle(.segmented).onChange(of: appearance) { _, v in Preferences.appearance(v) }
                 Picker(L("Shelf position", "Shelf 位置"), selection: $top) {
                     Text(L("Bottom", "底部")).tag(false)
                     Text(L("Top", "顶部")).tag(true)
-                }
+                }.pickerStyle(.segmented)
             }
             Section {
-                Text("Stash \(UpdateVersion.display) · MIT")
+                LabeledContent("Stash", value: UpdateVersion.display)
                 Button(L("Check for updates…", "检查更新…")) { Updater.check() }
-                Link(L("Source and acknowledgments", "源代码与致谢"), destination: URL(string: "https://github.com/hedeqiang/stash")!)
+                Button(L("About Stash", "关于 Stash")) { session.select(.about) }
+            }
+        case .about:
+            Section {
+                HStack(spacing: 14) {
+                    StashBadge(size: 52)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Stash").font(.system(size: 20, weight: .bold))
+                        Text(L("Version \(UpdateVersion.display)", "版本 \(UpdateVersion.display)"))
+                            .foregroundStyle(Ink.muted).textSelection(.enabled)
+                        Text(AboutText.copyright).font(.system(size: 12)).foregroundStyle(Ink.muted)
+                    }
+                }.padding(.vertical, 4).accessibilityElement(children: .combine)
+                Button(L("Check for updates…", "检查更新…")) { Updater.check() }
+                Link(L("Source code", "源代码"), destination: URL(string: "https://github.com/hedeqiang/stash")!)
                 Link(L("Report a problem", "反馈问题"), destination: URL(string: "https://github.com/hedeqiang/stash/issues/new/choose")!)
+            }
+            Section(L("License", "许可证")) {
+                ScrollView {
+                    Text(AboutText.license).font(.system(size: 11.5, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }.frame(height: 150)
+            }
+            Section(L("Third-party software", "第三方软件")) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L("Service logos from LobeHub Icons", "服务图标来自 LobeHub Icons"))
+                    Text(L("@lobehub/icons-static-svg 1.107.0 · MIT License. All trademarks belong to their owners.",
+                           "@lobehub/icons-static-svg 1.107.0 · MIT 许可证。所有商标归各自所有者所有。"))
+                        .font(.system(size: 12)).foregroundStyle(Ink.muted)
+                }
+                Link(L("LobeHub Icons on GitHub", "GitHub 上的 LobeHub Icons"),
+                     destination: URL(string: "https://github.com/lobehub/lobe-icons")!)
+                DisclosureGroup(L("License text", "许可证全文")) {
+                    Text(AboutText.iconLicense).font(.system(size: 11.5, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }
             }
         case .capture:
             Section {
@@ -684,7 +802,7 @@ struct SettingsView: View {
             Section {
                 Picker(L("Save as", "保存格式"), selection: $format) {
                     ForEach(ImageFormat.allCases, id: \.rawValue) { Text($0.rawValue.uppercased()).tag($0.rawValue) }
-                }
+                }.pickerStyle(.segmented)
                 Toggle(L("Retain 2× resolution", "保留 2× 分辨率"), isOn: $retina)
                 LabeledContent(L("Save location", "保存位置")) {
                     Text(folder).lineLimit(1).truncationMode(.middle)
@@ -703,7 +821,7 @@ struct SettingsView: View {
                     Text(L("30 days", "30 天")).tag(30)
                     Text(L("1 year", "1 年")).tag(365)
                     Text(L("Forever", "永久")).tag(0)
-                }
+                }.pickerStyle(.segmented)
                 Text(L("Pinboard items are kept. Cleanup runs daily.", "固定板中的条目会保留，每天自动清理过期条目。")).foregroundStyle(Ink.muted)
                 Button(L("Clean expired items now", "立即清理过期条目")) { cleanup(false) }
             }
@@ -720,15 +838,21 @@ struct SettingsView: View {
                 ForEach(AppPermission.allCases) { kind in PermissionRow(state: permissions, kind: kind) }
             }
             DiagnosticsView()
-            Section(L("Ignored apps · one bundle identifier per line", "忽略的应用 · 每行一个 App 标识符")) {
-                TextEditor(text: $ignored).font(.body.monospaced()).frame(minHeight: 105)
+            Section(L("Ignored apps", "忽略的应用")) {
+                ForEach(IgnoredApps.identifiers(ignored), id: \.self) { id in
+                    IgnoredAppRow(id: id) { ignored = IgnoredApps.removing(id, from: ignored) }
+                }
                 Button(L("Add app…", "添加应用…")) {
                     let panel = NSOpenPanel()
                     panel.directoryURL = URL(fileURLWithPath: "/Applications")
                     panel.allowedContentTypes = [.applicationBundle]
                     if panel.runModal() == .OK, let url = panel.url, let id = Bundle(url: url)?.bundleIdentifier {
-                        if !Preferences.ignored.contains(id.lowercased()) { ignored += "\n" + id }
+                        ignored = IgnoredApps.adding(id, to: ignored)
                     }
+                }
+                DisclosureGroup(L("Edit bundle identifiers", "编辑 App 标识符")) {
+                    TextEditor(text: $ignored).font(.body.monospaced()).frame(minHeight: 105)
+                        .accessibilityLabel(L("Ignored bundle identifiers, one per line", "忽略的 App 标识符，每行一个"))
                 }
                 Text(L("Ignored apps are excluded from clipboard logging and selection translation.", "忽略名单内的应用不记录剪贴板，也不读取选中文字。")).foregroundStyle(Ink.muted)
             }
