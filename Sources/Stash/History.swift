@@ -230,20 +230,38 @@ final class History {
         }
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !term.isEmpty {
-            // Match a token prefix first. Check literal infixes for CJK, URLs, and punctuation
-            // only on remaining candidate rows, and stop once the current page is full.
             let ids = Array(repeating: "?", count: previewMatches.count).joined(separator: ",")
             let preview = ids.isEmpty ? "" : " OR entries.id IN (\(ids))"
-            predicates.append("""
-              (rowid IN (SELECT rowid FROM search WHERE search MATCH ?)
-               OR EXISTS (SELECT 1 FROM search WHERE search.rowid=entries.rowid AND instr(body,?) > 0)\(preview))
-              """)
+            let tokens = "SELECT rowid FROM search WHERE search MATCH ?"
+            // Sample one Shelf page to choose a plan. It never limits the results.
+            // A filtered search already has an indexed set of candidate entries.
+            var probeEachRow = filter != .all
+            if !probeEachRow, limit != 0 {
+                try run("""
+                    SELECT 1 FROM (SELECT rowid AS id FROM entries ORDER BY stamp DESC LIMIT 100) recent
+                    CROSS JOIN search WHERE search.rowid=recent.id AND instr(body,?) > 0 LIMIT 1
+                    """, [term]) { _ in probeEachRow = true }
+            }
+            if probeEachRow {
+                // Stop as soon as common matches fill the page in date order.
+                predicates.append("""
+                    (rowid IN (\(tokens)) OR EXISTS (
+                        SELECT 1 FROM search WHERE search.rowid=entries.rowid AND instr(body,?) > 0
+                    )\(preview))
+                    """)
+            } else {
+                // Scan the text once for rare or missing infixes instead of doing
+                // a separate FTS lookup for every entry. IN removes duplicates.
+                predicates.append("""
+                    (rowid IN (\(tokens) UNION ALL SELECT rowid FROM search WHERE instr(body,?) > 0)\(preview))
+                    """)
+            }
             let literal = "\"" + term.replacingOccurrences(of: "\"", with: "\"\"") + "\"*"
             args += [literal, term]
             args.append(contentsOf: previewMatches.map(\.uuidString))
         }
         let clause = predicates.isEmpty ? "" : " WHERE " + predicates.joined(separator: " AND ")
-        return try fetch("SELECT data FROM entries" + clause + " ORDER BY stamp DESC LIMIT ?", args + [limit])
+        return try fetch("SELECT data FROM entries" + clause + " ORDER BY stamp DESC, rowid ASC LIMIT ?", args + [limit])
     }
 
     func directory(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }

@@ -52,3 +52,42 @@ import Testing
         #expect(try Data(contentsOf: store.url(original)) == payload)
     }
 }
+
+@Test func globalSearchKeepsPageOrderAcrossTokenInfixAndCardMatches() throws {
+    try temporaryHistory { store in
+        var entries = [Entry]()
+        for index in 0..<32 {
+            // The oldest link is inserted last. Groups of four share a timestamp.
+            let stamp = Date(timeIntervalSince1970: Double(10 - index / 4))
+            let detail = index % 2 == 0 ? "café \(index) 随手笔记" : ""
+            let entry = Entry(date: stamp, kind: .link, text: "https://example.org/path/\(index)?q=one",
+                              source: "Browser", detail: detail)
+            entries.append(try store.insert(entry))
+        }
+        let ids = entries.map(\.id)
+        let cards = [ids[31], ids[1], ids[0], ids[1]]
+        let expected = ids.indices.filter { $0.isMultiple(of: 2) || $0 == 1 || $0 == 31 }.map { ids[$0] }
+        for limit in [0, 1, 3, 7, 16, 17, 18, 101, 501, 1_501, -1] {
+            // "cafe" uses FTS diacritic folding. "手笔" requires literal substring matching.
+            for term in [" cafe ", "手笔"] {
+                let page = try store.list(term, limit: limit, previewMatches: cards)
+                #expect(page.map(\.id) == Array(expected.prefix(limit < 0 ? expected.count : limit)))
+            }
+        }
+        #expect(try store.list("/31?q=one", limit: 2).map(\.id) == [ids[31]])
+        #expect(try store.list("no\"result", limit: 3, previewMatches: cards).map(\.id) == [ids[0], ids[1], ids[31]])
+        #expect(try store.list("no\"result", limit: 3, filter: .text, previewMatches: cards).isEmpty)
+        var old = entries[31]
+        old.date = Date(timeIntervalSince1970: 100)
+        try store.insert(old)
+        #expect(try store.list("手笔", limit: 2, previewMatches: cards).map(\.id) == [ids[31], ids[0]])
+        // Push all matches beyond the recent sample. Both plans must return
+        // the exact same order even with a mixture of FTS, substring and preview IDs.
+        let before = try store.list("手笔", limit: 10, previewMatches: cards)
+        for index in 0..<110 {
+            try store.insert(Entry(kind: .text, text: "New \(index)", source: "Notes"))
+        }
+        #expect(try store.list("手笔", limit: 10, previewMatches: cards) == before)
+        #expect(try store.list("cafe", limit: 10, previewMatches: cards) == before)
+    }
+}

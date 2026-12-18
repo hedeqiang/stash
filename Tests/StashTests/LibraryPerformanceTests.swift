@@ -1,9 +1,9 @@
-import AppKit
+import SwiftUI
 import Testing
 @testable import Stash
 
-/// Run alone with STASH_LIBRARY_BENCHMARK=1. The private database includes real
-/// thumbnails, but no captured content, browser requests or system pasteboard.
+/// Run alone with STASH_LIBRARY_BENCHMARK=1. STASH_LIBRARY_VIEW selects shelf,
+/// grid or list. No captured content, web requests or system pasteboard.
 @MainActor
 @Test(.enabled(if: ProcessInfo.processInfo.environment["STASH_LIBRARY_BENCHMARK"] == "1"))
 func mixedLibraryPerformance() throws {
@@ -36,29 +36,71 @@ func mixedLibraryPerformance() throws {
     let browser = Browser(history)
     try #require(browser.counts[.all] == 10_000 && browser.counts[.ocr] == 2_000 && browser.counts[.links] == 4_000)
     let panels = Panels()
-    let panel = panels.prepareShelf(browser, width: 1280)
-    defer { panel.close() }
-    let host = try #require(panel.contentView)
+    let environment = ProcessInfo.processInfo.environment
+    let mode = environment["STASH_LIBRARY_VIEW"] ?? "shelf"
+    try #require(["shelf", "grid", "list"].contains(mode))
+    let suite = "StashBenchmark-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let panel: NSPanel?
+    let host: NSView
+    if mode == "shelf" {
+        panel = panels.prepareShelf(browser, width: 1280)
+        host = try #require(panel?.contentView)
+    } else {
+        panel = nil
+        browser.library = true
+        browser.reload(reset: true)
+        defaults.set(mode == "grid", forKey: "grid")
+        host = NSHostingView(rootView: Library(model: browser).defaultAppStorage(defaults))
+        host.frame = NSRect(x: 0, y: 0, width: 1380, height: 846)
+    }
+    defer { panel?.close() }
+    let page = browser.library ? 500 : 100
     let cases: [(String, Filter, Int)] = [("版凭", .all, 1), ("not-present", .ocr, 0),
-                                          ("文字可以", .captures, 100), ("article 9972", .links, 1),
-                                          ("笔记", .all, 100), ("never-matched", .all, 0)]
+                                          ("文字可以", .captures, page), ("article 9972", .links, 1),
+                                          ("截图文字", .all, page), ("笔记", .all, page),
+                                          ("never-matched", .all, 0)]
+    print("Mixed 10k view", mode, "page", page)
     let clock = ContinuousClock()
+    let rounds = min(100, max(9, Int(environment["STASH_LIBRARY_SAMPLES"] ?? "") ?? 9))
+    func median(_ times: [Duration]) -> Duration {
+        (times[(rounds - 1) / 2] + times[rounds / 2]) / 2
+    }
+    func report(_ phase: String, _ samples: [Duration]) {
+        let times = samples.sorted()
+        let p95 = Int(ceil(Double(rounds) * 0.95)) - 1
+        print("Mixed 10k · \(phase) · n=\(rounds) · median \(median(times)) · p95 \(times[p95]) · max \(times[rounds - 1])")
+    }
     for (term, filter, count) in cases {
         browser.query = ""
         browser.filter = filter
         var samples = [Duration]()
-        for _ in 0..<9 {
+        var data = [Duration](), layout = [Duration]()
+        for _ in 0..<rounds {
             browser.query = ""
             host.layoutSubtreeIfNeeded()
             let start = clock.now
             browser.query = term
+            let loaded = clock.now
             host.layoutSubtreeIfNeeded()
-            samples.append(start.duration(to: clock.now))
+            let laidOut = clock.now
+            data.append(start.duration(to: loaded))
+            layout.append(loaded.duration(to: laidOut))
+            samples.append(start.duration(to: laidOut))
             try #require(browser.items.count == count)
         }
-        samples.sort()
-        print("Mixed 10k · \(term) · median \(samples[4]) · max \(samples[8])")
-        #expect(samples[4] <= .milliseconds(100))
+        report(term + " model", data)
+        report(term + " layout", layout)
+        report(term + " total", samples)
+        #expect(median(samples.sorted()) <= .milliseconds(100))
+        let slow = samples.indices.filter { samples[$0] > .milliseconds(100) }
+        for index in slow {
+            print("Over 100 ms · \(mode) · \(term) · #\(index + 1) · model \(data[index]) · layout \(layout[index]) · total \(samples[index])")
+        }
+        if environment["STASH_LIBRARY_STRICT"] == "1" {
+            #expect(slow.isEmpty, "\(mode) · \(term) · \(slow.count) of \(rounds) searches exceeded 100 ms")
+        }
     }
-    #expect(!panel.isVisible && !history.linkPreviews.connected)
+    #expect(host.window?.isVisible != true && !history.linkPreviews.connected)
 }
