@@ -1,0 +1,137 @@
+import AppKit
+import Carbon
+import Testing
+@testable import Stash
+
+/// A hidden window supplies key-window state without stealing focus from another app.
+private final class RoutingWindow: NSWindow {
+    var routed = false
+    override var isKeyWindow: Bool { routed }
+    override func orderOut(_ sender: Any?) {
+        routed = false
+        super.orderOut(sender)
+    }
+}
+
+@Suite(.serialized)
+@MainActor
+struct KeyboardTests {
+    private final class Fixture {
+        let app: App
+        let window: RoutingWindow
+        var alerts = [String]()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+
+        @MainActor init() throws {
+            _ = NSApplication.shared
+            window = RoutingWindow(contentRect: .init(x: 0, y: 0, width: 400, height: 200),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            app = App()
+            app.demo = true
+            app.store = try History(root: root)
+            app.libraryWindow = window
+            app.panels.notificationHandler = { [weak self] text in self?.alerts.append(text) }
+            let rich = try #require("{\\rtf1\\ansi One}".data(using: .utf8))
+            let items: [Entry] = [
+                .init(kind: .rich, text: "One", source: "Editor"),
+                .init(kind: .text, text: "Two", source: "Notes"),
+                .init(kind: .link, text: "https://example.org/three", source: "Browser"),
+                .init(kind: .screenshot, text: "Four", source: "App", ocr: "Text in picture")
+            ]
+            for (index, var entry) in items.enumerated() {
+                entry.date = Date(timeIntervalSince1970: Double(1000 - index))
+                try app.store.insert(entry, payload: index == 0 ? rich : nil)
+            }
+            app.model = Browser(app.store)
+            app.model.library = true
+            window.routed = true
+        }
+
+        @MainActor func close() {
+            window.routed = false
+            window.close()
+            app.clipboard.board.releaseGlobally()
+            app.model = nil
+            app.store = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        @MainActor func key(_ code: Int, _ flags: NSEvent.ModifierFlags = [], text: String = "") throws -> Bool {
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 1,
+                windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: UInt16(code)
+            ))
+            return app.key(event)
+        }
+    }
+
+    @Test func navigationAndDismissal() throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let model = try #require(f.app.model)
+        #expect(!f.window.isVisible)
+        #expect(try f.key(kVK_RightArrow))
+        #expect(model.selected?.text == "Two")
+        #expect(try f.key(kVK_LeftArrow))
+        #expect(model.selected?.text == "One")
+        #expect(try f.key(kVK_ANSI_A, .command, text: "a"))
+        #expect(model.multi.count == 4)
+        #expect(try f.key(kVK_DownArrow))
+        #expect(model.multi.isEmpty)
+        model.editingBoard = Board(name: "Review", color: 1)
+        #expect(try !f.key(kVK_Return))
+        #expect(f.alerts.isEmpty)
+        model.editingBoard = nil
+        model.query = "two"
+        #expect(try f.key(kVK_Escape))
+        #expect(model.query.isEmpty)
+        #expect(f.window.routed)
+        #expect(try f.key(kVK_Escape))
+        #expect(!f.window.routed)
+        #expect(try !f.key(kVK_Return))
+    }
+
+    @Test func directAndPlainPasteFallBackToPrivateClipboard() throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let pasteboard = f.app.clipboard.board
+        #expect(pasteboard.name != .general)
+        #expect(try !f.key(kVK_ANSI_9, .command, text: "9"))
+        #expect(try f.key(kVK_ANSI_3, .command, text: "3"))
+        #expect(pasteboard.string(forType: .URL) == "https://example.org/three")
+        #expect(try f.key(kVK_Return))
+        #expect(pasteboard.data(forType: .rtf) != nil)
+        #expect(try f.key(kVK_Return, .option))
+        #expect(pasteboard.string(forType: .string) == "One")
+        #expect(pasteboard.data(forType: .rtf) == nil)
+        #expect(!f.app.clipboard.changed)
+        f.app.model.selection = f.app.model.items.last?.id
+        #expect(try f.key(kVK_Return, .option))
+        #expect(pasteboard.string(forType: .string) == "Text in picture")
+        #expect(f.alerts.count == 4)
+        #expect(try f.app.store.list().allSatisfy { $0.pastes == 0 })
+    }
+
+    @Test func queueAdvancesOnlyOnSuccessfulWrites() throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let model = try #require(f.app.model)
+        let items = model.items
+        model.enqueue(items[2])
+        model.enqueue(items[1])
+        model.enqueue(items[3])
+        model.query = "One"
+        #expect(try f.key(kVK_Return))
+        #expect(f.app.clipboard.board.string(forType: .string) == items[2].text)
+        #expect(try f.key(kVK_ANSI_KeypadEnter))
+        #expect(f.app.clipboard.board.string(forType: .string) == items[1].text)
+        #expect(try f.key(kVK_Return))
+        #expect(model.queue == [items[3].id])
+        #expect(f.app.clipboard.board.string(forType: .string) == items[1].text)
+        #expect(try f.key(kVK_Return, .option))
+        #expect(model.queue.isEmpty)
+        #expect(f.app.clipboard.board.string(forType: .string) == "Text in picture")
+    }
+}
