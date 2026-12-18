@@ -1,0 +1,15 @@
+{
+  "name": "stash-download",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-18",
+  "compatibility_flags": ["nodejs_compat"],
+  "r2_buckets": [
+    { "binding": "FILES", "bucket_name": "replace-with-your-private-bucket" }
+  ],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false }
+  }
+}
