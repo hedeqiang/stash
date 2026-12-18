@@ -54,9 +54,10 @@ final class EditingSession: ObservableObject {
     var selected: Layer? { markup.layers.first { $0.id == selection } }
     var renderer: Renderer { Renderer(image, markup) }
 
+    var canvas: MarkupCanvas? { window?.initialFirstResponder as? MarkupCanvas }
+
     func focusCanvas() {
-        if let canvas = window?.initialFirstResponder as? MarkupCanvas,
-           window?.firstResponder !== canvas {
+        if let canvas, window?.firstResponder !== canvas {
             window?.makeFirstResponder(canvas)
         }
     }
@@ -78,9 +79,11 @@ final class EditingSession: ObservableObject {
 
     func choose(_ tool: Tool) {
         showingShortcuts = false
+        // Moving focus first applies any text being typed, before the selection changes.
+        focusCanvas()
+        commitText()
         self.tool = tool
         if tool != .select { selection = nil }
-        focusCanvas()
     }
 
     func select(_ layer: Layer?) {
@@ -94,6 +97,7 @@ final class EditingSession: ObservableObject {
 
     func setInk(_ new: Ink) {
         ink = new
+        if editingText { textLayer?.ink = new }
         if var layer = selected {
             layer.ink = new
             edit { $0.put(layer) }
@@ -138,13 +142,13 @@ final class EditingSession: ObservableObject {
     }
 
     func undo() {
-        guard let previous = undoStack.popLast() else { return }
+        guard !editingText, let previous = undoStack.popLast() else { return }
         redoStack.append(markup)
         restore(previous)
     }
 
     func redo() {
-        guard let next = redoStack.popLast() else { return }
+        guard !editingText, let next = redoStack.popLast() else { return }
         undoStack.append(markup)
         restore(next)
     }
@@ -209,37 +213,70 @@ final class EditingSession: ObservableObject {
         if layer.tool == .crop { fit() }
     }
 
+    /// Text is typed straight onto the canvas. The canvas shows a field over `textGeometry`.
     func askText(_ layer: Layer, keyboardCenter: CGPoint? = nil) {
+        commitText()
         showingShortcuts = false
         keyboardTextCenter = keyboardCenter
         text = layer.label
         textLayer = layer
         editingText = true
+        canvas?.syncTextField()
     }
 
-    func cancelText() {
-        editingText = false
-        textLayer = nil
-        keyboardTextCenter = nil
-        text = ""
-        focusCanvas()
-    }
+    /// The layer whose text is being typed. The canvas leaves it out while the field covers it.
+    var editingTextID: UUID? { editingText ? textLayer?.id : nil }
+    var editingTextInk: Ink { textLayer?.ink ?? ink }
 
-    func finishText() {
-        defer { cancelText() }
-        guard var layer = textLayer, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let wasEmpty = layer.label.isEmpty
-        layer.label = text
+    /// Where the label lands and its font size in original pixels, for the text typed so far.
+    func textGeometry(for string: String) -> (box: CGRect, fontSize: CGFloat)? {
+        guard let layer = textLayer else { return nil }
         let bounds = renderer.composition.crop
-        let fontSize = wasEmpty ? 14 + width : max(8, layer.box.height * 0.6)
-        let measured = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize, weight: .semibold)])
+        let fontSize = layer.label.isEmpty ? 14 + width : max(8, layer.box.height * 0.6)
+        let sample = string.isEmpty ? L("Text", "文字") : string
+        let measured = (sample as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize, weight: .semibold)])
         let w = min(bounds.width, ceil(measured.width * 1.12 + 12))
         let h = min(bounds.height, ceil(measured.height * 1.35))
         let x = keyboardTextCenter.map { max(bounds.minX, ($0.x - w / 2).rounded()) } ?? layer.box.minX
         let y = keyboardTextCenter.map { max(bounds.minY, ($0.y - h / 2).rounded()) } ?? layer.box.minY
-        let box = CGRect(x: min(x, bounds.maxX - w), y: min(y, bounds.maxY - h),
-                         width: w, height: h)
-        layer = layer.resized(to: box)
+        let box = CGRect(x: min(x, bounds.maxX - w), y: min(y, bounds.maxY - h), width: w, height: h)
+        return (box, fontSize)
+    }
+
+    func cancelText(refocus: Bool = true) {
+        editingText = false
+        textLayer = nil
+        keyboardTextCenter = nil
+        text = ""
+        if refocus { focusCanvas() }
+        canvas?.syncTextField()
+    }
+
+    /// Apply the text being typed, if any. Output and tool changes call this first.
+    func commitText() {
+        guard editingText else { return }
+        if let typed = canvas?.typedText { text = typed }
+        finishText()
+    }
+
+    func finishText(refocus: Bool = true) {
+        defer { cancelText(refocus: refocus) }
+        guard let base = textLayer else { return }
+        let existing = markup.layers.first { $0.id == base.id }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            // Clearing a label's text removes the label.
+            if existing != nil {
+                edit { $0.layers.removeAll { $0.id == base.id } }
+                if selection == base.id { selection = nil }
+            }
+            return
+        }
+        guard let geometry = textGeometry(for: text) else { return }
+        var layer = existing ?? base
+        layer.ink = base.ink
+        layer.label = text
+        layer.points = base.points
+        layer = layer.resized(to: geometry.box)
         edit { $0.put(layer) }
         if keyboardTextCenter != nil { select(layer) }
         else { selection = layer.id }
@@ -332,8 +369,9 @@ final class EditingSession: ObservableObject {
     /// The canvas may still be showing a temporary mask or unresolved scan outlines.
     /// All output paths, including save-and-share, must use the same committed image.
     private func readyForOutput() -> Bool {
+        commitText()
         if editingText {
-            notify(L("Apply or cancel the text edit first.", "请先应用或取消文字修改。"))
+            notify(L("Press Return to apply the text or Esc to cancel.", "按回车应用文字，或按 Esc 取消。"))
         } else if hasMaskDraft {
             notify(L("Finish drawing the mask first.", "请先完成当前遮挡。"))
         } else if scanning {

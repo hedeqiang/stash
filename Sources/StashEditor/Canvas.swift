@@ -7,6 +7,7 @@ struct CanvasHost: NSViewRepresentable {
     func makeNSView(context: Context) -> MarkupCanvas { MarkupCanvas(session) }
     func updateNSView(_ nsView: MarkupCanvas, context: Context) {
         nsView.needsDisplay = true
+        nsView.syncTextField()
         nsView.window?.invalidateCursorRects(for: nsView)
         nsView.updateAccessibility()
     }
@@ -51,8 +52,19 @@ private extension CGRect {
     }
 }
 
+/// Keeps a single line of text vertically centred, both drawn and while editing.
+private final class CenteredTextCell: NSTextFieldCell {
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        let base = super.drawingRect(forBounds: rect)
+        guard let font else { return base }
+        let line = ceil(font.ascender - font.descender + font.leading)
+        let inset = max(0, (base.height - line) / 2)
+        return base.insetBy(dx: 0, dy: inset)
+    }
+}
+
 @MainActor
-final class MarkupCanvas: NSView {
+final class MarkupCanvas: NSView, NSTextFieldDelegate {
     private enum Drag {
         case pan(CGPoint, CGSize), draw(Layer), move(Layer, CGPoint), resize(Layer, Int)
     }
@@ -63,6 +75,28 @@ final class MarkupCanvas: NSView {
         didSet { session.hasMaskDraft = draft?.tool.isMask == true }
     }
     private var holdingSpace = false
+    private var endingTextEdit = false
+    private lazy var textField: NSTextField = {
+        let field = NSTextField(string: "")
+        field.cell = CenteredTextCell(textCell: "")
+        field.isEditable = true
+        field.isSelectable = true
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = true
+        field.focusRingType = .none
+        field.alignment = .center
+        field.usesSingleLineMode = true
+        field.lineBreakMode = .byClipping
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.wantsLayer = true
+        field.layer?.masksToBounds = true
+        field.delegate = self
+        field.setAccessibilityLabel(L("Annotation text", "标注文字"))
+        field.setAccessibilityHelp(L("Return applies, Escape cancels.", "按回车应用，按 Esc 取消。"))
+        return field
+    }()
     private var lastAccessibilityValue = ""
     private var viewport: Viewport {
         Viewport(session.renderer.composition, in: bounds, zoom: session.magnification, pan: session.pan)
@@ -117,6 +151,7 @@ final class MarkupCanvas: NSView {
         let view = viewport
         var current = session.markup
         if let draft, draft.tool != .crop { current.put(draft) }
+        if let editing = session.editingTextID { current.layers.removeAll { $0.id == editing } }
         c.saveGState()
         c.translateBy(x: view.origin.x, y: view.origin.y)
         c.scaleBy(x: view.scale, y: view.scale)
@@ -142,25 +177,107 @@ final class MarkupCanvas: NSView {
             }
             c.restoreGState()
         }
-        let layer = draft ?? (session.tool == .select ? session.selected : nil)
-        if let layer, layer.visible {
+        // The selection is what colours, widths, arrows and Delete act on, so it is
+        // always visible. Handles appear only where dragging them works: the Select tool.
+        if let layer = draft ?? (session.editingText ? nil : session.selected), layer.visible {
             let corners = layer.box.corners.map(view.point)
             let rect = CGRect(x: corners[0].x, y: corners[0].y,
                               width: corners[2].x - corners[0].x, height: corners[2].y - corners[0].y)
-            c.setLineWidth(1.5)
-            c.setStrokeColor(Ink.paints[0].color.cgColor)
-            c.setLineDash(phase: 0, lengths: [5, 3])
-            c.stroke(rect)
-            c.setLineDash(phase: 0, lengths: [])
-            c.setFillColor(CGColor(gray: 1, alpha: 1))
-            for p in corners {
-                c.addEllipse(in: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8))
-                c.drawPath(using: .fillStroke)
+            let handles = draft != nil || session.tool == .select
+            c.saveGState()
+            c.setLineWidth(handles ? 1.5 : 1)
+            c.setStrokeColor(Ink.paints[0].color.withAlphaComponent(handles ? 1 : 0.85).cgColor)
+            c.setLineDash(phase: 0, lengths: handles ? [5, 3] : [3, 3])
+            // Without handles, keep the outline clear of the layer's own stroke.
+            let stroke = layer.width * (layer.tool == .highlight ? 5 : 1) * view.scale / 2
+            let margin = layer.tool.isMask || layer.tool == .text || layer.tool == .counter ? 3 : stroke + 3
+            c.stroke(handles ? rect : rect.insetBy(dx: -margin, dy: -margin))
+            if handles {
+                c.setLineDash(phase: 0, lengths: [])
+                c.setFillColor(CGColor(gray: 1, alpha: 1))
+                for p in corners {
+                    c.addEllipse(in: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8))
+                    c.drawPath(using: .fillStroke)
+                }
             }
+            c.restoreGState()
         }
     }
 
     private func point(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
+
+    // MARK: Inline text
+
+    /// The field while text is being typed on the canvas.
+    var inlineTextField: NSTextField? { textField.superview === self ? textField : nil }
+    var typedText: String? { inlineTextField?.stringValue }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncTextField()
+    }
+
+    /// Show, move or remove the text field so it covers the label at the current zoom.
+    func syncTextField() {
+        guard session.editingText, let geometry = session.textGeometry(for: session.text) else {
+            // AppKit is still ending the edit. Remove the field once it has finished.
+            if textField.superview != nil && !endingTextEdit {
+                if textField.currentEditor() != nil { textField.abortEditing() }
+                textField.removeFromSuperview()
+            }
+            return
+        }
+        let view = viewport
+        let origin = view.point(geometry.box.origin)
+        let ink = session.editingTextInk
+        let font = NSFont.systemFont(ofSize: max(4, geometry.fontSize * view.scale), weight: .semibold)
+        textField.frame = CGRect(x: origin.x, y: origin.y, width: max(24, geometry.box.width * view.scale),
+                                 height: max(12, geometry.box.height * view.scale))
+        textField.layer?.cornerRadius = min(6, geometry.box.width / 2, geometry.box.height / 2) * view.scale
+        textField.backgroundColor = ink.color
+        textField.textColor = ink.contrasting
+        if textField.font != font {
+            textField.font = font
+            textField.placeholderAttributedString = NSAttributedString(string: L("Text", "文字"), attributes: [
+                .font: font, .foregroundColor: ink.contrasting.withAlphaComponent(0.55)
+            ])
+        }
+        (textField.currentEditor() as? NSTextView)?.insertionPointColor = ink.contrasting
+        if textField.superview !== self { addSubview(textField) }
+        if textField.currentEditor() == nil {
+            textField.stringValue = session.text
+            window?.makeFirstResponder(textField)
+            (textField.currentEditor() as? NSTextView)?.insertionPointColor = ink.contrasting
+        }
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        session.text = textField.stringValue
+        syncTextField()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertLineBreak(_:)):
+            guard !textView.hasMarkedText() else { return false }
+            session.commitText()
+        case #selector(NSResponder.cancelOperation(_:)):
+            session.cancelText()
+        default:
+            return false
+        }
+        return true
+    }
+
+    /// Clicking elsewhere or choosing a tool applies the text, as Return does.
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard session.editingText else { return }
+        endingTextEdit = true
+        session.text = textField.stringValue
+        session.finishText(refocus: false)
+        endingTextEdit = false
+        DispatchQueue.main.async { [weak self] in self?.syncTextField() }
+    }
 
     /// Keep the selected layer in view as it moves at high magnification.
     func revealSelection() {
@@ -262,6 +379,9 @@ final class MarkupCanvas: NSView {
             session.edit { $0.put(layer) }
             session.selection = layer.id
             if layer.tool == .crop { session.fit() }
+        } else if case .draw = drag {
+            // A click that draws nothing deselects, as it does with the Select tool.
+            session.selection = nil
         }
         draft = nil
         drag = nil
@@ -321,9 +441,9 @@ final class MarkupCanvas: NSView {
                 rect.size.height = max(1, rect.height + dy)
                 next = layer.resized(to: rect)
             }
+            // Nudging edits the visible selection in place and never changes the tool.
             if next.canPlace(in: viewport.crop) {
                 session.edit { $0.put(next) }
-                if session.tool != .select { session.select(next) }
                 revealSelection()
             }
         default:

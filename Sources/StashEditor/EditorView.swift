@@ -122,9 +122,6 @@ struct EditorView: View {
         .background(Palette.controls)
         .foregroundStyle(Palette.ink)
         .tint(Palette.action)
-        .onChange(of: session.editingText) { _, editing in
-            if editing { session.presentTextPrompt() }
-        }
     }
 
     private var separator: some View { Palette.outline.frame(width: 1, height: 20) }
@@ -141,10 +138,11 @@ struct EditorView: View {
             }
             .frame(height: 54).contentShape(Rectangle()).gesture(WindowDragGesture())
             ToolButton(symbol: "arrow.uturn.backward", title: L("Undo", "撤销") + " ⌘Z", action: session.undo)
-                .keyboardShortcut("z").disabled(!session.canUndo)
+                .keyboardShortcut("z").disabled(!session.canUndo || session.editingText)
             // Always present so the title bar does not shift when redo becomes available.
             ToolButton(symbol: "arrow.uturn.forward", title: L("Redo", "重做") + " ⇧⌘Z", action: session.redo)
-                .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!session.canRedo)
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(!session.canRedo || session.editingText)
             separator.padding(.horizontal, 6)
             ToolButton(symbol: "arrow.down.to.line", title: L("Export", "导出") + " ⇧⌘S", action: session.export)
                 .keyboardShortcut("s", modifiers: [.command, .shift]).disabled(session.exporting)
@@ -313,7 +311,7 @@ struct EditorView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(L("Keyboard shortcuts", "键盘快捷键") + "  ⌘/")
                     .help(L("Keyboard shortcuts", "键盘快捷键") + "  ⌘/")
-                    if session.tool == .select, let layer = session.selected {
+                    if let layer = session.selected, !session.editingText {
                         let box = layer.box.integral
                         Text(verbatim: "X \(Int(box.minX))   Y \(Int(box.minY))   ·   \(Int(box.width)) × \(Int(box.height)) px")
                             .monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)

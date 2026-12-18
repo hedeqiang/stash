@@ -473,6 +473,11 @@ private func press(_ window: NSWindow, _ code: Int, _ text: String, _ flags: NSE
 }
 
 @MainActor
+private func fieldEditor(_ window: NSWindow) throws -> NSTextView {
+    try #require(window.firstResponder as? NSTextView)
+}
+
+@MainActor
 @Test func keyboardTextInsertionReeditAndCancel() throws {
     _ = NSApplication.shared
     let session = EditingSession(image: try fixture()) { _, _ in Issue.record("Unsaved text was exported") }
@@ -487,38 +492,76 @@ private func press(_ window: NSWindow, _ code: Int, _ text: String, _ flags: NSE
     try press(window, kVK_Return, "\r")
     #expect(session.editingText)
     #expect(session.annotations.isEmpty)
-    #expect(!session.save())
-    // Verify the actual field without ordering its sheet on screen during CI.
-    let initial = session.makeTextPrompt()
-    #expect(initial.alert.window.initialFirstResponder === initial.field)
-    #expect(initial.field.stringValue.isEmpty)
-    session.text = "示例 X · 123"
-    session.finishText()
+    #expect(window.attachedSheet == nil)
+    let field = try #require(canvas.inlineTextField)
+    #expect(field.stringValue.isEmpty)
+    var editor = try fieldEditor(window)
+    #expect(editor.delegate === field)
+    // Letters that are also tool shortcuts are typed, not used to switch tools.
+    let letter = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                               timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                               characters: "a", charactersIgnoringModifiers: "a",
+                                               isARepeat: false, keyCode: UInt16(kVK_ANSI_A)))
+    #expect(!window.performKeyEquivalent(with: letter))
+    #expect(session.tool == .text)
+    editor.insertText("示例 X · 123", replacementRange: NSRange(location: NSNotFound, length: 0))
+    #expect(session.text == "示例 X · 123")
+    #expect(session.canUndo == false)
+    // The field covers the label it becomes, scaled with the canvas.
+    let view = Viewport(session.renderer.composition, in: canvas.bounds, zoom: session.magnification, pan: session.pan)
+    let geometry = try #require(session.textGeometry(for: session.text))
+    #expect(abs(field.frame.minX - view.point(geometry.box.origin).x) < 0.5)
+    #expect(abs(field.frame.width - geometry.box.width * view.scale) < 0.5)
+    #expect(abs((field.font?.pointSize ?? 0) - geometry.fontSize * view.scale) < 0.5)
+    editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
     let label = try #require(session.selected)
     #expect(label.tool == .text)
     #expect(label.ink == Ink.paints[2])
     #expect(label.width == 5)
     #expect(label.label == "示例 X · 123")
+    #expect(label.box == geometry.box)
     #expect(abs(label.box.midX - 128) <= 0.5)
     #expect(abs(label.box.midY - 64) <= 0.5)
     #expect(!session.editingText)
+    #expect(canvas.inlineTextField == nil)
     #expect(window.firstResponder === canvas)
+
+    // Return edits the selected label again. Escape keeps it unchanged.
     try press(window, kVK_Return, "\r")
     #expect(session.text == label.label)
-    let reopened = session.makeTextPrompt()
-    #expect(reopened.field !== initial.field)
-    #expect(reopened.field.stringValue == label.label)
-    #expect(reopened.alert.window.initialFirstResponder === reopened.field)
-    session.text = "Discard"
-    session.cancelText()
+    #expect(session.editingTextID == label.id)
+    #expect(canvas.inlineTextField?.stringValue == label.label)
+    editor = try fieldEditor(window)
+    editor.selectAll(nil)
+    editor.insertText("Discard", replacementRange: NSRange(location: NSNotFound, length: 0))
+    editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
     #expect(session.selected == label)
     #expect(session.text.isEmpty)
+    #expect(canvas.inlineTextField == nil)
+    #expect(window.firstResponder === canvas)
+
+    // Moving focus away applies the text, as clicking elsewhere on the canvas does.
     try press(window, kVK_Return, "\r")
-    session.text = "Updated"
-    session.finishText()
+    editor = try fieldEditor(window)
+    editor.selectAll(nil)
+    editor.insertText("Updated", replacementRange: NSRange(location: NSNotFound, length: 0))
+    window.makeFirstResponder(canvas)
+    #expect(!session.editingText)
     #expect(session.annotations.count == 1)
     #expect(session.selected?.id == label.id)
     #expect(session.selected?.label == "Updated")
+
+    // Clearing the text removes the label, as one undo step.
+    try press(window, kVK_Return, "\r")
+    editor = try fieldEditor(window)
+    editor.selectAll(nil)
+    editor.deleteBackward(nil)
+    editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+    #expect(session.annotations.isEmpty)
+    #expect(session.selection == nil)
+    session.undo()
+    #expect(session.annotations.map(\.label) == ["Updated"])
+
     try press(window, kVK_ANSI_M, "m")
     try press(window, kVK_Return, "\r")
     #expect(session.selected?.tool == .mosaic)
@@ -526,6 +569,66 @@ private func press(_ window: NSWindow, _ code: Int, _ text: String, _ flags: NSE
     try press(window, kVK_Return, "\r")
     #expect(session.selected?.tool == .blur)
     #expect(!window.isVisible)
+}
+
+@MainActor
+@Test func outputAppliesTextStillBeingTyped() throws {
+    _ = NSApplication.shared
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let session = EditingSession(image: try fixture()) { _, _ in }
+    let window = EditorController.makeWindow(for: session, size: CGSize(width: 900, height: 540))
+    defer { window.contentView = nil; window.close() }
+    window.contentView?.layoutSubtreeIfNeeded()
+    session.choose(.text)
+    session.add(at: CGPoint(x: 30, y: 30))
+    #expect(session.editingText)
+    try fieldEditor(window).insertText("Ship it", replacementRange: NSRange(location: NSNotFound, length: 0))
+    #expect(session.copy(to: board))
+    #expect(!session.editingText)
+    #expect(session.annotations.map(\.label) == ["Ship it"])
+    // Picking another tool also applies the text first.
+    session.add(at: CGPoint(x: 30, y: 80))
+    try fieldEditor(window).insertText("Second", replacementRange: NSRange(location: NSNotFound, length: 0))
+    session.choose(.arrow)
+    #expect(session.annotations.map(\.label) == ["Ship it", "Second"])
+    #expect(session.selection == nil)
+    #expect(session.tool == .arrow)
+}
+
+@MainActor
+@Test func drawnLayerStaysSelectedInItsTool() throws {
+    _ = NSApplication.shared
+    let session = EditingSession(image: try fixture()) { _, _ in }
+    let window = EditorController.makeWindow(for: session, size: CGSize(width: 900, height: 540))
+    defer { window.contentView = nil; window.close() }
+    let host = try #require(window.contentView)
+    host.layoutSubtreeIfNeeded()
+    let canvas = try #require(canvasIn(host))
+    let view = Viewport(session.renderer.composition, in: canvas.bounds, zoom: 0, pan: .zero)
+    func mouse(_ type: NSEvent.EventType, _ pixel: CGPoint) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(view.point(pixel), to: nil),
+                                        modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+    try press(window, kVK_ANSI_R, "r")
+    canvas.mouseDown(with: try mouse(.leftMouseDown, CGPoint(x: 20, y: 20)))
+    canvas.mouseDragged(with: try mouse(.leftMouseDragged, CGPoint(x: 80, y: 60)))
+    canvas.mouseUp(with: try mouse(.leftMouseUp, CGPoint(x: 80, y: 60)))
+    let drawn = try #require(session.selected)
+    #expect(drawn.tool == .rectangle)
+    #expect(session.tool == .rectangle)
+    try press(window, kVK_ANSI_2, "2")
+    try press(window, kVK_RightArrow, "\u{F703}")
+    #expect(session.selected?.ink == Ink.paints[1])
+    #expect(session.selected?.box.minX == drawn.box.minX + 1)
+    #expect(session.tool == .rectangle)
+    // A click that draws nothing clears the selection, so the next colour is not applied to it.
+    canvas.mouseDown(with: try mouse(.leftMouseDown, CGPoint(x: 150, y: 90)))
+    canvas.mouseUp(with: try mouse(.leftMouseUp, CGPoint(x: 150, y: 90)))
+    #expect(session.selection == nil)
+    #expect(session.tool == .rectangle)
+    #expect(session.annotations.count == 1)
 }
 
 @MainActor

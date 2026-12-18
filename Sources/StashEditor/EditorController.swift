@@ -89,56 +89,13 @@ public final class EditorController: NSObject, NSWindowDelegate {
     }
 }
 
-private final class AnnotationField: NSTextField, NSTextFieldDelegate {
-    weak var applyButton: NSButton?
-
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        guard commandSelector == #selector(NSResponder.insertNewline(_:)),
-              !textView.hasMarkedText(), let applyButton else { return false }
-        applyButton.performClick(nil)
-        return true
-    }
-}
-
-extension EditingSession {
-    /// SwiftUI's macOS alert text field can reopen empty despite a nonempty binding.
-    /// Give each request a fresh field whose initial value and keyboard focus are explicit.
-    func makeTextPrompt() -> (alert: NSAlert, field: NSTextField) {
-        let alert = NSAlert()
-        alert.messageText = L("Annotation text", "标注文字")
-        let apply = alert.addButton(withTitle: L("Apply", "应用"))
-        apply.keyEquivalent = "\r"
-        alert.addButton(withTitle: L("Cancel", "取消")).keyEquivalent = "\u{1b}"
-        let field = AnnotationField(string: text)
-        field.delegate = field
-        field.applyButton = apply
-        field.frame = CGRect(x: 0, y: 0, width: 300, height: 24)
-        field.placeholderString = L("Text", "文字")
-        field.setAccessibilityLabel(alert.messageText)
-        field.usesSingleLineMode = true
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-        return (alert, field)
-    }
-
-    func presentTextPrompt() {
-        guard let window, window.attachedSheet == nil, editingText else { return }
-        let (alert, field) = makeTextPrompt()
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard let self else { return }
-            if response == .alertFirstButtonReturn {
-                self.text = field.stringValue
-                self.finishText()
-            } else { self.cancelText() }
-        }
-        field.selectText(nil)
-    }
-}
-
 private final class EditorWindow: NSWindow {
     weak var session: EditingSession?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let editor = firstResponder as? NSTextView, attachedSheet == nil {
+            return performTextKeyEquivalent(event, in: editor)
+        }
         guard let session, attachedSheet == nil, !session.editingText, !(firstResponder is NSText),
               let key = event.charactersIgnoringModifiers?.lowercased() else {
             return super.performKeyEquivalent(with: event)
@@ -180,6 +137,27 @@ private final class EditorWindow: NSWindow {
         case "h" where event.modifierFlags.contains(.shift):
             guard let layer = session.selected else { return super.performKeyEquivalent(with: event) }
             session.toggleVisibility(layer)
+        default: return super.performKeyEquivalent(with: event)
+        }
+        return true
+    }
+
+    /// While typing on the canvas, letters must reach the field rather than the single-key
+    /// tool shortcuts, and the standard editing commands act on the text, not the image.
+    private func performTextKeyEquivalent(_ event: NSEvent, in editor: NSTextView) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard flags.contains(.command) || flags.contains(.control) else { return false }
+        guard !editor.hasMarkedText(), flags.subtracting(.shift) == .command,
+              let key = event.charactersIgnoringModifiers?.lowercased() else {
+            return super.performKeyEquivalent(with: event)
+        }
+        switch (key, flags.contains(.shift)) {
+        case ("a", false): editor.selectAll(nil)
+        case ("c", false): editor.copy(nil)
+        case ("v", false): editor.paste(nil)
+        case ("x", false): editor.cut(nil)
+        case ("z", false): editor.undoManager?.undo()
+        case ("z", true): editor.undoManager?.redo()
         default: return super.performKeyEquivalent(with: event)
         }
         return true
