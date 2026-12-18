@@ -5,6 +5,127 @@ import Testing
 @testable import StashCapture
 
 struct RecordingTests {
+    /// STASH_RECORDING_STRESS=1 [STASH_RECORDING_SECONDS=60] Scripts/test.sh --filter sustainedRecording
+    /// This measures the real-time writer with synthetic pixels, without a display or audio device.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["STASH_RECORDING_STRESS"] == "1"))
+    func sustainedRecording() async throws {
+        let value = ProcessInfo.processInfo.environment["STASH_RECORDING_SECONDS"] ?? "60"
+        let seconds = try #require(Int(value))
+        try #require((1...3600).contains(seconds))
+        let fps = 30
+        let expected = seconds * fps
+        let size = CGSize(width: 1920, height: 1080)
+        let clock = ContinuousClock()
+        let setup = clock.now
+        let encoder = try MovieEncoder(size: size, options: RecordingOptions(fps: fps)) { error in
+            Issue.record("Unexpected encoder failure: \(error)")
+        }
+        defer { try? FileManager.default.removeItem(at: encoder.file) }
+        let attributes: [String: Any] = [
+            kCVPixelBufferWidthKey as String: Int(size.width),
+            kCVPixelBufferHeightKey as String: Int(size.height),
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        var created: CVPixelBufferPool?
+        let status = CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &created)
+        try #require(status == kCVReturnSuccess)
+        let pool = try #require(created)
+        // Match LiveRecording's queueDepth, so the producer never waits for the writer.
+        let slots = DispatchSemaphore(value: 5)
+        let producer = DispatchQueue(label: "Stash.TestChart", qos: .userInitiated)
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: producer)
+        let start = clock.now
+        var submitted = 0
+        var full = 0
+        var firstSubmission: Duration?
+        var maxWakeDelay = Duration.zero
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            var index = 0
+            timer.setEventHandler {
+                let deadline = start + .nanoseconds(Int64(index) * 1_000_000_000 / Int64(fps))
+                maxWakeDelay = max(maxWakeDelay, deadline.duration(to: clock.now))
+                // Coalesced ticks represent missed frames. Never submit a burst to catch up.
+                index += max(0, Int(timer.data) - 1)
+                guard index < expected else {
+                    timer.cancel()
+                    done.resume()
+                    return
+                }
+                do {
+                    try autoreleasepool {
+                        let frame = try movingChart(pool, index: index)
+                        let timestamp = CMTime(value: Int64(index), timescale: Int32(fps))
+                        guard slots.wait(timeout: .now()) == .success else { full += 1; return }
+                        if firstSubmission == nil { firstSubmission = setup.duration(to: clock.now) }
+                        let write = DispatchWorkItem {
+                            encoder.acceptScreen(frame, at: timestamp)
+                            slots.signal()
+                        }
+                        encoder.queue.async(execute: write)
+                        submitted += 1
+                    }
+                    index += 1
+                } catch {
+                    timer.cancel()
+                    done.resume(throwing: error)
+                }
+            }
+            timer.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / fps), leeway: .nanoseconds(0))
+            timer.resume()
+        }
+        let elapsed = start.duration(to: clock.now)
+        let url = try await encoder.finish(at: .init(value: Int64(seconds), timescale: 1))
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try #require(tracks.first)
+        let duration = try await asset.load(.duration).seconds
+        let dimensions = try await track.load(.naturalSize)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        output.alwaysCopiesSampleData = false
+        reader.add(output)
+        try #require(reader.startReading())
+        var encoded = 0
+        while let sample = output.copyNextSampleBuffer() {
+            encoded += sample.numSamples
+        }
+        try #require(reader.status == .completed)
+        let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        let loss = Double(expected - encoded) / Double(expected)
+        let first = try #require(firstSubmission)
+        print("Setup \(setup.duration(to: start)), first frame from setup \(first), worst wake delay \(maxWakeDelay)")
+        print("1920×1080 @ \(fps) fps, elapsed \(elapsed), MP4 \(duration) s, \(bytes) bytes; "
+              + "expected \(expected), submitted \(submitted), encoded \(encoded), "
+              + "late \(expected - submitted - full), queue full \(full), "
+              + "encoder drops \(submitted - encoded), total loss \(loss * 100)%")
+        #expect(dimensions == size)
+        #expect(abs(duration - Double(seconds)) <= 1.0 / Double(fps))
+        #expect(encoded > 0 && encoded <= submitted)
+        #expect(loss < 0.01)
+    }
+
+    private func movingChart(_ pool: CVPixelBufferPool, index: Int) throws -> CVPixelBuffer {
+        var created: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &created) == kCVReturnSuccess, let pixel = created,
+              CVPixelBufferLockBaseAddress(pixel, []) == kCVReturnSuccess else { throw MovieEncoder.encodingError }
+        defer { CVPixelBufferUnlockBaseAddress(pixel, []) }
+        let format = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let data = CVPixelBufferGetBaseAddress(pixel),
+              let canvas = CGContext(data: data, width: 1920, height: 1080, bitsPerComponent: 8,
+                                     bytesPerRow: CVPixelBufferGetBytesPerRow(pixel),
+                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: format)
+        else { throw MovieEncoder.encodingError }
+        canvas.setFillColor(gray: 0.12, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        for bar in 0..<44 {
+            let height = 515 + sin(Double(index) / 15 + Double(bar) / 6) * 425
+            canvas.setFillColor(red: 0.8, green: Double(bar) / 60, blue: 0.25, alpha: 1)
+            canvas.fill(CGRect(x: 80 + bar * 40, y: 48, width: 32, height: Int(height)))
+        }
+        return pixel
+    }
+
     @Test func pauseUsesOneTimeline() {
         func t(_ value: Int64) -> CMTime { CMTime(value: value, timescale: 1) }
         var clock = RecordingClock()
