@@ -130,7 +130,8 @@ struct ServiceEditor: View {
                 if operation != nil {
                     Button(localized("Cancel", "取消")) { operation?.cancel() }.buttonStyle(ServiceButton())
                 } else {
-                    Button(localized("Test", "测试")) { testConnection() }.buttonStyle(ServiceButton()).disabled(!valid || !hasModel)
+                    Button(localized("Test", "测试")) { testConnection() }.buttonStyle(ServiceButton())
+                        .disabled(!hasModel || catalog.loading || (try? draft.endpoint()) == nil)
                     if changed {
                         Button(localized("Save", "保存")) { requestSave(asDefault: false) }
                             .buttonStyle(ServiceButton(prominent: true)).disabled(!valid)
@@ -264,6 +265,10 @@ struct ServiceEditor: View {
     }
 
     private var modelHint: String {
+        if catalog.testRejectedKey && newKey != nil {
+            return localized("The service rejected this key. Check the key and model, then test again.",
+                             "服务拒绝了此密钥，请检查密钥和模型后重新测试。")
+        }
         if allowAlias { return localized("Use the alias supplied by this gateway.", "填写此网关提供的模型别名。") }
         if let problem = catalog.problem {
             if draft.id == "ollama", draft.isLocal && problem == .connection {
@@ -372,9 +377,11 @@ struct ServiceEditor: View {
                 let engine = ModelEngine(service: draft, key: key)
                 try await engine.translate(TranslationRequest(text: "Hello", source: "en", target: "zh-Hans")) { _ in }
                 try Task.checkCancellation()
+                catalog.recordTest(error: nil)
                 status = localized("Connected", "连接成功")
             } catch {
                 guard !Task.isCancelled else { return }
+                catalog.recordTest(error: error)
                 failed = true
                 status = (error as? TranslationFailure)?.localizedDescription ?? localized("Could not connect. Check the URL.", "无法连接，请检查地址。")
             }
@@ -423,6 +430,8 @@ final class ModelCatalog {
     private(set) var names: [String] = []
     private(set) var problem: Problem?
     private(set) var loading = false
+    private var listRejection: Problem?
+    private(set) var testRejectedKey = false
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var account: String?
@@ -433,10 +442,16 @@ final class ModelCatalog {
         return preset.id != "ollama" && preset.keyAccount == service.keyAccount
     }
 
+    // A gateway may serve a public model list but require credentials for chat.
+    func recordTest(error: Error?) {
+        guard let error else { testRejectedKey = false; return }
+        if [.key, .access].contains(Problem(error)) { testRejectedKey = true }
+    }
+
     func canSave(_ service: ModelService, newKey: String?) -> Bool {
         guard !loading else { return false }
         if newKey == "" { return true } // Explicit removal also disables a service that requires a key.
-        if newKey != nil, problem == .key || problem == .access { return false }
+        if newKey != nil, listRejection != nil || testRejectedKey { return false }
         let hasModel = !service.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return hasModel || (!service.enabled && newKey == nil)
     }
@@ -446,12 +461,15 @@ final class ModelCatalog {
         task = nil
         generation = UUID()
         loading = false
+        if let listRejection { problem = listRejection }
     }
 
     func reset() {
         cancel()
         account = nil
         keyDigest = nil
+        listRejection = nil
+        testRejectedKey = false
         names = []
         problem = nil
     }
@@ -481,6 +499,7 @@ final class ModelCatalog {
                 try Task.checkCancellation()
                 guard !result.isEmpty else { throw TranslationFailure.missingModel }
                 guard let self, generation == token else { return }
+                listRejection = nil
                 names = result
                 loading = false
                 task = nil
@@ -490,6 +509,9 @@ final class ModelCatalog {
                 let failure = Problem(error)
                 switch failure {
                 case .offline, .connection, .rateLimit: break
+                case .key, .access:
+                    listRejection = failure
+                    names = []
                 default: names = []
                 }
                 problem = failure

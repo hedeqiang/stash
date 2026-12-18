@@ -181,5 +181,23 @@ struct ModelPickerTests {
             #expect(!catalog.canSave(service, newKey: "replacement"))
             #expect(catalog.canSave(service, newKey: ""))
         }
+        let list: ModelCatalog.Loader = { _, _ in ["alpha"] }
+        catalog.load(service, key: "replacement", loader: list)
+        catalog.cancel()
+        #expect(!catalog.canSave(service, newKey: "replacement"))
+        #expect(catalog.problem == .access)
+        catalog.recordTest(error: TranslationFailure.http(401))
+        catalog.load(service, key: "replacement", loader: list)
+        try await ready(catalog)
+        #expect(catalog.names == ["alpha"])
+        #expect(!catalog.canSave(service, newKey: "replacement"))
+        catalog.recordTest(error: URLError(.timedOut))
+        #expect(!catalog.canSave(service, newKey: "replacement"))
+        catalog.recordTest(error: nil)
+        #expect(catalog.canSave(service, newKey: "replacement"))
+        catalog.recordTest(error: TranslationFailure.http(403))
+        catalog.load(service, key: "other", loader: list)
+        try await ready(catalog)
+        #expect(catalog.canSave(service, newKey: "other"))
     }
 }
