@@ -603,6 +603,10 @@ struct Shelf: View {
                             hint("Space", L("Quick Look", "预览"))
                             hint("⌘ 1–9", model.transfer.quick)
                             if selected.kind.isPicture { hint("⌘ E", L("annotate capture", "标注截图")) }
+                            if selected.kind == .link {
+                                WebPreviewButton(item: selected, previews: model.store.linkPreviews, inShelf: true)
+                                    .buttonStyle(.plain)
+                            }
                         }
                     }.fixedSize()
                     HStack(spacing: 14) {

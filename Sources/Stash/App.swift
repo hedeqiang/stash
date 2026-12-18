@@ -358,6 +358,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func defaultsValueOff(_ key: String) -> Bool { defaults.object(forKey: key) as? Bool == false }
 
+    private func requestWebPreview(_ item: Entry?, event: NSEvent) -> Bool {
+        guard let item, item.kind == .link, store.linkPreviews.canRequest(item) else { return false }
+        if !event.isARepeat { store.linkPreviews.request(item, manual: true) }
+        return true
+    }
+
     func key(_ event: NSEvent) -> Bool {
         if panels.statusMenu.showing { return panels.statusMenu.key(event) }
         if settingsWindow?.isKeyWindow == true && shortcuts.capture(event) { return true }
@@ -378,6 +384,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else if code == 8 && modifiers == .command {
                 guard !panels.previewHasSelection else { return false }
                 handle(.copy, item: review.item)
+            } else if code == 15 && modifiers == .command {
+                return requestWebPreview(review.item, event: event)
             } else if (code == 36 || code == 76) && (modifiers.isEmpty || modifiers == .option) {
                 guard !event.isARepeat else { return true }
                 handle(modifiers == .option ? .plain : .paste, item: review.item, consumeQueue: false)
@@ -398,6 +406,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if flags.contains(.command) {
             guard modifiers == .command else { return false }
+            if code == 15 && !editing { return requestWebPreview(model.selected, event: event) }
             if let n = Int(event.charactersIgnoringModifiers ?? ""), (1...9).contains(n), n <= model.items.count {
                 guard !event.isARepeat else { return true }
                 handle(.paste, item: model.items[n - 1]); return true

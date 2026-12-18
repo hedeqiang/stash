@@ -280,12 +280,12 @@ struct WebTitle: View {
     }
 }
 
-struct WebActions: View {
+struct WebPreviewButton: View {
     let item: Entry
     @ObservedObject var previews: LinkPreviews
-    var inline = false
+    var inShelf = false
 
-    @ViewBuilder private var load: some View {
+    @ViewBuilder var body: some View {
         if previews.canRequest(item) {
             let state = previews.state(for: item)
             let title = switch state {
@@ -295,17 +295,32 @@ struct WebActions: View {
             case nil: L("Load web preview", "联网加载预览")
             }
             let busy = if case .loading = state { true } else { false }
-            Button(title) { previews.request(item, manual: true) }
-                .disabled(busy)
-                .help(L("Visit this page and its image hosts to get a title and cover.", "访问该网页和图片来源，获取标题和封面。"))
+            Button { previews.request(item, manual: true) } label: {
+                if inShelf {
+                    HStack(spacing: 4) {
+                        Text("⌘ R").fontWeight(.semibold).foregroundStyle(Ink.text)
+                        Text(title).foregroundStyle(Ink.rgb(0x9FBBFA))
+                    }.fixedSize()
+                } else { Text(title) }
+            }
+            .disabled(busy)
+            .accessibilityLabel(title)
+            .help(L("⌘R · Visit this page and its image hosts to get a title and cover.",
+                    "⌘R · 访问该网页和图片来源，获取标题和封面。"))
         }
     }
+}
+
+struct WebActions: View {
+    let item: Entry
+    @ObservedObject var previews: LinkPreviews
+    var inline = false
 
     @ViewBuilder var body: some View {
         if previews.connected, let url = item.webURL, url.user == nil, url.password == nil {
             if inline {
                 HStack(spacing: 12) {
-                    load
+                    WebPreviewButton(item: item, previews: previews)
                     Button(L("Open in browser", "浏览器打开")) { NSWorkspace.shared.open(url) }
                 }.buttonStyle(.link).foregroundStyle(Ink.rgb(0x9FBBFA)).font(.system(size: 12, weight: .medium))
                 if case .failed = previews.state(for: item) {
@@ -315,7 +330,7 @@ struct WebActions: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } else {
-                load
+                WebPreviewButton(item: item, previews: previews)
                 Button(L("Open in browser", "浏览器打开")) { NSWorkspace.shared.open(url) }
             }
         }

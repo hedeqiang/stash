@@ -98,6 +98,17 @@ struct PanelTests {
         text.setSelectedRange(NSRange(location: 0, length: 5))
         panel.textResponder = text
         let stamp = board.changeCount
+        let defaults = try #require(UserDefaults(suiteName: root.lastPathComponent))
+        defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
+        let previews = app.store.linkPreviews
+        previews.connect(defaults) { _ in LinkMetadata(title: "Displayed") }
+        #expect(try key(15, .command, text: "r"))
+        guard case .loading = previews.state(for: shown) else {
+            Issue.record("Preview refresh did not target the displayed URL")
+            return
+        }
+        #expect(previews.state(for: selected) == nil && previews.state(for: queued) == nil)
+        previews.clear()
         #expect(try key(36, repeated: true))
         #expect(try key(76, .option, repeated: true))
         // Pass through to the native text responder without actually invoking system Copy.

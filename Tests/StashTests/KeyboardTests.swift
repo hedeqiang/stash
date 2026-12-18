@@ -270,6 +270,36 @@ struct KeyboardTests {
         #expect(try f.app.store.list().allSatisfy { $0.pastes == 0 })
     }
 
+    @Test func webPreviewShortcutOnlyVisitsTheSelectedLinkOnAnExplicitPress() async throws {
+        let f = try Fixture()
+        defer { f.close() }
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let app = f.app
+        let model = try #require(app.model)
+        let link = try #require(model.items.first { $0.kind == .link })
+        let first = model.items[0]
+        model.enqueue(first)
+        let previews = app.store.linkPreviews
+        var urls = [URL]()
+        previews.connect(defaults) { url in
+            urls.append(url)
+            return LinkMetadata(title: "Requested title")
+        }
+        let stamp = app.clipboard.board.changeCount
+        #expect(try !f.key(kVK_ANSI_R, .command, text: "r"))
+        model.selection = link.id
+        #expect(try !f.key(kVK_ANSI_R, [.command, .shift], text: "R"))
+        #expect(try f.key(kVK_ANSI_R, .command, text: "r", repeated: true))
+        #expect(!previews.automatic && previews.state(for: link) == nil)
+        #expect(try f.key(kVK_ANSI_R, .command, text: "r"))
+        for _ in 0..<100 where previews.metadata(for: link) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(urls == [link.webURL])
+        #expect(previews.metadata(for: link)?.title == "Requested title")
+        #expect(app.clipboard.board.changeCount == stamp && model.queue == [first.id])
+    }
+
     @Test func unavailableFilesKeepTheEntireQueueAndClipboardIntact() throws {
         let f = try Fixture()
         defer { f.close() }
