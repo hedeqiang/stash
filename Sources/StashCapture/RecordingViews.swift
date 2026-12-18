@@ -61,9 +61,11 @@ struct RecordingSetup: View {
                     Toggle(local("Camera overlay", "摄像头画中画"), isOn: $session.options.camera)
                 }
             }.toggleStyle(RecordingSwitch())
-            if session.options.shortcuts && session.permission != .accessibility {
-                Text(local("Shortcut badges require Accessibility. Only modifier combinations are shown.",
-                           "显示快捷键需要辅助功能权限。仅显示组合按键。"))
+            // macOS 15 can retain the panel's initial height. Explain the
+            // permission before the user turns it on and keep the footer still.
+            if session.permission != .accessibility {
+                Text(local("Shortcut overlays require Accessibility. Only key combinations appear.",
+                           "「显示快捷键」需要辅助功能权限，录制时仅显示组合按键。"))
                     .font(.callout).foregroundStyle(Color.captureSecondary).fixedSize(horizontal: false, vertical: true)
             }
             if let warning = session.warning {

@@ -421,10 +421,13 @@ struct RecordingSetupPreview {
                 .write(to: root.appendingPathComponent(name + ".png"))
         }
         if name == "Setup" {
-            session.options.shortcuts = true
-            try await Task.sleep(for: .milliseconds(45))
-            host.layoutSubtreeIfNeeded()
-            #expect(host.bounds.height + 1 >= host.fittingSize.height)
+            for enabled in [true, false] {
+                session.options.shortcuts = enabled
+                try await Task.sleep(for: .milliseconds(45))
+                host.layoutSubtreeIfNeeded()
+                #expect(abs(host.fittingSize.height - size.height) <= 1)
+                #expect(host.bounds.height + 1 >= host.fittingSize.height)
+            }
         }
     }
 }
