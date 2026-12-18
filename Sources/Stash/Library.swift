@@ -134,8 +134,9 @@ struct Library: View {
                         Spacer(minLength: 0)
                         Image(systemName: "gearshape")
                     }
-                    Ink.line.frame(height: 2)
-                    Text(usage + L(" on this Mac", " · 本机存储")).foregroundStyle(Ink.muted)
+                    if !usage.isEmpty {
+                        Text(usage + L(" on this Mac", " · 本机存储")).foregroundStyle(Ink.muted)
+                    }
                 }.font(.system(size: 12)).padding(12).background(Ink.card, in: RoundedRectangle(cornerRadius: 9))
                     .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Ink.line))
             }.buttonStyle(.plain).help(Action.settings.label)
@@ -209,7 +210,7 @@ struct Library: View {
                     grid ? Self.columns(for: geometry.size.width) : 1
                 } action: { count in model.libraryColumns = count }
                 .padding(22).id("libraryTop")
-            }.overlay { if model.items.isEmpty { ContentUnavailableView(L("No items", "暂无条目"), systemImage: "tray") } }
+            }.overlay { if model.items.isEmpty { LibraryEmpty(model: model, title: name(model.filter)) } }
                 .onChange(of: model.scrollTarget) { old, target in
                     if old.page != target.page { proxy.scrollTo("libraryTop", anchor: .top) }
                     else if let id = target.selection { proxy.scrollTo(id) }
@@ -238,7 +239,7 @@ struct Library: View {
                     else { Text(entry.displayTitle).help(entry.displayTitle) }
                 }.lineLimit(entry.kind == .link ? 2 : 1).fontWeight(.medium).truncationMode(entry.kind == .file ? .middle : .tail)
                 HStack(spacing: 0) {
-                    Text(entry.kind.title).foregroundStyle(entry.kind.tint).fixedSize()
+                    Text(entry.kindLabel).foregroundStyle(entry.kind.tint).fixedSize()
                     Text(" · " + (entry.webURL?.host ?? entry.source)).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
                 }.font(.system(size: 12))
             }
@@ -257,9 +258,104 @@ struct Library: View {
     }
 }
 
+/// The Library's empty center: a search, a pinboard, a type or the whole history.
+struct LibraryEmpty: View {
+    @ObservedObject var model: Browser
+    let title: String
+
+    var body: some View {
+        ContentUnavailableView {
+            if !model.query.isEmpty {
+                Label(L("No matches", "未找到结果"), systemImage: "magnifyingglass")
+            } else if case .board = model.filter {
+                Label(L("Nothing on this pinboard yet", "这个固定板还是空的"), systemImage: "pin")
+            } else if model.filter == .all {
+                Label(L("Your Library is empty", "资料库还是空的"), systemImage: "tray")
+            } else {
+                Label(L("Nothing in ", "暂无") + title, systemImage: "line.3.horizontal.decrease.circle")
+            }
+        } description: {
+            Group {
+                if !model.query.isEmpty {
+                    Text(L("Try a different search or filter.", "试试其他关键词或筛选条件。"))
+                } else if case .board = model.filter {
+                    Text(L("Captures and copies you add to this board show up here.", "添加到这个固定板的截图和复制内容会显示在这里。"))
+                } else if model.filter == .all {
+                    Text(L("Copy something or take a screenshot.", "复制内容或截取屏幕后会显示在这里。"))
+                } else {
+                    Text(L("Nothing matches this filter yet.", "目前没有符合此筛选的条目。"))
+                }
+            }.foregroundStyle(Ink.muted)
+        } actions: {
+            if !model.query.isEmpty {
+                Button(L("Clear search", "清除搜索")) { model.query = "" }
+                    .buttonStyle(.plain).foregroundStyle(Ink.orange)
+            } else if case .smart(let rule) = model.filter {
+                Button(L("Edit filter…", "编辑筛选…")) { model.editingFilter = rule }
+                    .buttonStyle(.plain).foregroundStyle(Ink.orange)
+            } else if model.filter != .all {
+                Button(L("Show all items", "显示所有条目")) { model.filter = .all }
+                    .buttonStyle(.plain).foregroundStyle(Ink.orange)
+            }
+        }
+    }
+}
+
 struct Detail: View {
     @ObservedObject var model: Browser
     let item: Entry
+
+    static func pasted(_ count: Int) -> String {
+        switch count {
+        case 0: L("Never", "从未")
+        case 1: L("Once", "1 次")
+        default: "\(count)" + L(" times", " 次")
+        }
+    }
+
+    /// The text block under the details, labeled by what the item holds.
+    static func content(_ item: Entry) -> [(title: String, text: String, mono: Bool)] {
+        let limit = 4000
+        func clip(_ text: String) -> String { text.count > limit ? String(text.prefix(limit)) + "…" : text }
+        switch item.kind {
+        case .text, .rich: return [(L("Full text", "全文"), clip(item.text), false)]
+        case .code: return [(L("Snippet", "代码片段"), clip(item.text), true)]
+        case .file:
+            let many = item.text.contains(where: \.isNewline)
+            return [(many ? L("Paths", "路径") : L("Path", "路径"), clip(item.text), true)]
+        case .color:
+            guard let formats = colorFormats(item.text) else { return [] }
+            return [(L("Formats", "格式"), formats, true)]
+        case .translation:
+            return [(L("Original", "原文"), clip(item.original), false), (L("Translation", "译文"), clip(item.text), false)]
+                .filter { !$0.1.isEmpty }
+        case .screenshot, .image:
+            return item.ocr.isEmpty ? [] : [(L("Text found in image", "识别出的文字"), clip(item.ocr), false)]
+        case .link, .recording: return []
+        }
+    }
+
+    static func colorFormats(_ hex: String) -> String? {
+        guard let c = ClipboardColor(hex: hex) else { return nil }
+        let r = Double(c.red) / 255, g = Double(c.green) / 255, b = Double(c.blue) / 255
+        let high = max(r, g, b), low = min(r, g, b), lightness = (high + low) / 2
+        var hue = 0.0, saturation = 0.0
+        if high > low {
+            let delta = high - low
+            saturation = delta / (1 - abs(2 * lightness - 1))
+            switch high {
+            case r: hue = 60 * ((g - b) / delta).truncatingRemainder(dividingBy: 6)
+            case g: hue = 60 * ((b - r) / delta + 2)
+            default: hue = 60 * ((r - g) / delta + 4)
+            }
+            if hue < 0 { hue += 360 }
+        }
+        let alpha = c.alpha == 255 ? "" : String(format: " · %d%%", Int((Double(c.alpha) / 255 * 100).rounded()))
+        return hex.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            + "\nrgb(\(c.red), \(c.green), \(c.blue))"
+            + "\nhsl(\(Int(hue.rounded()) % 360), \(Int((saturation * 100).rounded()))%, \(Int((lightness * 100).rounded()))%)" + alpha
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             ScrollView {
@@ -271,7 +367,7 @@ struct Detail: View {
                         } else {
                             EntryPreview(item: item, store: model.store, compact: true).frame(height: 168)
                         }
-                    }.buttonStyle(.plain).accessibilityLabel(Action.preview.label)
+                    }.buttonStyle(.plain).accessibilityLabel(Action.preview.label).help(Symbol.help(Action.preview.label, "Space"))
                     if item.kind == .link {
                         WebDescription(item: item, previews: model.store.linkPreviews)
                         WebActions(item: item, previews: model.store.linkPreviews, inline: true)
@@ -280,31 +376,20 @@ struct Detail: View {
                         Text(item.displayTitle).font(.system(size: 15, weight: .semibold)).lineLimit(3).textSelection(.enabled)
                     }
                     Grid(alignment: .leading, horizontalSpacing: 25, verticalSpacing: 8) {
-                        line(L("Type", "类型"), item.kind.title)
+                        line(L("Type", "类型"), item.kindLabel)
                         line(L("Source", "来源"), item.source)
                         if item.kind != .link, !item.subtitle.isEmpty { line(L("Details", "详情"), item.subtitle) }
                         line(L("Added", "添加时间"), Library.dayName(item.date) + ", " + item.date.formatted(date: .omitted, time: .shortened))
-                        line(L("Pasted", "粘贴次数"), "\(item.pastes)" + L(item.pastes == 1 ? " time" : " times", " 次"))
+                        line(model.transfer == .paste ? L("Pasted", "粘贴次数") : L("Copied", "复制次数"), Self.pasted(item.pastes))
                     }.font(.system(size: 12))
-                    if !item.boards.isEmpty {
-                        ScrollView(.horizontal) {
-                            HStack(spacing: 6) {
-                                ForEach(model.boards.filter { item.boards.contains($0.id) }) { board in
-                                    Button { model.filter = .board(board.id) } label: {
-                                        HStack(spacing: 6) {
-                                            Circle().fill(Ink.dots[board.color % Ink.dots.count]).frame(width: 7)
-                                            Text(board.name).lineLimit(1).frame(maxWidth: 177)
-                                        }.font(.system(size: 12)).padding(.horizontal, 10).frame(height: 26)
-                                            .background(Ink.card, in: Capsule()).overlay(Capsule().strokeBorder(Ink.line))
-                                    }.buttonStyle(.plain).help(board.name)
-                                }
-                            }
-                        }.scrollIndicators(.hidden)
-                    }
-                    if !item.ocr.isEmpty {
+                    boards
+                    ForEach(Array(Self.content(item).enumerated()), id: \.offset) { _, block in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(L("Text found in image", "识别出的文字").uppercased()).font(.system(size: 11, weight: .semibold)).tracking(0.6).foregroundStyle(Ink.muted)
-                            Text(item.ocr).font(.system(size: 12)).lineSpacing(3).textSelection(.enabled)
+                            Text(block.title.uppercased()).font(.system(size: 11, weight: .semibold)).tracking(0.6).foregroundStyle(Ink.muted)
+                                .accessibilityAddTraits(.isHeader)
+                            Text(block.text).font(block.mono ? .system(size: 12, design: .monospaced) : .system(size: 12))
+                                .lineSpacing(3).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }.padding(11).frame(maxWidth: .infinity, alignment: .leading)
                             .background(Ink.card, in: RoundedRectangle(cornerRadius: 8))
                             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.line))
@@ -312,40 +397,75 @@ struct Detail: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             if model.multi.count > 1 { Text(L("Selected", "已选") + " · \(model.multi.count)").foregroundStyle(Ink.orange) }
-            HStack(spacing: 0) {
-                Symbol("square.on.square", L("Copy", "复制")) { model.act(.copy, item) }
-                if item.kind.isPicture {
-                    Spacer(minLength: 0)
-                    Symbol("pencil", Action.edit.label) { model.act(.edit, item) }
-                }
-                if item.kind != .recording && item.kind != .file {
-                    Spacer(minLength: 0)
-                    Symbol("character.bubble", Action.input.label) { model.act(.translate, item) }
-                }
-                Spacer(minLength: 0)
-                Symbol(item.favorite ? "star.fill" : "star", L("Favorite", "收藏")) { model.modify(item) { $0.favorite.toggle() } }
-                if item.kind.isPicture {
-                    Spacer(minLength: 0)
-                    Symbol("pin", Action.pin.label) { model.act(.pin, item) }
-                }
-                Spacer(minLength: 0)
-                Menu {
-                    if !item.source.isEmpty {
-                        Button(L("Filter by source…", "按来源筛选…")) { model.startFilter(source: item.source) }
-                        Divider()
-                    }
-                    ItemMenu(model: model, item: item)
-                } label: { Image(systemName: "ellipsis.circle") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 23).accessibilityLabel(L("More", "更多"))
-                Spacer(minLength: 0)
-                Symbol("trash", L("Delete", "删除")) { model.act(.delete, item) }.foregroundStyle(Ink.adaptive(0xF18D7E, 0xA62E2A))
-            }.padding(5).background(Ink.card, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.line))
+            toolbar
             Button { model.act(.paste, item) } label: {
                 Text(model.transfer.title() + "  ↩").frame(maxWidth: .infinity)
             }.buttonStyle(Primary(height: 34))
         }.padding(20)
     }
+
+    @ViewBuilder private var boards: some View {
+        let chosen = model.boards.filter { item.boards.contains($0.id) }
+        if chosen.isEmpty {
+            Text(L("Not on a pinboard", "未加入固定板")).font(.system(size: 12)).foregroundStyle(Ink.muted)
+        } else {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(chosen) { board in
+                        Button { model.filter = .board(board.id) } label: {
+                            HStack(spacing: 6) {
+                                Circle().fill(Ink.dots[board.color % Ink.dots.count]).frame(width: 7)
+                                Text(board.name).lineLimit(1).frame(maxWidth: 177)
+                            }.font(.system(size: 12)).padding(.horizontal, 10).frame(height: 26)
+                                .background(Ink.card, in: Capsule()).overlay(Capsule().strokeBorder(Ink.line))
+                        }.buttonStyle(.plain).help(board.name)
+                    }
+                }
+            }.scrollIndicators(.hidden)
+        }
+    }
+
+    private var toolbar: some View {
+        let favoriteLabel = item.favorite ? L("Remove from Favorites", "取消收藏") : L("Add to Favorites", "加入收藏")
+        return HStack(spacing: 0) {
+            Symbol("square.on.square", L("Copy", "复制"), size: 32, shortcut: "⌘C") { model.act(.copy, item) }
+            if item.kind.isPicture {
+                Spacer(minLength: 0)
+                Symbol(Action.edit.icon, Action.edit.label, size: 32, shortcut: "⌘E") { model.act(.edit, item) }
+            }
+            if item.kind != .recording && item.kind != .file {
+                Spacer(minLength: 0)
+                Symbol("character.bubble", L("Translate", "翻译"), size: 32) { model.act(.translate, item) }
+            }
+            Spacer(minLength: 0)
+            Symbol(item.favorite ? "star.fill" : "star", favoriteLabel, tint: item.favorite ? Ink.favorite : nil,
+                   size: 32, shortcut: "⌘D") { model.modify(item) { $0.favorite.toggle() } }
+                .accessibilityAddTraits(item.favorite ? .isSelected : [])
+            Spacer(minLength: 0)
+            Menu { PinboardChoices(model: model, item: item) } label: { Image(systemName: "pin") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 32, height: 32)
+                .accessibilityLabel(L("Add to pinboard", "加入固定板")).help(L("Add to pinboard", "加入固定板"))
+            if item.kind.isPicture {
+                Spacer(minLength: 0)
+                Symbol(Action.pin.icon, Action.pin.label, size: 32, shortcut: model.shortcutLabel(.pin)) { model.act(.pin, item) }
+            }
+            Spacer(minLength: 0)
+            Menu {
+                if !item.source.isEmpty {
+                    Button(L("Filter by source…", "按来源筛选…")) { model.startFilter(source: item.source) }
+                    Divider()
+                }
+                ItemMenu(model: model, item: item)
+            } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 32, height: 32).accessibilityLabel(L("More", "更多"))
+                .help(L("More", "更多"))
+            Spacer(minLength: 0)
+            Symbol("trash", L("Delete…", "删除…"), tint: Ink.destructive, size: 32, shortcut: "⌘⌫") { model.act(.delete, item) }
+        }.padding(3).background(Ink.card, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Ink.line))
+            .accessibilityElement(children: .contain).accessibilityLabel(L("Item actions", "条目操作"))
+    }
+
     func line(_ title: String, _ value: String) -> some View {
         GridRow { Text(title).foregroundStyle(Ink.muted).frame(minWidth: 70, alignment: .leading); Text(value).lineLimit(2).textSelection(.enabled).help(value) }
     }

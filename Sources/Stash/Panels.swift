@@ -350,7 +350,7 @@ struct QuickActions: View {
                 action("square.on.square", L("Copy", "复制"), .copy)
                 action("arrow.down.to.line", L("Save", "保存"), .save)
                 action("pencil", Action.edit.label, .edit)
-                action("pin", Action.pin.label, .pin)
+                action(Action.pin.icon, Action.pin.label, .pin)
                 action("text.alignleft", Action.text.label, .ocr)
                 action("character.bubble", Action.translate.label, .translate)
             }
@@ -553,7 +553,7 @@ struct StatusSheet: View {
                 Group {
                     if icons, let action {
                         if action == .text { Text("T").font(.system(size: 15, weight: .medium)) }
-                        else { Image(systemName: action == .selection ? "character.bubble" : action.icon) }
+                        else { Image(systemName: action.icon) }
                     } else if action == .skip && choices.skip { Image(systemName: "checkmark") }
                     else { Color.clear }
                 }.frame(width: 18, height: 18).foregroundStyle(Ink.text.opacity(0.88))

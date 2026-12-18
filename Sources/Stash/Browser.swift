@@ -38,7 +38,7 @@ enum Action: String, CaseIterable {
         case .record: "record.circle"
         case .text: "text.viewfinder"
         case .translate: "character.bubble"
-        case .selection: "selection.pin.in.out"
+        case .selection: "text.cursor"
         case .input: "keyboard"
         case .library: "square.grid.2x2"
         case .pause: "pause.circle"
@@ -46,7 +46,7 @@ enum Action: String, CaseIterable {
         case .settings: "slider.horizontal.3"
         case .edit: "pencil"
         case .preview: "eye"
-        case .pin: "pin"
+        case .pin: "pip"
         case .pasteNext: "list.number"
         }
     }

@@ -346,3 +346,19 @@ import Testing
     #expect(Entry(kind: .file, text: "/tmp/a.pdf\n/tmp/b.pdf", source: "Finder").kindLabel == Kind.file.title)
     #expect(Entry(kind: .text, text: "x", source: "Notes").kindLabel == Kind.text.title)
 }
+
+@MainActor @Test func inspectorDescribesUsageAndShowsContentByType() throws {
+    #expect(Detail.pasted(0) == L("Never", "从未") && Detail.pasted(1) == L("Once", "1 次"))
+    #expect(Detail.pasted(5) == "5" + L(" times", " 次"))
+    #expect(Detail.colorFormats("#5B8DEF") == "#5B8DEF\nrgb(91, 141, 239)\nhsl(220, 82%, 65%)")
+    #expect(Detail.colorFormats("#FFFFFF80")?.hasSuffix("hsl(0, 0%, 100%) · 50%") == true)
+    #expect(Detail.colorFormats("blue") == nil)
+    let code = Detail.content(Entry(kind: .code, text: "git switch -c", source: "Terminal"))
+    #expect(code.count == 1 && code[0].mono && code[0].text == "git switch -c")
+    let translation = Detail.content(Entry(kind: .translation, text: "你好", source: "Stash", original: "Hello"))
+    #expect(translation.map(\.text) == ["Hello", "你好"])
+    let files = Detail.content(Entry(kind: .file, text: "/a.pdf\n/b.pdf", source: "Finder"))
+    #expect(files.first?.title == L("Paths", "路径") && files.first?.mono == true)
+    #expect(Detail.content(Entry(kind: .screenshot, text: "Shot", source: "App")).isEmpty)
+    #expect(Detail.content(Entry(kind: .text, text: String(repeating: "a", count: 5000), source: "Notes"))[0].text.count == 4001)
+}
