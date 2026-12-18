@@ -34,6 +34,41 @@ struct CaptureTests {
         }
     }
 
+    @Test func temporaryPanResumesForwardAndReverseDrags() {
+        var selection = Selection(size: .init(width: 300, height: 220), scale: 2)
+        selection.begin(.init(x: 60, y: 40), space: false)
+        selection.drag(.init(x: 120, y: 90))
+        selection.beginPan(at: .init(x: 120, y: 90))
+        selection.drag(.init(x: 130.6, y: 80.6))
+        #expect(selection.pixels == CGRect(x: 141, y: 61, width: 120, height: 100))
+        selection.endPan()
+        selection.drag(.init(x: 145.6, y: 95.6))
+        #expect(selection.pixels == CGRect(x: 141, y: 61, width: 150, height: 130))
+
+        selection.begin(.init(x: 180, y: 150), space: false)
+        selection.drag(.init(x: 80, y: 90))
+        selection.beginPan(at: .init(x: 80, y: 90))
+        selection.drag(.init(x: 90, y: 110))
+        selection.endPan()
+        selection.drag(.init(x: 50, y: 95))
+        #expect(selection.rect == CGRect(x: 50, y: 95, width: 140, height: 75))
+    }
+
+    @Test func temporaryPanPreservesResizeHandleAtScreenEdge() {
+        var selection = Selection(size: .init(width: 300, height: 220), scale: 1)
+        selection.rect = CGRect(x: 20, y: 30, width: 100, height: 80)
+        selection.begin(selection.handles[3], space: false)
+        selection.drag(.init(x: 130, y: 70))
+        selection.beginPan(at: .init(x: 130, y: 70))
+        selection.drag(.init(x: 80, y: 75))
+        #expect(selection.rect == CGRect(x: 0, y: 35, width: 110, height: 80))
+        selection.endPan()
+        selection.drag(.init(x: 80, y: 75))
+        #expect(selection.rect == CGRect(x: 0, y: 35, width: 110, height: 80))
+        selection.drag(.init(x: 92, y: 87))
+        #expect(selection.rect == CGRect(x: 0, y: 35, width: 122, height: 80))
+    }
+
     @Test func scrollingWithStickyNavigation() throws {
         let old = (0..<800).map { UInt64($0) }
         var moved = (0..<800).map { UInt64($0 + 176) }

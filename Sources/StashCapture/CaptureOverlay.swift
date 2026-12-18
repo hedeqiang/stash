@@ -140,6 +140,7 @@ final class CaptureOverlay: NSView {
     override func mouseUp(with event: NSEvent) {
         guard dragging else { return }
         mouseDragged(with: event)
+        selection.endPan()
         dragging = false
         placeToolbar()
         toolbar?.isHidden = false
@@ -149,7 +150,10 @@ final class CaptureOverlay: NSView {
     override func rightMouseDown(with event: NSEvent) { picker.cancel() }
 
     override func keyUp(with event: NSEvent) {
-        if event.keyCode == 49 { space = false }
+        if event.keyCode == 49 {
+            space = false
+            selection.endPan()
+        }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -157,7 +161,7 @@ final class CaptureOverlay: NSView {
         case 53: picker.cancel()
         case 36, 76: finish()
         case 49:
-            if !space && dragging, let pointer { selection.begin(pointer, space: true) }
+            if !space && dragging, let pointer { selection.beginPan(at: pointer) }
             space = true
         case 123...126:
             if picker.mode == .window {

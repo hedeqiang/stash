@@ -10,6 +10,8 @@ struct Selection {
     private var initial = CGRect.zero
     private var move = false
     private var handle: Int?
+    private var pan: (start: CGPoint, last: CGPoint, box: CGRect)?
+    private var pointerOffset = CGPoint.zero
 
     init(size: CGSize, scale: CGFloat) {
         self.size = size
@@ -29,6 +31,8 @@ struct Selection {
     }
 
     mutating func begin(_ point: CGPoint, space: Bool) {
+        pan = nil
+        pointerOffset = .zero
         origin = point
         initial = rect
         handle = isValid ? handles.firstIndex { abs($0.x - point.x) < 6 && abs($0.y - point.y) < 6 } : nil
@@ -36,7 +40,31 @@ struct Selection {
         if !move && handle == nil { rect = .zero }
     }
 
-    mutating func drag(_ point: CGPoint) {
+    mutating func beginPan(at point: CGPoint) {
+        guard !move, isValid, pan == nil else { return }
+        pan = (point, point, rect)
+    }
+
+    mutating func endPan() {
+        guard let pan else { return }
+        self.pan = nil
+        let dx = rect.minX - pan.box.minX, dy = rect.minY - pan.box.minY
+        // Keep the drag direction and original handle. At a display edge the
+        // pointer may have travelled farther than the box, so rebase it too.
+        origin.x += dx
+        origin.y += dy
+        initial = initial.offsetBy(dx: dx, dy: dy)
+        pointerOffset.x += dx - (pan.last.x - pan.start.x)
+        pointerOffset.y += dy - (pan.last.y - pan.start.y)
+    }
+
+    mutating func drag(_ pointer: CGPoint) {
+        if let pan {
+            rect = translated(pan.box, pointer.x - pan.start.x, pointer.y - pan.start.y)
+            self.pan?.last = pointer
+            return
+        }
+        let point = CGPoint(x: pointer.x + pointerOffset.x, y: pointer.y + pointerOffset.y)
         if move {
             rect = translated(initial, point.x - origin.x, point.y - origin.y)
             return
