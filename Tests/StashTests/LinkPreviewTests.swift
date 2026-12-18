@@ -1,0 +1,127 @@
+import Foundation
+import Testing
+@testable import Stash
+
+@Suite(.serialized)
+@MainActor
+struct LinkPreviewTests {
+    private func link(_ text: String = "https://example.org/release-notes") -> Entry {
+        Entry(kind: .link, text: text, source: "Browser")
+    }
+
+    @Test func titlesRemainSearchableAcrossRepeatedCopies() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try History(root: root)
+        var item = link()
+        let first = try store.insert(item)
+        #expect(item.displayTitle == "Release Notes")
+        item.detail = "发布清单"
+        let named = try store.insert(item)
+        #expect(named.id == first.id)
+        #expect(named.displayTitle == item.detail)
+        #expect(try store.list("发布清单").map(\.id) == [first.id])
+        let again = try store.insert(link())
+        #expect(again.displayTitle == item.detail)
+        #expect(again.text == first.text)
+    }
+
+    @Test func previewDoesNotDiscloseCredentialsOrQueryStrings() {
+        let item = link("https://person:passwd@example.org/release-notes?key=hidden#id")
+        #expect(item.previewAddress == "https://example.org/release-notes …")
+        #expect(item.displayTitle == "Release Notes")
+        #expect(link("https://test%40secret.net/").webURL == nil)
+        #expect(link("https://test%3Ftoken%3Dabc.example.net/").webURL == nil)
+        #expect(Entry.safeLabel("https://person@example.org/?secret=123") == nil)
+        #expect(Entry.safeLabel("Release notes") == "Release notes")
+    }
+
+    @Test func networkOffByDefaultAndOnlyVisibleEligibleLinksLoadOnce() async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let pages = LinkPreviews()
+        var requests = [URL]()
+        let item = link()
+        #expect(!pages.canRequest(item))
+        pages.connect(defaults) { url in
+            requests.append(url)
+            return LinkMetadata(title: "Release notes")
+        }
+        pages.request(item)
+        #expect(pages.state(for: item) == nil)
+        pages.setAutomatic(true)
+        let signed = link("https://example.org/release?invite=private")
+        let fragment = link("https://example.org/release#token")
+        for candidate in [signed, fragment, link("https://localhost/admin"), link("http://example.org/")] {
+            pages.request(candidate)
+            #expect(pages.state(for: candidate) == nil)
+        }
+        pages.request(item)
+        pages.request(item)
+        for _ in 0..<100 where pages.metadata(for: item) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(pages.metadata(for: item)?.title == "Release notes")
+        pages.request(item)
+        #expect(requests == [item.webURL])
+        pages.request(signed, manual: true)
+        for _ in 0..<100 where pages.metadata(for: signed) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(requests.count == 2)
+        pages.discard([signed.id])
+        #expect(pages.state(for: signed) == nil)
+        #expect(pages.metadata(for: item)?.title == "Release notes")
+        pages.setAutomatic(false)
+        #expect(pages.state(for: item) == nil)
+    }
+
+    @Test func missingMetadataRequiresExplicitRetryAndNeverReplacesTheLink() async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let item = link()
+        let pages = LinkPreviews()
+        var count = 0
+        pages.connect(defaults) { _ in
+            count += 1
+            return count == 1 ? LinkMetadata() : LinkMetadata(title: "Website title")
+        }
+        pages.setAutomatic(true)
+        pages.request(item)
+        for _ in 0..<100 {
+            if case .failed = pages.state(for: item) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard case .failed = pages.state(for: item) else { Issue.record("Expected retry state"); return }
+        pages.request(item)
+        if case .loading = pages.state(for: item) { Issue.record("Retried automatically") }
+        pages.request(item, manual: true)
+        for _ in 0..<100 where pages.metadata(for: item) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(pages.metadata(for: item)?.title == "Website title")
+        #expect(item.text == "https://example.org/release-notes")
+        #expect(item.detail.isEmpty)
+        #expect(count == 2)
+    }
+
+    @Test func pendingAndRunningLoadsStopWhenDisabled() async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        var started = 0
+        var cancelled = 0
+        let pages = LinkPreviews()
+        pages.connect(defaults) { _ in
+            started += 1
+            do { try await Task.sleep(for: .seconds(10)) } catch { cancelled += 1 }
+            return LinkMetadata(title: "Late completion")
+        }
+        pages.setAutomatic(true)
+        let links = (0..<8).map { link("https://example.org/\($0)") }
+        for item in links { pages.request(item) }
+        for _ in 0..<100 where started < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(started == 3)
+        pages.setAutomatic(false)
+        for _ in 0..<100 where cancelled != 3 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(cancelled == 3)
+        #expect(started == 3)
+        #expect(links.allSatisfy { pages.state(for: $0) == nil })
+    }
+}

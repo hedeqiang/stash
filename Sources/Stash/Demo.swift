@@ -10,7 +10,7 @@ extension App {
         let samples: [Entry] = [
             Entry(kind: .text, text: L("Ship the onboarding fix before Thursday’s review, then tag design on the empty-state copy.", "周四评审前修复首次引导的问题，再请设计同事确认空状态文案。"), source: L("Notes", "备忘录"), boards: [work.id]),
             Entry(kind: .translation, text: "重新联网后，离线编辑会自动合并。", source: "Docs", original: "Offline edits now merge automatically when you reconnect."),
-            Entry(kind: .link, text: "https://example.org/release", source: "Safari"),
+            Entry(kind: .link, text: "https://example.org/release", source: "Safari", detail: L("Release checklist", "发布检查清单")),
             Entry(kind: .code, text: "git switch -c\n    fix/onboarding\nnpm run test\n    -- --watch", source: "Terminal"),
             Entry(kind: .color, text: "#5B8DEF", source: L("Picker", "取色器")),
             Entry(kind: .text, text: L("Polish release notes", "整理发布说明"), source: "Pages", favorite: true)

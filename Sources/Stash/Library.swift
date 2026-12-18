@@ -170,20 +170,24 @@ struct Library: View {
             Group {
                 if entry.kind.isPicture || entry.kind == .recording {
                     EntryPreview(item: entry, store: model.store, compact: true)
+                } else if entry.kind == .link {
+                    WebPreview(item: entry, layout: .thumbnail, previews: model.store.linkPreviews)
                 } else if entry.kind == .color {
                     EntryPreview(item: entry, store: model.store).color
                 } else {
-                    let icon = [Kind.code: "chevron.left.forwardslash.chevron.right", .link: "link", .translation: "character.bubble", .file: "doc.fill"]
+                    let icon = [Kind.code: "chevron.left.forwardslash.chevron.right", .translation: "character.bubble", .file: "doc.fill"]
                     Image(systemName: icon[entry.kind] ?? "text.alignleft").font(.title3)
                         .foregroundStyle(entry.kind.tint).frame(maxWidth: .infinity, maxHeight: .infinity).background(Ink.fill)
                 }
             }.frame(width: 60, height: 44).clipShape(RoundedRectangle(cornerRadius: 7))
             VStack(alignment: .leading, spacing: 4) {
-                Text(entry.displayTitle).lineLimit(1).fontWeight(.medium)
-                    .truncationMode(entry.kind == .file ? .middle : .tail).help(entry.displayTitle)
+                Group {
+                    if entry.kind == .link { WebTitle(item: entry, previews: model.store.linkPreviews) }
+                    else { Text(entry.displayTitle).help(entry.displayTitle) }
+                }.lineLimit(1).fontWeight(.medium).truncationMode(entry.kind == .file ? .middle : .tail)
                 HStack(spacing: 0) {
                     Text(entry.kind.title).foregroundStyle(entry.kind.tint).fixedSize()
-                    Text(" · " + entry.source).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
+                    Text(" · " + (entry.webURL?.host ?? entry.source)).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
                 }.font(.system(size: 12))
             }
             Spacer(minLength: 2)
@@ -208,9 +212,19 @@ struct Detail: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Button { model.act(.preview, item) } label: {
-                        EntryPreview(item: item, store: model.store, compact: true).frame(height: 168)
+                        if item.kind == .link {
+                            WebPreview(item: item, layout: .detail, previews: model.store.linkPreviews)
+                                .frame(height: 168).clipShape(RoundedRectangle(cornerRadius: 9))
+                        } else {
+                            EntryPreview(item: item, store: model.store, compact: true).frame(height: 168)
+                        }
                     }.buttonStyle(.plain).accessibilityLabel(Action.preview.label)
-                    Text(item.displayTitle).font(.system(size: 15, weight: .semibold)).lineLimit(3).textSelection(.enabled)
+                    if item.kind == .link {
+                        WebActions(item: item, previews: model.store.linkPreviews, inline: true)
+                        Text(item.previewAddress).font(.system(size: 12)).lineLimit(4).truncationMode(.middle).textSelection(.enabled)
+                    } else {
+                        Text(item.displayTitle).font(.system(size: 15, weight: .semibold)).lineLimit(3).textSelection(.enabled)
+                    }
                     Grid(alignment: .leading, horizontalSpacing: 25, verticalSpacing: 8) {
                         line(L("Type", "类型"), item.kind.title)
                         line(L("Source", "来源"), item.source)

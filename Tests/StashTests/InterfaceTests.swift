@@ -87,6 +87,64 @@ struct InterfaceTests {
         }
     }
 
+    @Test func linkCardsWithAndWithoutWebMetadata() async throws {
+        _ = NSApplication.shared
+        let domain = "Stash.LinkUITests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(domain)
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = try History(root: root)
+        let now = Date()
+        let links = [
+            ("https://stash.example.org/guide", ""),
+            ("https://type.example.org/notes", L("A guide to typography", "给设计师的排版指南")),
+            ("https://docs.example.com/release-checklist", ""),
+            ("https://studio.example.net/story", L("Designing a better experience for readers on small screens", "为小屏幕设计更舒适的长文阅读体验")),
+            ("https://press.example.org/weekly?ref=sample", L("Weekly roundup", "本周精选"))
+        ]
+        for (index, link) in links.enumerated() {
+            try store.insert(Entry(date: now.addingTimeInterval(Double(index) * -121), kind: .link,
+                                   text: link.0, source: "Safari", detail: link.1))
+        }
+        let badge = try #require(StashBrand.badge)
+        let logo = Image(nsImage: badge).resizable().scaledToFit()
+        let cover = HStack(spacing: 14) {
+            logo.frame(width: 85, height: 85)
+            Text(verbatim: "Stash").font(.system(size: 65, weight: .bold)).foregroundStyle(.white)
+        }.frame(width: 512, height: 268).background(
+            LinearGradient(colors: [Ink.rgb(0x583932), Ink.rgb(0x1E1F25), Ink.rgb(0x111217)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing))
+        let image = try #require(ImageRenderer(content: cover).cgImage)
+        let icon = try #require(ImageRenderer(content: logo.frame(width: 64, height: 64)).cgImage)
+        let metadata = LinkMetadata(title: L("Stash for Mac · Quick start", "Stash for Mac 使用指南"),
+                                    summary: L("Save links, search your clipboard and organize screenshots on your Mac.",
+                                               "在 Mac 上收藏链接、搜索剪贴板历史，用固定板整理截图。"),
+                                    image: Bitmap.png(image), icon: Bitmap.png(icon))
+        let browser = Browser(store)
+        let item = try #require(browser.selected)
+        let previews = store.linkPreviews
+        var requests = [URL]()
+        previews.connect(defaults) { url in requests.append(url); return metadata }
+        previews.setAutomatic(true)
+        try await render("Link-Fallback", 720, 400, EntryPreview(item: item, store: store, full: true), defaults)
+        #expect(requests.isEmpty)
+        previews.setAutomatic(false)
+        previews.request(item, manual: true)
+        for _ in 0..<100 where previews.metadata(for: item) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(previews.metadata(for: item) == metadata)
+        try await render("Link-Shelf", 1140, 440, Shelf(model: browser), defaults)
+        try await render("Link-QuickLook", 720, 400, EntryPreview(item: item, store: store, full: true), defaults)
+        browser.library = true
+        defaults.set(true, forKey: "grid")
+        try await render("Link-Library", 1160, 710, Library(model: browser), defaults)
+        defaults.set(false, forKey: "grid")
+        try await render("Link-List", 940, 630, Library(model: browser), defaults)
+        #expect(requests == [item.webURL])
+    }
+
     private func appFixture(in root: URL) throws -> URL {
         let app = root.appendingPathComponent("Test folder #1 授权/Stash.app")
         let contents = app.appendingPathComponent("Contents")

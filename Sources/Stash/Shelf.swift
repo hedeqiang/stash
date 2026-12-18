@@ -40,14 +40,19 @@ extension Entry {
             let count = text.split(whereSeparator: \.isNewline).count
             return count > 1 ? "\(count)" + L(" files · ", " 个文件 · ") + name : name
         }
-        if kind == .link, let url = URL(string: text), let host = url.host {
-            let page = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
-            return page.isEmpty || page == "/" ? host : page.replacingOccurrences(of: "-", with: " ").capitalized
+        if kind == .link {
+            guard let url = webURL, let host = url.host else { return L("Web page", "网页") }
+            if let label = Entry.safeLabel(detail) { return label }
+            let component = url.lastPathComponent
+            guard !component.isEmpty, component != "/", component.count <= 80 else { return host }
+            let page = component.replacingOccurrences(of: "[-_]+", with: " ", options: .regularExpression)
+            guard let label = Entry.safeLabel(page) else { return host }
+            return label.contains(where: { $0.isUppercase }) ? label : label.capitalized
         }
         return title
     }
     var subtitle: String {
-        if !detail.isEmpty { return detail }
+        if kind != .link && !detail.isEmpty { return detail }
         switch kind {
         case .text, .rich: return "\(text.count)" + L(" chars", " 字")
         case .link: return L("Web page", "网页")
@@ -168,16 +173,6 @@ struct EntryPreview: View {
         let n = Int(s.prefix(6), radix: 16) ?? 0
         return Color(red: Double(n >> 16) / 255, green: Double(n >> 8 & 255) / 255, blue: Double(n & 255) / 255)
     }
-    private var address: String {
-        guard let url = URL(string: item.text), let host = url.host else { return item.title }
-        return host + (url.path == "/" ? "" : url.path)
-    }
-    private var linkLabel: some View {
-        ViewThatFits(in: .horizontal) {
-            Text(address).fixedSize()
-            Text(URL(string: item.text)?.host ?? address).lineLimit(1).truncationMode(.middle)
-        }.help(address)
-    }
     private var colorInfo: String {
         let value = item.text.trimmingCharacters(in: .whitespacesAndNewlines).dropFirst()
         let hex = value.count == 3 ? value.map { "\($0)\($0)" }.joined() : String(value.prefix(6))
@@ -212,20 +207,8 @@ struct EntryPreview: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(8)
                 }
             case .link:
-                if compact {
-                    Ink.rgb(0x2E3950)
-                    linkLabel.font(.system(size: 13, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(item.kind.tint).lineLimit(1).truncationMode(.middle).padding(8)
-                } else {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Image(systemName: "link").font(.system(size: 15)).foregroundStyle(item.kind.tint)
-                            .frame(maxWidth: .infinity).frame(height: 54)
-                            .background(Ink.rgb(0x2E3950), in: RoundedRectangle(cornerRadius: 7))
-                        Text(item.displayTitle).fontWeight(.semibold).lineLimit(1)
-                        linkLabel.foregroundStyle(item.kind.tint).lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 0)
-                    }.padding(10)
-                }
+                WebPreview(item: item, layout: full ? .full : compact ? .grid : .shelf,
+                           previews: store.linkPreviews)
             case .recording:
                 bitmap
                 if compact {
@@ -307,9 +290,11 @@ struct Card: View {
             EntryPreview(item: item, store: model.store, compact: index == nil)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).layoutPriority(-1)
             if index == nil {
-                Text(item.displayTitle).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                    .truncationMode(item.kind == .file ? .middle : .tail).help(item.displayTitle)
-                    .padding(.top, 2)
+                Group {
+                    if item.kind == .link { WebTitle(item: item, previews: model.store.linkPreviews) }
+                    else { Text(item.displayTitle).help(item.displayTitle) }
+                }.font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    .truncationMode(item.kind == .file ? .middle : .tail).padding(.top, 2)
             }
             HStack(spacing: 0) {
                 if index == nil {
@@ -330,7 +315,7 @@ struct Card: View {
             .entryDrag(item, model: model)
             .contextMenu { ItemMenu(model: model, item: item, inLibrary: index == nil) }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(item.kind.title) · \(item.title) · \(item.source)")
+            .accessibilityLabel("\(item.kind.title) · \(item.displayTitle) · \(item.source)")
             .accessibilityAddTraits(selected ? [.isSelected, .isButton] : [.isButton])
             .accessibilityAction { choose() }
     }
@@ -346,6 +331,7 @@ struct ItemMenu: View {
         }
         Button(L("Copy", "复制")) { model.act(.copy, item) }
         Button(Action.preview.label) { model.act(.preview, item) }
+        if item.kind == .link { WebActions(item: item, previews: model.store.linkPreviews) }
         Button(model.queue.contains(item.id) ? L("Remove from queue", "移出队列") : L("Queue for pasting", "加入粘贴队列")) { model.enqueue(item) }
         if item.kind.isPicture {
             Divider()

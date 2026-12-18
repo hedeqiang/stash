@@ -96,11 +96,17 @@ final class Panels {
         if item.kind == .recording { previewPlayer = AVPlayer(url: store.url(item)) }
         let view = VStack(alignment: .leading) {
             HStack {
-                Text(item.title).bold().lineLimit(1)
+                Text(item.kind == .link ? (item.webURL?.host ?? item.kind.title) : item.title).bold().lineLimit(1)
                 Spacer()
                 Symbol("xmark", L("Close", "关闭")) { [weak self] in self?.closePreview() }
             }
             if let player = previewPlayer { VideoPlayer(player: player) }
+            else if item.kind == .link {
+                EntryPreview(item: item, store: store, full: true)
+                WebActions(item: item, previews: store.linkPreviews, inline: true)
+                Text(item.previewAddress).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                    .font(.system(size: 12)).foregroundStyle(Ink.muted)
+            }
             else if item.kind.isPicture || item.kind == .color { EntryPreview(item: item, store: store, full: true) }
             else {
                 ScrollView {
@@ -484,6 +490,8 @@ struct StatusSheet: View {
                         .overlay {
                             if entry.kind == .recording { Image(systemName: "play.fill").foregroundStyle(.white).shadow(radius: 3) }
                         }
+                } else if entry.kind == .link {
+                    WebPreview(item: entry, layout: .thumbnail, previews: store.linkPreviews)
                 } else if entry.kind == .color {
                     EntryPreview(item: entry, store: store).color
                 } else {

@@ -201,6 +201,12 @@ final class PermissionDragSource: NSView, NSDraggingSource {
     override func mouseUp(with event: NSEvent) { start = nil }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
 
+    static func icon(for url: URL) -> NSImage {
+        // Use the running bundle's artwork even while Finder caches an older installation.
+        NSImage(contentsOf: url.appendingPathComponent("Contents/Resources/Stash.icns"))
+            ?? NSWorkspace.shared.icon(forFile: url.path)
+    }
+
     static func item(for url: URL) -> NSPasteboardItem? {
         guard url.isFileURL, url.pathExtension.lowercased() == "app" else { return nil }
         let writer = NSPasteboardItem()
@@ -215,7 +221,7 @@ final class PermissionDragSource: NSView, NSDraggingSource {
         let center = convert(point, from: nil)
         let dragging = NSDraggingItem(pasteboardWriter: item)
         dragging.setDraggingFrame(NSRect(x: center.x - 26, y: center.y - 26, width: 52, height: 52),
-                                  contents: NSWorkspace.shared.icon(forFile: url.path))
+                                  contents: Self.icon(for: url))
         beginDraggingSession(with: [dragging], event: event, source: self)
     }
 
@@ -236,7 +242,7 @@ struct AppDragChip: View {
     @Local private var hovered = false
     var body: some View {
         HStack(spacing: 7) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 23, height: 23)
+            Image(nsImage: PermissionDragSource.icon(for: url)).resizable().frame(width: 23, height: 23)
             Text(url.lastPathComponent).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.middle)
             Image(systemName: "hand.draw").font(.system(size: 13)).foregroundStyle(Ink.orange)
         }.padding(.horizontal, 9).frame(minWidth: 128, maxWidth: 175).frame(height: 36)
@@ -564,6 +570,7 @@ struct SettingsView: View {
                 Text(L("Pinboard items are kept. Cleanup runs daily.", "固定板中的条目会保留，每天自动清理过期条目。")).foregroundStyle(.secondary)
                 Button(L("Clean expired items now", "立即清理过期条目")) { cleanup(false) }
             }
+            WebPreviewSettings(previews: store.linkPreviews)
             Section {
                 LabeledContent(L("Local storage", "本地占用"), value: diskUsage)
                 Button(L("Reveal history folder", "显示历史目录")) { NSWorkspace.shared.open(store.root) }

@@ -151,7 +151,7 @@ import Testing
         #expect(read()?.detail == "")
         paste.setString(String(repeating: "页", count: 320), forType: name)
         #expect(read()?.detail.count == 240)
-        for invalid in [address, " \u{202a}\u{202c} ", String(repeating: "z", count: 5000)] {
+        for invalid in [address, "Guide https://name@example.org/?invite=sample", " \u{202a}\u{202c} ", String(repeating: "z", count: 5000)] {
             paste.setString(invalid, forType: name)
             #expect(read()?.detail == "")
         }

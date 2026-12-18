@@ -65,6 +65,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if !demo {
+            let previews = store.linkPreviews
+            previews.connect(defaults)
+            store.didDelete = { [weak previews] ids in previews?.discard(ids) }
+        }
         model = Browser(store)
         model.enablePaste = { [weak self] in
             guard let self, !self.demo else { return }
@@ -251,7 +256,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 menu.addItem(.separator())
                 menu.addItem(.sectionHeader(title: L("Recent", "最近使用")))
                 for entry in recent {
-                    let name = entry.kind == .file ? URL(fileURLWithPath: entry.title).lastPathComponent : entry.title
+                    let name = entry.displayTitle
                     add(String(name.prefix(34)), #selector(clicked), value: entry.id, icon: entry.kind.isPicture ? "photo" : "doc")
                 }
             }

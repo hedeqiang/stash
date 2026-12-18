@@ -1,0 +1,293 @@
+import SwiftUI
+
+extension Entry {
+    // Clipboard titles and HTML descriptions may echo a URL, including its
+    // credentials or signed parameters. Never fall back to the raw address.
+    static func safeLabel(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let text = value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let decoded = text.removingPercentEncoding ?? text
+        guard !text.isEmpty, !decoded.contains("://"), !decoded.contains("@"),
+              decoded.range(of: #"\?\S"#, options: .regularExpression) == nil else { return nil }
+        return text
+    }
+
+    var webURL: URL? {
+        guard kind == .link,
+              let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["https", "http"].contains(url.scheme?.lowercased()),
+              let host = url.host, !host.isEmpty,
+              host.rangeOfCharacter(from: CharacterSet(charactersIn: "@/?#\\%")
+                .union(.whitespacesAndNewlines).union(.controlCharacters)) == nil else { return nil }
+        return url
+    }
+
+    var previewAddress: String {
+        guard let url = webURL, var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return "" }
+        parts.user = nil
+        parts.password = nil
+        parts.query = nil
+        parts.fragment = nil
+        let truncated = url.query != nil || url.fragment != nil
+        return (parts.string ?? url.host ?? "") + (truncated ? " …" : "")
+    }
+}
+
+/// One in-memory cache per history. Constructing a History (including demos
+/// and tests) never enables requests. The main app explicitly opts in.
+@MainActor
+final class LinkPreviews: ObservableObject {
+    enum State {
+        case loading, loaded(LinkMetadata), failed
+    }
+    private struct Job {
+        let id: UUID
+        let url: URL
+        let token = UUID()
+    }
+    typealias Loader = @MainActor (URL) async throws -> LinkMetadata
+    private static let preference = "automaticLinkPreviews"
+    private var defaults: UserDefaults?
+    private var loader: Loader?
+    private var waiting = [Job]()
+    private var running = [UUID: (token: UUID, task: Task<Void, Never>)]()
+    private var completed = [UUID]()
+    @Published private var rows = [UUID: (url: URL, state: State)]()
+    @Published private(set) var automatic = false
+
+    func connect(_ defaults: UserDefaults, loader: @escaping Loader = { try await LinkMetadataLoader.load($0) }) {
+        self.defaults = defaults
+        self.loader = loader
+        automatic = defaults.bool(forKey: Self.preference)
+    }
+
+    func setAutomatic(_ value: Bool) {
+        guard let defaults else { return }
+        if !value { clear() }
+        defaults.set(value, forKey: Self.preference)
+        automatic = value
+    }
+
+    var connected: Bool { loader != nil }
+
+    func canRequest(_ item: Entry) -> Bool {
+        guard loader != nil, let url = item.webURL else { return false }
+        return LinkMetadataLoader.canLoad(url)
+    }
+
+    func state(for item: Entry) -> State? {
+        guard let row = rows[item.id], row.url == item.webURL else { return nil }
+        return row.state
+    }
+
+    func metadata(for item: Entry) -> LinkMetadata? {
+        if case .loaded(let value) = state(for: item) { return value }
+        return nil
+    }
+
+    func request(_ item: Entry, manual: Bool = false) {
+        guard canRequest(item), let url = item.webURL else { return }
+        if case .loading = state(for: item) { return }
+        // Queries can contain invite links and signed parameters. Even with
+        // automatic previews on, only visit these after an explicit click.
+        if !manual {
+            guard automatic, url.query == nil, url.fragment == nil,
+                  state(for: item) == nil, waiting.count < 48 else { return }
+        }
+        remove(item.id)
+        let job = Job(id: item.id, url: url)
+        rows[item.id] = (url, .loading)
+        if manual { waiting.insert(job, at: 0) } else { waiting.append(job) }
+        drain()
+    }
+
+    private func drain() {
+        guard let loader else { return }
+        while running.count < 3, !waiting.isEmpty {
+            let job = waiting.removeFirst()
+            let task = Task { [weak self] in
+                guard !Task.isCancelled else { return }
+                let result = try? await loader(job.url)
+                guard let self, !Task.isCancelled, self.running[job.id]?.token == job.token else { return }
+                self.running[job.id] = nil
+                self.rows[job.id] = (job.url, result.flatMap {
+                    $0 == LinkMetadata() ? nil : State.loaded($0)
+                } ?? .failed)
+                self.completed.append(job.id)
+                self.trimCache()
+                self.drain()
+            }
+            running[job.id] = (job.token, task)
+        }
+    }
+
+    private func trimCache() {
+        var bytes = 0
+        var retained = 0
+        for id in completed.reversed() {
+            if case .loaded(let value) = rows[id]?.state {
+                bytes += (value.image?.count ?? 0) + (value.icon?.count ?? 0)
+            }
+            if bytes > 12 * 1024 * 1024 || retained == 64 { break }
+            retained += 1
+        }
+        for id in completed.prefix(completed.count - retained) { rows[id] = nil }
+        completed.removeFirst(completed.count - retained)
+    }
+
+    private func remove(_ id: UUID) {
+        running.removeValue(forKey: id)?.task.cancel()
+        waiting.removeAll { $0.id == id }
+        completed.removeAll { $0 == id }
+        rows[id] = nil
+    }
+
+    func discard(_ ids: Set<UUID>) {
+        for id in ids where rows[id] != nil { remove(id) }
+        drain()
+    }
+
+    func clear() {
+        for job in running.values { job.task.cancel() }
+        running.removeAll()
+        waiting.removeAll()
+        completed.removeAll()
+        rows.removeAll()
+    }
+
+    deinit { for job in running.values { job.task.cancel() } }
+}
+
+struct WebPreview: View {
+    let item: Entry
+    let layout: LinkCardLayout
+    @ObservedObject var previews: LinkPreviews
+
+    var body: some View {
+        let loading = if case .loading = previews.state(for: item) { true } else { false }
+        LinkCard(item: item, metadata: previews.metadata(for: item), layout: layout, loading: loading)
+            .equatable()
+            .background {
+                if previews.automatic && previews.canRequest(item) {
+                    VisibleLink(item: item, previews: previews).allowsHitTesting(false)
+                }
+            }
+    }
+}
+
+// SwiftUI can keep both the Shelf and Library alive after orderOut. Do not
+// visit a copied address just because a hidden window recomputes its body.
+private struct VisibleLink: NSViewRepresentable {
+    let item: Entry
+    let previews: LinkPreviews
+    func makeNSView(context: Context) -> Probe { Probe() }
+
+    func updateNSView(_ view: Probe, context: Context) {
+        guard view.item?.id != item.id || view.item?.text != item.text else { return }
+        view.previews = previews
+        view.item = item
+        view.wasVisible = false
+        view.schedule()
+    }
+
+    final class Probe: NSView {
+        weak var previews: LinkPreviews?
+        var item: Entry?
+        var wasVisible = false
+        private var scheduled = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+            wasVisible = false
+            guard let window else { return }
+            NotificationCenter.default.addObserver(self, selector: #selector(occlusionChanged(_:)),
+                name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            schedule()
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            schedule()
+        }
+
+        @objc private func occlusionChanged(_ notification: Notification) { schedule() }
+
+        func schedule() {
+            guard !scheduled else { return }
+            scheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                scheduled = false
+                guard let window, window.isVisible, window.occlusionState.contains(.visible),
+                      !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, let item else { wasVisible = false; return }
+                guard !wasVisible else { return }
+                wasVisible = true
+                previews?.request(item)
+            }
+        }
+    }
+}
+
+struct WebTitle: View {
+    let item: Entry
+    @ObservedObject var previews: LinkPreviews
+    var body: some View {
+        let title = Entry.safeLabel(previews.metadata(for: item)?.title) ?? item.displayTitle
+        Text(title).lineLimit(1).help(title)
+    }
+}
+
+struct WebActions: View {
+    let item: Entry
+    @ObservedObject var previews: LinkPreviews
+    var inline = false
+
+    @ViewBuilder private var load: some View {
+        if previews.canRequest(item) {
+            let state = previews.state(for: item)
+            let title = switch state {
+            case .loaded: L("Refresh preview", "刷新预览")
+            case .loading: L("Loading preview…", "正在加载预览…")
+            case .failed: L("Retry preview", "重新加载预览")
+            case nil: L("Load web preview", "联网加载预览")
+            }
+            let busy = if case .loading = state { true } else { false }
+            Button(title) { previews.request(item, manual: true) }
+                .disabled(busy)
+                .help(L("Visit this page and its image hosts to get a title and cover.", "访问该网页和图片来源，获取标题和封面。"))
+        }
+    }
+
+    @ViewBuilder var body: some View {
+        if previews.connected, let url = item.webURL, url.user == nil, url.password == nil {
+            if inline {
+                HStack(spacing: 12) {
+                    load
+                    Button(L("Open in browser", "浏览器打开")) { NSWorkspace.shared.open(url) }
+                }.buttonStyle(.link).font(.system(size: 12))
+                if case .failed = previews.state(for: item) {
+                    Text(L("No preview available. You can still copy the link.", "未能获取预览，仍可复制链接。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                load
+                Button(L("Open in browser", "浏览器打开")) { NSWorkspace.shared.open(url) }
+            }
+        }
+    }
+}
+
+struct WebPreviewSettings: View {
+    @ObservedObject var previews: LinkPreviews
+    var body: some View {
+        Section(L("Link previews", "链接预览")) {
+            Toggle(L("Automatically load web previews", "自动联网加载网页预览"),
+                   isOn: Binding(get: { previews.automatic }, set: previews.setAutomatic))
+            Text(L("Off by default. Cards use local titles. When on, visible HTTPS links may contact websites and image hosts. Links with queries or fragments still require a click. Previews stay in memory only.",
+                   "默认使用本地标题。开启后，显示 HTTPS 链接时会访问网页和图片来源。含查询参数或片段的链接仍需手动加载。预览仅保留在内存中。"))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button(L("Clear web previews", "清除网页预览")) { previews.clear() }
+        }
+    }
+}

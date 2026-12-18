@@ -67,6 +67,8 @@ struct StorageError: LocalizedError {
 
 // The connection and its files are owned by the caller's serial executor.
 final class History {
+    @MainActor lazy var linkPreviews = LinkPreviews()
+    var didDelete: ((Set<UUID>) -> Void)?
     let root: URL
     private var db: OpaquePointer?
     private let files = FileManager.default
@@ -259,6 +261,7 @@ final class History {
             "SELECT data FROM entries WHERE digest=? LIMIT 1", [fingerprint]).first {
             existing.date = entry.date
             existing.source = entry.source
+            if entry.kind == .link, !entry.detail.isEmpty { existing.detail = entry.detail }
             try update(existing)
             return existing
         }
@@ -481,6 +484,7 @@ final class History {
             if !staged.isEmpty { try recoverMedia() }
             throw error
         }
+        didDelete?(ids)
         // Never stop cleaning other entries because one directory is temporarily locked.
         for path in staged { try? files.removeItem(at: path) }
     }

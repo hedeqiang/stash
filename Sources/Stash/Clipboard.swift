@@ -21,7 +21,7 @@ private enum CopiedLink {
                 ($0.properties.generalCategory != .control && $0.properties.generalCategory != .format)
         }
         let clean = String(visible).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard !clean.isEmpty, address(clean) == nil else { return nil }
+        guard Entry.safeLabel(clean) != nil, address(clean) == nil else { return nil }
         return String(clean.prefix(240))
     }
 
