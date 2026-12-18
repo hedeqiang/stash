@@ -297,6 +297,14 @@ struct PermissionRow: View {
     @ObservedObject var state: PermissionState
     let kind: AppPermission
     var granted: Bool { state.allowed.contains(kind) }
+    private var detail: String {
+        guard granted else { return kind.detail }
+        switch kind {
+        case .screen: return L("Capture, record and read text on screen.", "可截图、录屏和读取屏幕上的文字。")
+        case .accessibility: return L("Paste into the previous app and translate selected text.", "可直接粘贴回原应用，也可以翻译选中的文字。")
+        case .microphone, .camera: return kind.detail
+        }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
@@ -304,7 +312,7 @@ struct PermissionRow: View {
                     .frame(width: 30, height: 30).background(Ink.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(kind.title).font(.system(size: 13, weight: .semibold))
-                    Text(kind.detail).font(.system(size: 12)).lineSpacing(2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(detail).font(.system(size: 12)).lineSpacing(2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 2)
                 if granted {
@@ -334,28 +342,76 @@ struct Welcome: View {
     @ObservedObject var permissions = PermissionState()
     @Local var stage = 0
     let done: (Bool) -> Void
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                StashBadge(size: 46)
-                Text("Stash").font(.largeTitle.bold())
-                Spacer()
-                Text("\(stage+1) / 3").monospacedDigit().foregroundStyle(.secondary)
+    private var heading: String {
+        switch stage {
+        case 0: L("Clipboard history on this Mac", "在这台 Mac 上保留剪贴板历史")
+        case 1: L("Capture your screen", "截取屏幕内容")
+        default: L("Paste without switching apps", "直接粘贴回原应用")
+        }
+    }
+
+    private var progress: some View {
+        HStack(spacing: 5) {
+            ForEach(0..<3, id: \.self) { index in
+                Capsule().fill(index <= stage ? Ink.orange : Ink.line).frame(width: 22, height: 4)
             }
-            Text([L("Your clipboard, on this Mac", "剪贴板历史保存在这台 Mac 上"), L("Capture your screen", "截取屏幕内容"), L("Paste without switching apps", "直接粘贴回原应用")][stage]).font(.title2.bold())
-            if stage == 0 {
-                Text(L("Stash can save new copies locally for 30 days. Hidden and temporary items are skipped. Unmarked secrets can still be saved. Pause history from the menu bar at any time.", "Stash 可在本机保存新复制的内容，默认保留 30 天。会跳过标记为隐藏或临时的内容，未标记的敏感信息仍可能被记录。可随时从菜单栏暂停。"))
-                    .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
-            } else { PermissionRow(state: permissions, kind: stage == 1 ? .screen : .accessibility) }
-            Spacer()
-            HStack {
-                if stage == 0 {
-                    Button(L("Keep history off", "暂不记录")) { done(false) }
-                } else { Button(L("Back", "上一步")) { stage -= 1 } }
+            Text("\(stage + 1) / 3").monospacedDigit().foregroundStyle(Ink.muted)
+                .font(.system(size: 12, weight: .medium)).padding(.leading, 4)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L("Step \(stage + 1) of 3", "第 \(stage + 1) 步，共 3 步"))
+    }
+
+    private var history: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L("Stash keeps what you copy for 30 days. Pause history anytime from the menu bar.",
+                   "新复制的内容默认在 Shelf 中保留 30 天。你可以随时从菜单栏暂停记录。"))
+                .font(.system(size: 14)).lineSpacing(4)
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "lock.shield").font(.system(size: 16)).foregroundStyle(Ink.orange)
+                Text(L("Stash skips items marked hidden or temporary. Unmarked passwords and other sensitive text may still be saved.",
+                       "Stash 会跳过标记为隐藏或临时的内容。没有这类标记的密码和其他敏感信息仍可能被保存。"))
+                    .font(.system(size: 12.5)).lineSpacing(3).foregroundStyle(Ink.muted)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                .background(Ink.card, in: RoundedRectangle(cornerRadius: 11))
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 11) {
+                StashBadge(size: 40)
+                Text("Stash").font(.system(size: 24, weight: .bold))
                 Spacer()
+                progress
+            }.padding(.bottom, 7)
+            Text(heading).font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            if stage == 0 {
+                history
+            } else {
+                PermissionRow(state: permissions, kind: stage == 1 ? .screen : .accessibility)
+                    .padding(.horizontal, 15).padding(.vertical, 6)
+                    .background(Ink.card, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 12) {
+                Button {
+                    if stage == 0 { done(false) } else { stage -= 1 }
+                } label: {
+                    Text(stage == 0 ? L("Keep history off", "暂不记录") : L("Back", "上一步"))
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.horizontal, 13).frame(height: 32)
+                        .background(Ink.fill, in: RoundedRectangle(cornerRadius: 7))
+                }.buttonStyle(HoverButton())
+                Spacer(minLength: 0)
+                if stage > 0 && !permissions.allowed.contains(stage == 1 ? .screen : .accessibility) {
+                    Text(L("You can grant access later", "可稍后在设置中授权"))
+                        .font(.system(size: 12)).foregroundStyle(Ink.muted)
+                }
                 Button(stage == 0 ? L("Enable history", "启用历史") : stage == 1 ? L("Continue", "继续") : L("Open Shelf", "打开 Shelf")) {
                     if stage == 2 { done(true) } else { stage += 1 }
-                }.buttonStyle(Primary())
+                }.buttonStyle(Primary(height: 32))
             }
         }.padding(30).frame(width: 570, height: 382)
             .background(Ink.base).foregroundStyle(Ink.text).environment(\.colorScheme, .dark)

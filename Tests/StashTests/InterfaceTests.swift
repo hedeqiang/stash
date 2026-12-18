@@ -70,6 +70,11 @@ struct InterfaceTests {
         try await render("PermissionGuide", Int(PermissionGuide.size.width), Int(PermissionGuide.size.height), guide, defaults)
         let screenGuide = PermissionGuide(kind: .screen, appURL: appURL, request: {}, close: {})
         try await render("PermissionScreenGuide", Int(PermissionGuide.size.width), Int(PermissionGuide.size.height), screenGuide, defaults)
+        let initial = Welcome(permissions: permissions, stage: 0, done: { _ in })
+        try await render("Welcome", 570, 382, initial, defaults)
+        let granted = PermissionState(preview: appURL, allowed: [.screen, .accessibility])
+        let ready = Welcome(permissions: granted, stage: 2, done: { _ in })
+        try await render("Welcome-Ready", 570, 382, ready, defaults)
         for stage in 1...2 {
             let welcome = Welcome(permissions: permissions, stage: stage, done: { _ in })
             try await render("Permission-\(stage)", 570, 382, welcome, defaults)
@@ -140,13 +145,14 @@ struct InterfaceTests {
         host.layoutSubtreeIfNeeded()
         #expect(!window.isVisible)
         #expect(host.bounds.size == rect.size)
-        if name.hasPrefix("Permission") || name == "Settings-privacy" {
+        if name.hasPrefix("Permission") || name.hasPrefix("Welcome") || name == "Settings-privacy" {
             func controls(in view: NSView) -> [PermissionDragSource] {
                 if let control = view as? PermissionDragSource { return [control] }
                 return view.subviews.flatMap { controls(in: $0) }
             }
             let controls = controls(in: host)
-            #expect(controls.count == (name == "Settings-privacy" ? 2 : 1))
+            let expected = name.hasPrefix("Welcome") ? 0 : name == "Settings-privacy" ? 2 : 1
+            #expect(controls.count == expected)
             for control in controls {
                 #expect(control.bounds.width >= 110 && control.bounds.height >= 30)
                 #expect(control.url?.lastPathComponent == "Stash.app")
