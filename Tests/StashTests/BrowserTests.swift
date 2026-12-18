@@ -2,6 +2,33 @@ import Foundation
 import Testing
 @testable import Stash
 
+@MainActor @Test func librarySelectionStaysVisibleAndIndependentOfQueue() throws {
+    try temporaryHistory { store in
+        let first = try store.insert(Entry(kind: .text, text: "First", source: "Notes"))
+        let second = try store.insert(Entry(kind: .text, text: "Second", source: "Notes"))
+        let third = try store.insert(Entry(kind: .text, text: "Third", source: "Notes"))
+        let model = Browser(store)
+        model.queuing = true
+        model.choose(first)
+        model.chooseInLibrary(second, extending: false)
+        model.chooseInLibrary(third, extending: true)
+        #expect(model.multi == [second.id, third.id])
+        model.chooseInLibrary(third, extending: true)
+        #expect(model.selection == second.id)
+        #expect(model.multi == [second.id])
+        model.chooseInLibrary(second, extending: true)
+        #expect(model.selected == nil)
+        model.move(1)
+        #expect(model.selection == third.id)
+        model.chooseInLibrary(second, extending: true)
+        try store.delete([second.id])
+        model.reload()
+        #expect(model.multi == [third.id])
+        #expect(model.selection == third.id)
+        #expect(model.queue == [first.id])
+    }
+}
+
 @MainActor @Test func boardFilterAndOrderedQueue() throws {
     try temporaryHistory { store in
         let one = try store.insert(Entry(kind: .link, text: "https://example.org", source: "Browser"))

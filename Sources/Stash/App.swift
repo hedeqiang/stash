@@ -286,7 +286,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if code == 3 { NotificationCenter.default.post(name: .init("FocusStashSearch"), object: nil); return true }
             if code == 14, let item = model.selected, item.kind.isPicture { handle(.edit, item: item); return true }
             if code == 8, !editing, let entry = model.selected { handle(.copy, item: entry); return true }
-            if code == 0, library, !editing { model.multi = Set(model.items.map(\.id)); return true }
+            if code == 0, library, !editing {
+                model.multi = Set(model.items.map(\.id))
+                if model.selection == nil { model.selection = model.items.first?.id }
+                return true
+            }
             if code == 12 { quit(); return true }
             return false
         }
@@ -305,7 +309,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if code == 51, let entry = model.selected { handle(.delete, item: entry); return true }
         if (123...126).contains(code) {
             model.move(code == 123 || code == 126 ? -1 : 1)
-            model.multi.removeAll()
             return true
         }
         if !library, !flags.contains(.control), let input = event.characters,

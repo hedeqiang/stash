@@ -119,7 +119,10 @@ struct Library: View {
             Text(entry.date, style: .time).foregroundStyle(.secondary)
         }.padding(8).background(Ink.card, in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(model.selection == entry.id || model.multi.contains(entry.id) ? Ink.orange : Ink.line))
-            .contentShape(Rectangle()).onTapGesture { model.choose(entry) }
+            .contentShape(Rectangle()).onTapGesture { model.chooseInLibrary(entry) }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(model.selection == entry.id || model.multi.contains(entry.id) ? [.isSelected, .isButton] : [.isButton])
+            .accessibilityAction { model.chooseInLibrary(entry) }
             .onDrag { model.provider(entry) }.contextMenu { ItemMenu(model: model, item: entry) }
     }
 }

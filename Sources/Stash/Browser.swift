@@ -116,7 +116,10 @@ final class Browser: ObservableObject {
             let filtered = try store.list(query, limit: count + 1, filter: filter)
             hasMore = filtered.count > count
             items = Array(filtered.prefix(count))
-            if reset || !items.contains(where: { $0.id == selection }) { selection = items.first?.id }
+            if !multi.isEmpty { multi.formIntersection(items.map(\.id)) }
+            if reset || !items.contains(where: { $0.id == selection }) {
+                selection = items.first(where: { multi.contains($0.id) })?.id ?? items.first?.id
+            }
         } catch { failed(error.localizedDescription) }
     }
 
@@ -124,17 +127,37 @@ final class Browser: ObservableObject {
 
     func move(_ step: Int) {
         guard !items.isEmpty else { return }
-        let index = items.firstIndex { $0.id == selection } ?? 0
+        multi.removeAll()
+        guard let index = items.firstIndex(where: { $0.id == selection }) else {
+            selection = items.first?.id
+            return
+        }
         if index + step >= items.count && hasMore { more() }
         selection = items[max(0, min(index + step, items.count - 1))].id
     }
 
     func choose(_ item: Entry) {
+        library = false
+        multi.removeAll()
         selection = item.id
         if queuing { enqueue(item) }
-        if library && NSEvent.modifierFlags.contains(.command) {
-            if multi.contains(item.id) { multi.remove(item.id) } else { multi.insert(item.id) }
-        } else { multi = [item.id] }
+    }
+
+    func chooseInLibrary(_ item: Entry, extending: Bool = NSEvent.modifierFlags.contains(.command)) {
+        library = true
+        guard extending else {
+            selection = item.id
+            multi = [item.id]
+            return
+        }
+        if multi.isEmpty, let selection { multi.insert(selection) }
+        if multi.remove(item.id) != nil {
+            // Keep the detail pane and delete action on a remaining selection.
+            if selection == item.id { selection = items.first(where: { multi.contains($0.id) })?.id }
+        } else {
+            multi.insert(item.id)
+            selection = item.id
+        }
     }
 
     func enqueue(_ item: Entry) {

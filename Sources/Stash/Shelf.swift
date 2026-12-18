@@ -133,7 +133,11 @@ struct Card: View {
         if seconds < 86400 { return "\(seconds / 3600)" + L(" h", " 小时") }
         return item.date.formatted(.dateTime.month().day())
     }
-    var selected: Bool { item.id == model.selection || (model.library && model.multi.contains(item.id)) }
+    var selected: Bool { item.id == model.selection || (index == nil && model.multi.contains(item.id)) }
+    private func choose() {
+        if index == nil { model.chooseInLibrary(item) }
+        else { model.choose(item) }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if index != nil {
@@ -161,13 +165,13 @@ struct Card: View {
             .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(selected ? Ink.orange : Ink.line, lineWidth: selected ? 2 : 1))
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { model.act(.paste, item) }
-            .simultaneousGesture(TapGesture().onEnded { model.choose(item) })
+            .simultaneousGesture(TapGesture().onEnded { choose() })
             .onDrag { model.provider(item) }
             .contextMenu { ItemMenu(model: model, item: item) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(item.kind.title) · \(item.title) · \(item.source)")
             .accessibilityAddTraits(selected ? [.isSelected, .isButton] : [.isButton])
-            .accessibilityAction { model.choose(item) }
+            .accessibilityAction { choose() }
     }
 }
 
