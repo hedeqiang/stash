@@ -143,6 +143,12 @@ public final class CaptureController {
     public init() { authorization = .system }
     init(authorization: CaptureAuthorization) { self.authorization = authorization }
 
+    /// True while any capture interface is on screen: picker, countdown, permission prompt,
+    /// scrolling capture or recording. Hosts use this to defer unrelated windows.
+    public var isBusy: Bool {
+        picker != nil || countdown != nil || permissionPanel != nil || scrolling != nil || recording != nil
+    }
+
     /// Setup and countdown can be cancelled safely. Captured frames need a decision.
     public func revealUnsavedCapture() -> Bool {
         if let recording, recording.hasUnsavedMovie {

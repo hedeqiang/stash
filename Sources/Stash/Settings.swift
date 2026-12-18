@@ -745,7 +745,7 @@ struct SettingsView: View {
             }
             Section {
                 LabeledContent("Stash", value: UpdateVersion.display)
-                Button(L("Check for updates…", "检查更新…")) { Updater.check() }
+                UpdateSettingsRows()
                 Button(L("About Stash", "关于 Stash")) { session.select(.about) }
             }
         case .about:
