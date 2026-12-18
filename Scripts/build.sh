@@ -22,7 +22,7 @@ for arch in "${archs[@]}"; do
     inputs+=("$staging/$arch")
 done
 lipo -create "${inputs[@]}" -output "$app/Contents/MacOS/Stash"
-lipo -verify_arch "${archs[@]}" "$app/Contents/MacOS/Stash"
+for arch in "${archs[@]}"; do lipo "$app/Contents/MacOS/Stash" -verify_arch "$arch"; done
 cp Resources/Info.plist "$app/Contents/"
 cp LICENSE "$app/Contents/Resources/"
 if [[ -f Resources/Stash.icns ]]; then cp Resources/Stash.icns "$app/Contents/Resources/"; fi

@@ -73,7 +73,7 @@ trap 'exit 130' INT TERM
 verify_app() {
     local bundle=$1
     check_plist "$bundle/Contents/Info.plist"
-    lipo -verify_arch arm64 x86_64 "$bundle/Contents/MacOS/Stash"
+    for arch in arm64 x86_64; do lipo "$bundle/Contents/MacOS/Stash" -verify_arch "$arch"; done
     codesign --verify --deep --strict --verbose=2 "$bundle"
     codesign -dv --verbose=4 "$bundle" 2> "$temp/identity"
     grep -q '^Authority=Developer ID Application:' "$temp/identity" || fail 'Developer ID Application signature required.'
