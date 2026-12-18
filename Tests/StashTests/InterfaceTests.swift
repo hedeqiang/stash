@@ -47,12 +47,63 @@ struct InterfaceTests {
         defaults.set(false, forKey: "grid")
         try await render("Library-List", 960, 630, Library(model: library), defaults)
 
+        let appURL = try appFixture(in: root)
+        let permissions = PermissionState(preview: appURL)
+        let guide = PermissionGuide(kind: .accessibility, appURL: appURL, request: {}, close: {})
+        try await render("PermissionGuide", Int(PermissionGuide.size.width), Int(PermissionGuide.size.height), guide, defaults)
+        let screenGuide = PermissionGuide(kind: .screen, appURL: appURL, request: {}, close: {})
+        try await render("PermissionScreenGuide", Int(PermissionGuide.size.width), Int(PermissionGuide.size.height), screenGuide, defaults)
+        for stage in 1...2 {
+            let welcome = Welcome(permissions: permissions, stage: stage, done: { _ in })
+            try await render("Permission-\(stage)", 570, 382, welcome, defaults)
+        }
         for page in Page.allCases {
             let view = SettingsView(page: page, shortcuts: Shortcuts(), translation: .init(), store: store,
                                     cleanup: { _ in Issue.record("Unexpected cleanup") },
-                                    notify: { _ in Issue.record("Unexpected notification") })
+                                    notify: { _ in Issue.record("Unexpected notification") }, permissions: permissions)
             try await render("Settings-\(page)", 1024, 782, view, defaults)
         }
+    }
+
+    private func appFixture(in root: URL) throws -> URL {
+        let app = root.appendingPathComponent("Test folder #1 授权/Stash.app")
+        let contents = app.appendingPathComponent("Contents")
+        let executable = contents.appendingPathComponent("MacOS/Stash")
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: contents.appendingPathComponent("Resources"), withIntermediateDirectories: true)
+        let info = ["CFBundleName": "Stash", "CFBundleIdentifier": "com.hedeqiang.stash",
+                    "CFBundleExecutable": "Stash", "CFBundlePackageType": "APPL", "CFBundleIconFile": "Stash.icns"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: contents.appendingPathComponent("Info.plist"))
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let icon = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Resources/Stash.icns")
+        try FileManager.default.copyItem(at: icon, to: contents.appendingPathComponent("Resources/Stash.icns"))
+        return app
+    }
+
+    @Test func permissionDragOnlyExportsTheApplicationURL() throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = try appFixture(in: root)
+        let bundle = try #require(Bundle(url: app))
+        let url = try #require(PermissionState.appLocation(bundle))
+        #expect(url.path == app.path)
+        #expect(PermissionDragSource.item(for: app.appendingPathComponent("Contents/MacOS/Stash")) == nil)
+        #expect(PermissionDragSource.item(for: URL(string: "https://example.org/Test.app")!) == nil)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let item = try #require(PermissionDragSource.item(for: url))
+        #expect(item.types == [.fileURL])
+        #expect(board.writeObjects([item]))
+        let urls = try #require(board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])
+        #expect(urls.map(\.path) == [app.path])
+        #expect(AppPermission.allCases.filter(\.supportsAppDrop) == [.screen, .accessibility])
+        #expect(AppPermission.screen.settingsURL.absoluteString.hasSuffix("Privacy_ScreenCapture"))
+        #expect(AppPermission.accessibility.settingsURL.absoluteString.hasSuffix("Privacy_Accessibility"))
+        #expect(Set(AppPermission.allCases.map(\.settingsURL)).count == 4)
     }
 
     private func render<V: View>(_ name: String, _ width: Int, _ height: Int, _ content: V,
@@ -72,6 +123,21 @@ struct InterfaceTests {
         host.layoutSubtreeIfNeeded()
         #expect(!window.isVisible)
         #expect(host.bounds.size == rect.size)
+        if name.hasPrefix("Permission") || name == "Settings-privacy" {
+            func controls(in view: NSView) -> [PermissionDragSource] {
+                if let control = view as? PermissionDragSource { return [control] }
+                return view.subviews.flatMap { controls(in: $0) }
+            }
+            let controls = controls(in: host)
+            #expect(controls.count == (name == "Settings-privacy" ? 2 : 1))
+            for control in controls {
+                #expect(control.bounds.width >= 110 && control.bounds.height >= 30)
+                #expect(control.url?.lastPathComponent == "Stash.app")
+                let center = NSPoint(x: control.bounds.midX, y: control.bounds.midY)
+                let point = control.convert(center, to: host.superview)
+                #expect(host.hitTest(point) === control)
+            }
+        }
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let image = try #require(bitmap.cgImage)

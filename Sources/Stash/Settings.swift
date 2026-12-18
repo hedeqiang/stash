@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 import ServiceManagement
 import StashEditor
 import StashTranslation
@@ -46,53 +47,291 @@ enum Preferences {
     }
 }
 
+enum AppPermission: CaseIterable, Identifiable {
+    case screen, accessibility, microphone, camera
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .screen: L("Screen & System Audio Recording", "屏幕与系统录音")
+        case .accessibility: L("Accessibility", "辅助功能")
+        case .microphone: L("Microphone", "麦克风")
+        case .camera: L("Camera", "摄像头")
+        }
+    }
+    var detail: String {
+        switch self {
+        case .screen: L("Capture, record and read text on screen. Reopen Stash if macOS asks.", "用于截图、录屏和屏幕取字。授权后如有提示，请重新打开 Stash。")
+        case .accessibility: L("Paste back and read selected text. Without access, you can still copy.", "用于粘贴回原应用、读取选中文字。未授权时仍可复制。")
+        case .microphone: L("Record your voice when you turn on the microphone.", "仅在录屏时打开麦克风才录入你的声音。")
+        case .camera: L("Show your camera in a picture-in-picture recording.", "用于录屏时的摄像头画中画。")
+        }
+    }
+    var icon: String {
+        switch self {
+        case .screen: "viewfinder"
+        case .accessibility: "accessibility"
+        case .microphone: "mic"
+        case .camera: "video"
+        }
+    }
+    var supportsAppDrop: Bool { self == .screen || self == .accessibility }
+    var settingsURL: URL {
+        let pane = switch self {
+        case .screen: "ScreenCapture"
+        case .accessibility: "Accessibility"
+        case .microphone: "Microphone"
+        case .camera: "Camera"
+        }
+        return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_" + pane)!
+    }
+    var media: AVMediaType? {
+        switch self {
+        case .camera: .video
+        case .microphone: .audio
+        default: nil
+        }
+    }
+}
+
 @MainActor
 final class PermissionState: ObservableObject {
-    @Published var screen = false
-    @Published var access = false
-    func check() {
-        screen = CGPreflightScreenCaptureAccess()
-        access = AXIsProcessTrusted()
+    @Published private(set) var allowed = Set<AppPermission>()
+    @Published private(set) var requested = Set<AppPermission>()
+    @Published var failedToOpen = false
+    let appURL: URL?
+    private let live: Bool
+    private var panel: FloatingPanel?
+    private var refresh: Task<Void, Never>?
+
+    init() {
+        live = true
+        appURL = Self.appLocation(Bundle.main)
     }
-    func request(_ screen: Bool) {
-        if screen {
-            if !CGRequestScreenCaptureAccess() { open("ScreenCapture") }
+
+    init(preview: URL?, allowed: Set<AppPermission> = []) {
+        live = false
+        appURL = preview
+        self.allowed = allowed
+    }
+
+    static func appLocation(_ bundle: Bundle) -> URL? {
+        let url = bundle.bundleURL.standardizedFileURL
+        guard bundle.bundleIdentifier == "com.hedeqiang.stash",
+              url.isFileURL, url.pathExtension.lowercased() == "app",
+              let binary = bundle.executableURL, FileManager.default.isExecutableFile(atPath: binary.path) else { return nil }
+        return url
+    }
+
+    func check() {
+        guard live else { return }
+        var grants = Set<AppPermission>()
+        if CGPreflightScreenCaptureAccess() { grants.insert(.screen) }
+        if AXIsProcessTrusted() { grants.insert(.accessibility) }
+        for kind in [AppPermission.microphone, .camera] {
+            if let device = kind.media {
+                let status = AVCaptureDevice.authorizationStatus(for: device)
+                if status == .authorized { grants.insert(kind) }
+                if status != .notDetermined, !requested.contains(kind) { requested.insert(kind) }
+            }
+        }
+        if grants != allowed { allowed = grants }
+    }
+
+    func request(_ kind: AppPermission) {
+        guard live else { return }
+        if let media = kind.media {
+            guard AVCaptureDevice.authorizationStatus(for: media) == .notDetermined else { open(kind); return }
+            Task { [weak self] in
+                _ = await AVCaptureDevice.requestAccess(for: media)
+                self?.check()
+            }
+            return
+        }
+        if kind == .screen {
+            if !CGRequestScreenCaptureAccess() { open(kind) }
         } else {
             let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-            if !AXIsProcessTrustedWithOptions(options) { open("Accessibility") }
+            if !AXIsProcessTrustedWithOptions(options) { open(kind) }
         }
         check()
     }
-    private func open(_ pane: String) {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_" + pane) { NSWorkspace.shared.open(url) }
+
+    func open(_ kind: AppPermission) {
+        guard live else { return }
+        dismiss()
+        let screen = FloatingPanel.screen
+        failedToOpen = !NSWorkspace.shared.open(kind.settingsURL)
+        guard !failedToOpen, kind.supportsAppDrop, let appURL, !allowed.contains(kind) else { return }
+        let guide = PermissionGuide(kind: kind, appURL: appURL, request: { [weak self] in self?.request(kind) }, close: { [weak self] in self?.dismiss() })
+        let helper = FloatingPanel(guide, size: PermissionGuide.size, interactive: false)
+        helper.setFrameOrigin(NSPoint(x: screen.minX + 16, y: screen.midY - PermissionGuide.size.height / 2))
+        helper.isMovableByWindowBackground = true
+        helper.title = kind.title
+        helper.orderFrontRegardless()
+        panel = helper
+        refresh = Task { [weak self] in
+            for _ in 0..<180 {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.check()
+                if self.allowed.contains(kind) { self.dismiss(); return }
+            }
+            self?.dismiss()
+        }
+    }
+
+    func dismiss() {
+        refresh?.cancel()
+        refresh = nil
+        panel?.orderOut(nil)
+        panel = nil
+    }
+}
+
+// Export a Finder-compatible file URL for the running bundle. A successful drop
+// does not imply authorization. Only macOS permission checks update the status.
+@MainActor
+final class PermissionDragSource: NSView, NSDraggingSource {
+    var url: URL?
+    private var start: NSPoint?
+    override var acceptsFirstResponder: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { start = event.locationInWindow }
+    override func mouseUp(with event: NSEvent) { start = nil }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+
+    static func item(for url: URL) -> NSPasteboardItem? {
+        guard url.isFileURL, url.pathExtension.lowercased() == "app" else { return nil }
+        let writer = NSPasteboardItem()
+        return writer.setString(url.absoluteString, forType: .fileURL) ? writer : nil
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let point = event.locationInWindow
+        guard let start, hypot(point.x - start.x, point.y - start.y) >= 4, let url,
+              let item = Self.item(for: url) else { return }
+        self.start = nil
+        let center = convert(point, from: nil)
+        let dragging = NSDraggingItem(pasteboardWriter: item)
+        dragging.setDraggingFrame(NSRect(x: center.x - 26, y: center.y - 26, width: 52, height: 52),
+                                  contents: NSWorkspace.shared.icon(forFile: url.path))
+        beginDraggingSession(with: [dragging], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        [.copy, .link, .generic]
+    }
+    func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
+}
+
+private struct PermissionDragArea: NSViewRepresentable {
+    let appURL: URL
+    func makeNSView(context: Context) -> PermissionDragSource { PermissionDragSource() }
+    func updateNSView(_ view: PermissionDragSource, context: Context) { view.url = appURL }
+}
+
+struct AppDragChip: View {
+    let url: URL
+    @Local private var hovered = false
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 23, height: 23)
+            Text(url.lastPathComponent).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+            Image(systemName: "hand.draw").font(.system(size: 13)).foregroundStyle(Ink.orange)
+        }.padding(.horizontal, 9).frame(minWidth: 128, maxWidth: 175).frame(height: 36)
+            .background(Ink.orange.opacity(hovered ? 0.19 : 0.07), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.orange.opacity(hovered ? 1 : 0.65),
+                     style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            .overlay(PermissionDragArea(appURL: url))
+            .onHover { hovered = $0 }
+            .help(L("Drag this app to the permission list", "将此应用拖进权限列表") + "\n" + url.path)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L("Drag Stash to the permission list", "将 Stash 拖入权限列表"))
+            .accessibilityAction(named: L("Show in Finder", "在访达中显示")) {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+    }
+}
+
+struct PermissionGuide: View {
+    static let size = CGSize(width: 318, height: 249)
+    let kind: AppPermission
+    let appURL: URL
+    let request: () -> Void
+    let close: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: kind.icon).foregroundStyle(Ink.orange)
+                Text(kind.title).font(.system(size: 13, weight: .semibold)).lineLimit(2)
+                Spacer(minLength: 0)
+                Symbol("xmark", L("Close", "关闭"), close)
+            }
+            Text(L("Drag Stash into the list, then turn it on. If it’s already listed, just turn it on.",
+                   "将 Stash 拖入系统设置的权限列表，打开开关。如果已有 Stash，直接打开开关即可。"))
+                .font(.system(size: 13)).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 9) {
+                AppDragChip(url: appURL)
+                Image(systemName: "arrow.right").foregroundStyle(Ink.orange)
+            }.frame(maxWidth: .infinity)
+            Spacer(minLength: 0)
+            HStack {
+                Text(L("Can’t drop? Use the + button.", "拖不进去？点列表下方的 ＋。"))
+                Spacer(minLength: 2)
+                Button(L("Show in Finder", "在访达中显示")) {
+                    NSWorkspace.shared.activateFileViewerSelecting([appURL])
+                }.buttonStyle(.plain).foregroundStyle(Ink.orange)
+            }.font(.system(size: 11.5)).foregroundStyle(Ink.muted)
+            Button(action: request) {
+                Text(L("Request access…", "请求系统授权…")).frame(maxWidth: .infinity)
+            }.buttonStyle(Primary())
+        }.padding(16).frame(width: Self.size.width, height: Self.size.height)
+            .foregroundStyle(Ink.text).background(Ink.base)
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Ink.line))
+            .environment(\.colorScheme, .dark)
     }
 }
 
 struct PermissionRow: View {
     @ObservedObject var state: PermissionState
-    let screen: Bool
-    var granted: Bool { screen ? state.screen : state.access }
-    var title: String { screen ? L("Screen recording", "屏幕录制") : L("Accessibility", "辅助功能") }
-    var detail: String {
-        screen ? L("Take screenshots, record and read text on screen. Reopen Stash after granting access.", "用于截图、录屏和屏幕取字。授权后请重新打开 Stash。") :
-            L("Paste into other apps and read selected text. Without access Stash only copies.", "用于粘贴回原应用和读取选中文字。未授权时仍可复制。")
-    }
+    let kind: AppPermission
+    var granted: Bool { state.allowed.contains(kind) }
     var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: screen ? "viewfinder" : "accessibility").font(.title).foregroundStyle(Ink.orange)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).bold()
-                Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: kind.icon).font(.system(size: 16)).foregroundStyle(Ink.orange)
+                    .frame(width: 30, height: 30).background(Ink.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(kind.title).font(.system(size: 13, weight: .semibold))
+                    Text(kind.detail).font(.system(size: 12)).lineSpacing(2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 2)
+                if granted {
+                    Label(L("Allowed", "已允许"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                } else if !kind.supportsAppDrop && state.requested.contains(kind) {
+                    Button(L("Open Settings", "打开设置")) { state.open(kind) }
+                } else {
+                    Button(L("Allow…", "允许…")) { state.request(kind) }
+                }
             }
-            Spacer()
-            if granted { Label(L("Allowed", "已允许"), systemImage: "checkmark.circle").foregroundStyle(.green) }
-            else { Button(L("Allow…", "允许…")) { state.request(screen) } }
-        }.padding(.vertical, 10)
+            if !granted && kind.supportsAppDrop {
+                HStack(spacing: 10) {
+                    Button(L("Open System Settings", "打开系统设置")) { state.open(kind) }
+                        .buttonStyle(.plain).foregroundStyle(Ink.orange)
+                    if let url = state.appURL {
+                        Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(.secondary)
+                        Text(L("Drag to list", "拖入列表")).foregroundStyle(.secondary)
+                        AppDragChip(url: url)
+                    }
+                }.font(.system(size: 12)).padding(.leading, 42)
+            }
+        }.padding(.vertical, 9)
     }
 }
 
 struct Welcome: View {
-    @StateObject var permissions = PermissionState()
+    @ObservedObject var permissions = PermissionState()
     @Local var stage = 0
     let done: (Bool) -> Void
     var body: some View {
@@ -107,7 +346,7 @@ struct Welcome: View {
             if stage == 0 {
                 Text(L("Stash can save new copies locally for 30 days. Hidden and temporary items are skipped. Unmarked secrets can still be saved. Pause history from the menu bar at any time.", "Stash 可在本机保存新复制的内容，默认保留 30 天。会跳过标记为隐藏或临时的内容，未标记的敏感信息仍可能被记录。可随时从菜单栏暂停。"))
                     .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
-            } else { PermissionRow(state: permissions, screen: stage == 1) }
+            } else { PermissionRow(state: permissions, kind: stage == 1 ? .screen : .accessibility) }
             Spacer()
             HStack {
                 if stage == 0 {
@@ -118,8 +357,13 @@ struct Welcome: View {
                     if stage == 2 { done(true) } else { stage += 1 }
                 }.buttonStyle(Primary())
             }
-        }.padding(30).frame(width: 526, height: 340)
+        }.padding(30).frame(width: 570, height: 382)
+            .background(Ink.base).foregroundStyle(Ink.text).environment(\.colorScheme, .dark)
+            .alert(L("Open Privacy & Security in System Settings", "请在系统设置中打开隐私与安全"),
+                   isPresented: $permissions.failedToOpen) { Button(L("OK", "好")) {} }
             .onAppear { permissions.check() }
+            .onDisappear { permissions.dismiss() }
+            .onChange(of: stage) { permissions.dismiss() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in permissions.check() }
     }
 }
@@ -132,7 +376,7 @@ struct SettingsView: View {
     let store: History
     let cleanup: (Bool) -> Void
     let notify: (String) -> Void
-    @StateObject var permissions = PermissionState()
+    @ObservedObject var permissions = PermissionState()
     @AppStorage("appearance") var appearance = "auto"
     @AppStorage("shelfTop") var top = false
     @AppStorage("afterCapture") var afterCapture = "copy"
@@ -183,8 +427,12 @@ struct SettingsView: View {
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }.frame(minWidth: 790, minHeight: 560).tint(Ink.action)
+            .onChange(of: page) { permissions.dismiss(); if page == .privacy { permissions.check() } }
             .background(dark ? Ink.rgb(0x131418) : Color(nsColor: .windowBackgroundColor))
+            .alert(L("Open Privacy & Security in System Settings", "请在系统设置中打开隐私与安全"),
+                   isPresented: $permissions.failedToOpen) { Button(L("OK", "好")) {} }
             .onAppear { permissions.check() }
+            .onDisappear { permissions.dismiss() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in permissions.check() }
     }
 
@@ -268,11 +516,10 @@ struct SettingsView: View {
                 diskUsage = await Preferences.storage(at: store.root)
             }
         case .privacy:
-            DiagnosticsView()
-            Section {
-                PermissionRow(state: permissions, screen: true)
-                PermissionRow(state: permissions, screen: false)
+            Section(L("Permissions", "系统权限")) {
+                ForEach(AppPermission.allCases) { kind in PermissionRow(state: permissions, kind: kind) }
             }
+            DiagnosticsView()
             Section(L("Ignored apps · one bundle identifier per line", "忽略的应用 · 每行一个 App 标识符")) {
                 TextEditor(text: $ignored).font(.body.monospaced()).frame(minHeight: 105)
                 Button(L("Add app…", "添加应用…")) {

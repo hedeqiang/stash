@@ -5,6 +5,14 @@ import StashEditor
 
 extension App {
     func connectFeatures() {
+        capture.onPrivacySettings = { [weak self] screen in
+            guard let self, !self.demo else { return }
+            self.permissionState.check()
+            self.permissionState.open(screen ? .screen : .accessibility)
+            if self.permissionState.failedToOpen {
+                self.panels.notify(L("Open System Settings → Privacy & Security.", "请打开系统设置 → 隐私与安全。"))
+            }
+        }
         capture.shortcutLabel = { [weak self] mode in
             guard let self, let action = Action(rawValue: mode.rawValue), !self.shortcuts.conflicts.contains(action) else { return nil }
             return self.shortcuts.bindings[action]?.label

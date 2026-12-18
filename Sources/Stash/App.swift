@@ -23,6 +23,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let cloud = CloudLink()
     let shortcuts = Shortcuts()
     let panels = Panels()
+    let permissionState = PermissionState()
     let capture = CaptureController()
     let editor = EditorController()
     lazy var translation = TranslationController(demo: demo)
@@ -379,7 +380,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func welcome() {
-        let content = Welcome { [weak self] enable in
+        let content = Welcome(permissions: permissionState) { [weak self] enable in
             guard let self else { return }
             self.defaults.set(true, forKey: "welcomed")
             self.defaults.set(!enable, forKey: "paused")
@@ -387,12 +388,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.begin()
             self.performAction(.shelf)
         }
-        welcomeWindow = showWindow(welcomeWindow, title: L("Welcome to Stash", "欢迎使用 Stash"), size: CGSize(width: 526, height: 340), content: content)
+        welcomeWindow = showWindow(welcomeWindow, title: L("Welcome to Stash", "欢迎使用 Stash"), size: CGSize(width: 570, height: 382), content: content)
     }
 
     func showSettings(_ page: Page = .general) {
         let content = SettingsView(page: page, cloud: cloud, shortcuts: shortcuts, translation: translation, store: store,
-                                   cleanup: { [weak self] in self?.cleanup($0) }, notify: { [weak self] in self?.panels.notify($0) })
+                                   cleanup: { [weak self] in self?.cleanup($0) }, notify: { [weak self] in self?.panels.notify($0) }, permissions: permissionState)
         settingsWindow = showWindow(settingsWindow, title: L("Stash Settings", "Stash 设置"), size: CGSize(width: 1024, height: 782), unified: true, content: content)
     }
 
