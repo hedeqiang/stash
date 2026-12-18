@@ -47,10 +47,10 @@ final class Panels {
     func show(_ model: Browser) {
         if showing { dismiss(); return }
         let screen = FloatingPanel.screen
-        if shelf == nil { shelf = FloatingPanel(Shelf(model: model), size: CGSize(width: screen.width, height: 410)) }
+        if shelf == nil { shelf = FloatingPanel(Shelf(model: model), size: CGSize(width: screen.width, height: 440)) }
         guard let shelf else { return }
         let top = UserDefaults.standard.bool(forKey: "shelfTop")
-        let height = min(screen.height, 410)
+        let height = min(screen.height, 440)
         let target = CGRect(x: screen.minX, y: top ? screen.maxY - height : screen.minY, width: screen.width, height: height)
         let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         shelf.setFrame(animate ? target.offsetBy(dx: 0, dy: top ? 34 : -34) : target, display: false)

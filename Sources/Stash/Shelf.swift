@@ -2,29 +2,61 @@ import SwiftUI
 
 typealias Local<Value> = SwiftUI.State<Value>
 enum Ink {
-    static let orange = Color(red: 1, green: 0.47, blue: 0.24)
-    static let action = Color(red: 0.79, green: 0.30, blue: 0.11)
-    static let base = Color(white: 0.075)
-    static let card = Color(white: 0.115)
-    static let fill = Color.white.opacity(0.055)
-    static let line = Color.white.opacity(0.12)
-    static let dots: [Color] = [.blue, .yellow, .mint, .pink, .purple, .orange]
+    static func rgb(_ value: Int) -> Color {
+        Color(.sRGB, red: Double((value >> 16) & 255) / 255,
+              green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
+    }
+    static let orange = rgb(0xFF884B)
+    static let action = rgb(0xD65A26)
+    static let base = rgb(0x141518)
+    static let center = rgb(0x0F1013)
+    static let card = rgb(0x1D1E22)
+    static let selected = rgb(0x2C2D33)
+    static let fill = rgb(0x26272C)
+    static let line = rgb(0x303137)
+    static let muted = rgb(0xACADB6)
+    static let text = rgb(0xF2F2F4)
+    static let dots = [0x779FFF, 0xF7BB51, 0x52CD95, 0xEA8EC4, 0xA695FB, 0xFD895A].map(rgb)
 }
 
 extension Kind {
     var tint: Color {
         switch self {
         case .image, .screenshot: Ink.orange
-        case .link: .init(red: 0.55, green: 0.71, blue: 1)
-        case .recording: .yellow
-        case .translation: .cyan
-        case .code: .mint
-        case .color: .pink
-        default: .white.opacity(0.82)
+        case .link: Ink.rgb(0x91B2FF)
+        case .recording: Ink.rgb(0xFAC35B)
+        case .translation: Ink.rgb(0x71D8F6)
+        case .code: Ink.rgb(0x54CF98)
+        case .color: Ink.rgb(0xF39DDD)
+        default: Ink.rgb(0xC4C5CE)
         }
     }
 }
 
+extension Entry {
+    var displayTitle: String {
+        if kind == .file { return URL(fileURLWithPath: title).lastPathComponent }
+        if kind == .link, let url = URL(string: text), let host = url.host {
+            let page = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
+            return page.isEmpty || page == "/" ? host : page.replacingOccurrences(of: "-", with: " ").capitalized
+        }
+        return title
+    }
+    var subtitle: String {
+        if !detail.isEmpty { return detail }
+        switch kind {
+        case .text, .rich: return "\(text.count)" + L(" chars", " 字")
+        case .link: return L("Web page", "网页")
+        case .code: return L("Code", "代码")
+        case .file: return URL(fileURLWithPath: title).pathExtension.uppercased()
+        default: return ""
+        }
+    }
+    var durationLabel: String? {
+        let duration = detail.components(separatedBy: " · ").first ?? ""
+        return duration.contains(":") ? duration : nil
+    }
+}
 struct Symbol: View {
     let name: String
     let label: String
@@ -35,7 +67,7 @@ struct Symbol: View {
     }
     var body: some View {
         Button(action: perform) {
-            Image(systemName: name).frame(width: 26, height: 26).contentShape(Rectangle())
+            Image(systemName: name).font(.system(size: 13, weight: .regular)).frame(width: 30, height: 30).contentShape(Rectangle())
                 .background(active ? Ink.action : Color.clear, in: RoundedRectangle(cornerRadius: 6))
         }.buttonStyle(.plain).help(label).accessibilityLabel(label)
     }
@@ -56,7 +88,8 @@ struct SearchBar: View {
     var body: some View {
         HStack {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField(L("Search, even text in images", "搜索内容或图片中的文字"), text: $model.query)
+            TextField("", text: $model.query, prompt: Text(L("Search, even text in images", "搜索内容或图片中的文字")).foregroundColor(Ink.muted))
+                .accessibilityLabel(L("Search", "搜索")).font(.system(size: 13, weight: .regular))
                 .textFieldStyle(.plain).focused($focused)
                 .onReceive(NotificationCenter.default.publisher(for: .init("FocusStashSearch"))) { notification in
                     if (notification.object as? Bool) == inLibrary { focused = true }
@@ -64,8 +97,8 @@ struct SearchBar: View {
             if !model.query.isEmpty {
                 Symbol("xmark.circle.fill", L("Clear", "清除")) { model.query = "" }
             }
-        }.padding(.horizontal, 10).frame(minWidth: 150, idealWidth: 258, maxWidth: 315).frame(height: 32)
-            .background(Ink.fill, in: RoundedRectangle(cornerRadius: 8))
+        }.padding(.horizontal, 12).frame(minWidth: 142, idealWidth: 238, maxWidth: inLibrary ? 240 : 280).frame(height: 34)
+            .background(Ink.card, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(focused ? Ink.orange : Ink.line))
     }
 }
@@ -74,6 +107,7 @@ struct EntryPreview: View {
     let item: Entry
     let store: History
     var full = false
+    var compact = false
 
     var color: Color {
         var s = item.text.trimmingCharacters(in: .whitespacesAndNewlines).dropFirst().description
@@ -81,47 +115,102 @@ struct EntryPreview: View {
         let n = Int(s.prefix(6), radix: 16) ?? 0
         return Color(red: Double(n >> 16) / 255, green: Double(n >> 8 & 255) / 255, blue: Double(n & 255) / 255)
     }
+    private var address: String {
+        guard let url = URL(string: item.text), let host = url.host else { return item.title }
+        return host + (url.path == "/" ? "" : url.path)
+    }
+    private var colorInfo: String {
+        let value = item.text.trimmingCharacters(in: .whitespacesAndNewlines).dropFirst()
+        let hex = value.count == 3 ? value.map { "\($0)\($0)" }.joined() : String(value.prefix(6))
+        let n = Int(hex, radix: 16) ?? 0
+        return "rgb  \(n >> 16)  \((n >> 8) & 255)  \(n & 255)"
+    }
+    @ViewBuilder private var bitmap: some View {
+        if let image = NSImage(contentsOf: full ? store.url(item) : store.url(item, "thumb.png")) {
+            if full { Image(nsImage: image).resizable().scaledToFit() }
+            else {
+                GeometryReader { bounds in
+                    Image(nsImage: image).resizable().scaledToFill()
+                        .frame(width: bounds.size.width, height: bounds.size.height).clipped()
+                }
+            }
+        } else if item.kind.isPicture { Image(systemName: "photo") }
+    }
     @ViewBuilder var body: some View {
         ZStack {
             Ink.fill
             switch item.kind {
             case .screenshot, .image:
-                if let image = NSImage(contentsOf: full ? store.url(item) : store.url(item, "thumb.png")) {
-                    Image(nsImage: image).resizable().scaledToFit()
-                } else { Image(systemName: "photo") }
+                if compact || full { bitmap }
+                else { bitmap.clipShape(RoundedRectangle(cornerRadius: 5)).padding(8) }
             case .color:
                 color
-                Text(item.text).monospaced().padding(6).background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 5))
-            case .link:
-                VStack(alignment: .leading) {
-                    Image(systemName: "link").frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(item.kind.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
-                    Text(URL(string: item.text)?.host ?? item.title).bold().lineLimit(1)
-                    Text(item.text).lineLimit(1)
-                }.padding(10).foregroundStyle(item.kind.tint)
-            case .recording:
-                if let image = NSImage(contentsOf: store.url(item, "thumb.png")) {
-                    Image(nsImage: image).resizable().scaledToFit()
+                if compact {
+                    Text(item.text).font(.system(size: 14, weight: .semibold, design: .monospaced))
+                } else {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.text); Text(colorInfo)
+                    }.font(.system(size: 11, design: .monospaced)).foregroundStyle(.white)
+                        .padding(8).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 6))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(8)
                 }
-                Image(systemName: "play.circle.fill").font(.largeTitle).shadow(radius: 5)
+            case .link:
+                if compact {
+                    Ink.rgb(0x2E3950)
+                    Text(address).font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(item.kind.tint).lineLimit(1).truncationMode(.middle).padding(8)
+                } else {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Image(systemName: "link").font(.system(size: 15)).foregroundStyle(item.kind.tint)
+                            .frame(maxWidth: .infinity).frame(height: 54)
+                            .background(Ink.rgb(0x2E3950), in: RoundedRectangle(cornerRadius: 7))
+                        Text(item.displayTitle).fontWeight(.semibold).lineLimit(1)
+                        Text(address).foregroundStyle(item.kind.tint).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                    }.padding(10)
+                }
+            case .recording:
+                bitmap
+                if compact {
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.fill").font(.system(size: 10))
+                        Text(item.durationLabel ?? "MP4").font(.system(size: 14, weight: .semibold, design: .monospaced))
+                    }.shadow(radius: 3)
+                } else {
+                    Image(systemName: "play.circle.fill").font(.system(size: 40)).shadow(radius: 3)
+                    if let duration = item.durationLabel {
+                        Text(duration).font(.system(size: 11, weight: .medium)).padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 4))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(7)
+                    }
+                }
             case .file:
-                VStack {
-                    Image(systemName: "doc.fill").font(.title)
-                    Text(URL(fileURLWithPath: item.title).lastPathComponent).lineLimit(2)
-                }.padding()
+                if compact {
+                    Text(item.subtitle.isEmpty ? L("File", "文件") : item.subtitle)
+                        .font(.system(size: 14, weight: .semibold, design: .monospaced)).foregroundStyle(Ink.muted)
+                } else {
+                    VStack { Image(systemName: "doc.fill").font(.title); Text(item.displayTitle).lineLimit(2) }.padding()
+                }
             case .code:
-                Color.black.opacity(0.5)
-                Text(String(item.text.prefix(600))).monospaced().foregroundStyle(.mint).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12)
+                Ink.rgb(0x101114)
+                if compact {
+                    Text(item.title).lineLimit(1).font(.system(size: 13, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Ink.rgb(0xA7E6C5)).padding(10)
+                } else {
+                    Text(String(item.text.prefix(600))).font(.system(size: 11.5, design: .monospaced)).lineSpacing(4)
+                        .foregroundStyle(Ink.rgb(0xA7E6C5)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(11)
+                }
             case .translation:
                 VStack(alignment: .leading, spacing: 9) {
-                    Text(String(item.original.prefix(240))).foregroundStyle(.secondary).lineLimit(3)
-                        .padding(.leading, 9).overlay(alignment: .leading) { Rectangle().fill(.secondary).frame(width: 2) }
-                    Text(String(item.text.prefix(300))).layoutPriority(1)
+                    Text(String(item.original.prefix(240))).font(.system(size: 12)).foregroundStyle(Ink.muted)
+                        .lineLimit(compact ? 2 : 3).lineSpacing(2)
+                        .padding(.leading, 9).overlay(alignment: .leading) { Rectangle().fill(Ink.muted.opacity(0.35)).frame(width: 1) }
+                    Text(String(item.text.prefix(300))).lineSpacing(3).lineLimit(compact ? 2 : 4)
                 }.padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             default:
-                Text(String(item.text.prefix(600))).lineSpacing(3).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12)
+                Text(String(item.text.prefix(600))).lineSpacing(3).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(10)
             }
-        }.clipShape(RoundedRectangle(cornerRadius: 8))
+        }.font(.system(size: compact ? 12 : 13)).clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -142,30 +231,35 @@ struct Card: View {
         else { model.choose(item) }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: index == nil ? 5 : 9) {
             if index != nil {
                 HStack {
-                    Text(item.kind.title.uppercased()).fontWeight(.bold).tracking(0.6).foregroundStyle(item.kind.tint)
+                    Text(item.kind.title.uppercased()).fontWeight(.bold).tracking(0.7).foregroundStyle(item.kind.tint)
                     Spacer()
                     if item.favorite { Image(systemName: "star.fill").foregroundStyle(.yellow) }
                     if let number = model.queue.firstIndex(of: item.id) {
-                        Text("\(number+1)").bold().padding(.horizontal, 6).background(Ink.action, in: Capsule())
-                    } else { Text(age).foregroundStyle(.secondary) }
-                }.font(.system(size: 10)).lineLimit(1)
+                        Text("\(number + 1)").bold().padding(.horizontal, 6).background(Ink.action, in: Capsule())
+                    } else { Text(age).foregroundStyle(Ink.muted) }
+                }.font(.system(size: 11)).lineLimit(1).frame(height: 15)
             }
-            EntryPreview(item: item, store: model.store)
+            EntryPreview(item: item, store: model.store, compact: index == nil)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).layoutPriority(-1)
-            if index == nil { Text(item.title).fontWeight(.medium).lineLimit(1) }
-            HStack {
-                if index == nil { Text(item.kind.title).foregroundStyle(item.kind.tint) }
-                Text(item.source)
-                if index == nil { Text(item.date, style: .time) }
-                else if !item.detail.isEmpty { Text("· " + item.detail) }
-                Spacer(minLength: 0)
-                if let index, index < 9 { Text("⌘\(index + 1)") }
-            }.font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-        }.padding(11).background(Ink.card, in: RoundedRectangle(cornerRadius: 13))
-            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(selected ? Ink.orange : Ink.line, lineWidth: selected ? 2 : 1))
+            if index == nil {
+                Text(item.displayTitle).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    .padding(.top, 2)
+            }
+            HStack(spacing: 0) {
+                if index == nil {
+                    Text(item.kind.title).foregroundStyle(item.kind.tint)
+                    Text(" · " + item.source + " · " + item.date.formatted(date: .omitted, time: .shortened))
+                } else {
+                    Text(item.source + (item.subtitle.isEmpty ? "" : " · " + item.subtitle))
+                }
+                Spacer(minLength: 3)
+                if let index, index < 9 { Text("⌘\(index + 1)").fixedSize() }
+            }.font(.system(size: 11)).foregroundStyle(Ink.muted).lineLimit(1).frame(height: 14)
+        }.padding(index == nil ? 10 : 13).background(Ink.card, in: RoundedRectangle(cornerRadius: index == nil ? 12 : 14))
+            .overlay(RoundedRectangle(cornerRadius: index == nil ? 12 : 14).strokeBorder(selected ? Ink.orange : Ink.line, lineWidth: selected ? 2 : 1.5))
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { model.act(.paste, item) }
             .simultaneousGesture(TapGesture().onEnded { choose() })
@@ -254,9 +348,11 @@ struct BoardChip: View {
             HStack(spacing: 6) {
                 if let board { Circle().fill(Ink.dots[board.color % Ink.dots.count]).frame(width: 7) }
                 Text(board?.name ?? L("Inbox", "收件箱")).lineLimit(1)
-                if inLibrary { Spacer(minLength: 0) }
-                if model.filter == filter { Image(systemName: "checkmark").font(.caption) }
-            }.padding(.horizontal, 10).frame(height: 26).contentShape(Rectangle())
+                if inLibrary {
+                    Spacer(minLength: 0)
+                    Text("\(model.counts[filter, default: 0])").foregroundStyle(Ink.muted).font(.system(size: 12))
+                } else if model.filter == filter && board != nil { Image(systemName: "checkmark").font(.caption) }
+            }.padding(.horizontal, 10).frame(height: inLibrary ? 32 : 26).contentShape(Rectangle())
                 .background(model.filter == filter ? Color.white.opacity(0.11) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
         }.buttonStyle(.plain)
             .accessibilityAddTraits(model.filter == filter ? .isSelected : [])
@@ -273,84 +369,137 @@ struct BoardChip: View {
 
 struct Shelf: View {
     @ObservedObject var model: Browser
-    let filters: [Filter] = [.all, .captures, .text, .links, .colors, .files, .recordings, .translations, .favorites]
-    var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            HStack(spacing: 12) {
-                Image(systemName: "viewfinder").bold().frame(width: 30, height: 30).background(Ink.action, in: RoundedRectangle(cornerRadius: 8))
-                Text("Stash").font(.system(size: 17, weight: .bold))
-                SearchBar(model: model)
-                ScrollView(.horizontal) {
-                    HStack(spacing: 0) {
-                        ForEach(filters, id: \.self) { filter in
-                            Button { model.filter = filter } label: {
-                                HStack(spacing: 5) {
-                                    Text(filter.label)
-                                    if model.filter == filter { Text("\(model.items.count)" + (model.hasMore ? "+" : "")).foregroundStyle(Ink.orange) }
-                                }.padding(.horizontal, 10).frame(height: 26).contentShape(Rectangle())
-                                    .background(model.filter == filter ? Color.white.opacity(0.13) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                            }.buttonStyle(.plain)
-                        }
-                    }.padding(3).background(Ink.fill, in: RoundedRectangle(cornerRadius: 8))
-                }.scrollIndicators(.hidden)
-                Menu {
-                    ForEach(filters, id: \.self) { filter in
-                        Button((model.filter == filter ? "✓ " : "") + filter.label) { model.filter = filter }
-                    }
-                } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 21)
-                    .accessibilityLabel(L("Filter by type", "按类型筛选"))
-                Symbol("list.number", L("Paste queue", "粘贴队列"), active: model.queuing) { model.queuing.toggle() }
-                Symbol(Action.library.icon, Action.library.label) { model.launch(.library) }
-                Symbol(Action.settings.icon, Action.settings.label) { model.launch(.settings) }
-            }.frame(height: 34)
-            HStack {
-                Text(L("Pinboards", "固定板")).foregroundStyle(.secondary)
-                ScrollView(.horizontal) {
-                    HStack(spacing: 3) {
-                        BoardChip(model: model, board: nil)
-                        ForEach(model.boards) { board in BoardChip(model: model, board: board) }
-                        Symbol("plus", L("New pinboard", "新建固定板")) { model.startBoard(inLibrary: false) }
-                    }
-                }.scrollIndicators(.hidden)
-                if model.queuing || !model.queue.isEmpty {
-                    Text(L("Queue", "队列") + " · \(model.queue.count)").foregroundStyle(Ink.orange)
-                    Symbol("xmark", L("Clear queue", "清空队列")) { model.queue.removeAll(); model.queuing = false }
-                }
-            }.frame(height: 28)
-            if model.items.isEmpty {
-                let empty = model.query.isEmpty && model.filter == .all
-                ContentUnavailableView(empty ? L("Your Shelf is empty", "Shelf 还是空的") : L("No matches", "未找到结果"),
-                                       systemImage: "square.stack", description: Text(empty ? L("Copy something or take a screenshot.", "复制内容或截取屏幕后会显示在这里。") : L("Try a different search or select All.", "试试其他关键词，或选择全部类型。")))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal) {
-                        LazyHStack(spacing: 14) {
-                            ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-                                Card(model: model, item: item, index: index).frame(width: 204, height: 221).id(item.id)
-                            }
-                            if model.hasMore { Button(L("More", "更多")) { model.more() } }
-                        }.padding(.vertical, 2)
-                    }.onChange(of: model.selection) { _, id in if let id { proxy.scrollTo(id) } }
-                }
-            }
-            Divider()
-            HStack(spacing: 16) {
-                Text(L("↩  Paste", "↩  粘贴"))
-                Text(L("⌥↩  Plain text", "⌥↩  纯文本"))
-                Text(L("Space  Quick Look", "空格  预览"))
-                Text(L("⌘1–9  Quick paste", "⌘1–9  快速粘贴"))
-                if model.selected?.kind.isPicture == true { Text("⌘E  " + Action.edit.label) }
-                Spacer()
-                Text(model.message).lineLimit(1)
-                if model.selection != nil || !model.queue.isEmpty {
-                    Button(model.queue.isEmpty ? L("Paste  ↩", "粘贴  ↩") : L("Paste next  ↩", "粘贴队首  ↩")) { if let item = model.next { model.act(.paste, item) } }.buttonStyle(Primary())
-                }
-            }.font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+    let primary: [Filter] = [.all, .captures, .text, .links, .colors, .files]
+    var filters: [Filter] { primary + [.recordings, .translations, .favorites, .clipboard, .ocr] }
+    var visible: [Filter] {
+        if filters.contains(model.filter), !primary.contains(model.filter) {
+            return Array(primary.dropLast()) + [model.filter]
         }
-        .padding(.horizontal, 24).padding(.vertical, 17)
-        .font(.system(size: 12)).foregroundStyle(.white).background(Ink.base)
+        return primary
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "viewfinder").font(.system(size: 16, weight: .semibold))
+                    .frame(width: 30, height: 30).background(Ink.action, in: RoundedRectangle(cornerRadius: 8))
+                Text("Stash").font(.system(size: 18, weight: .bold))
+            }.padding(.trailing, 5)
+            SearchBar(model: model)
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) {
+                    ForEach(visible, id: \.self) { filter in
+                        Button { model.filter = filter } label: {
+                            HStack(spacing: 6) {
+                                Text(filter.label)
+                                Text("\(model.counts[filter, default: 0])")
+                                    .font(.system(size: 11, weight: .medium)).foregroundStyle(model.filter == filter ? Ink.orange : Ink.muted)
+                            }.padding(.horizontal, 10).frame(height: 26).contentShape(Rectangle())
+                                .background(model.filter == filter ? Ink.rgb(0x33343A) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                        }.buttonStyle(.plain).accessibilityAddTraits(model.filter == filter ? .isSelected : [])
+                    }
+                }.font(.system(size: 12.5, weight: .medium))
+                    .padding(4).background(Ink.card, in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Ink.line))
+            }.scrollIndicators(.hidden).frame(height: 34)
+            Menu {
+                ForEach(filters, id: \.self) { filter in
+                    Button((model.filter == filter ? "✓ " : "") + filter.label) { model.filter = filter }
+                }
+            } label: { Image(systemName: "line.3.horizontal.decrease") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20)
+                .accessibilityLabel(L("Filter by type", "按类型筛选"))
+            Symbol("list.bullet", L("Paste queue", "粘贴队列"), active: model.queuing) { model.queuing.toggle() }
+            Symbol("square.grid.2x2", Action.library.label) { model.launch(.library) }
+            Symbol(Action.settings.icon, Action.settings.label) { model.launch(.settings) }
+        }.frame(height: 34)
+    }
+
+    private var pinboards: some View {
+        HStack(spacing: 10) {
+            Text(L("Pinboards", "固定板")).foregroundStyle(Ink.muted)
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    BoardChip(model: model, board: nil)
+                    ForEach(model.boards) { board in BoardChip(model: model, board: board) }
+                    Button { model.startBoard(inLibrary: false) } label: {
+                        Image(systemName: "plus").font(.system(size: 11)).frame(width: 26, height: 26)
+                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Ink.muted.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+                    }.buttonStyle(.plain).accessibilityLabel(L("New pinboard", "新建固定板"))
+                }
+            }.scrollIndicators(.hidden)
+            if model.queuing || !model.queue.isEmpty {
+                Text(L("Queue", "队列") + " · \(model.queue.count)").foregroundStyle(Ink.orange)
+                Symbol("xmark", L("Clear queue", "清空队列")) { model.queue.removeAll(); model.queuing = false }
+            }
+        }.frame(height: 28)
+    }
+
+    @ViewBuilder private var cards: some View {
+        if model.items.isEmpty {
+            let empty = model.query.isEmpty && model.filter == .all
+            ContentUnavailableView(empty ? L("Your Shelf is empty", "Shelf 还是空的") : L("No matches", "未找到结果"),
+                                   systemImage: "square.stack", description: Text(empty ? L("Copy something or take a screenshot.", "复制内容或截取屏幕后会显示在这里。") : L("Try a different search or select All.", "试试其他关键词，或选择全部类型。")))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 14) {
+                        ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
+                            Card(model: model, item: item, index: index).frame(width: 204, height: 232).id(item.id)
+                        }
+                        if model.hasMore { Button(L("More", "更多")) { model.more() } }
+                    }.padding(.bottom, 23)
+                }.scrollIndicators(.visible).onChange(of: model.selection) { _, id in if let id { proxy.scrollTo(id) } }
+            }
+        }
+    }
+
+    private func hint(_ key: String, _ name: String) -> some View {
+        HStack(spacing: 4) {
+            Text(key).fontWeight(.semibold).foregroundStyle(Ink.text)
+            Text(name).foregroundStyle(Ink.muted)
+        }.fixedSize()
+    }
+
+    private var footer: some View {
+        HStack(spacing: 14) {
+            hint("Return", L("paste", "粘贴"))
+            hint("⌥ Return", L("paste as plain text", "纯文本粘贴"))
+            hint("Space", L("Quick Look", "预览"))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) {
+                    hint("⌘ 1–9", L("quick paste", "快速粘贴"))
+                    if model.selected?.kind.isPicture == true { hint("⌘ E", L("annotate capture", "标注截图")) }
+                }
+                Text("⌘ 1–9").fontWeight(.medium)
+            }
+            Spacer(minLength: 4)
+            if !model.message.isEmpty { Text(model.message).lineLimit(1).foregroundStyle(Ink.muted) }
+            if let selected = model.selected {
+                Text(selected.kind.title + " · " + selected.source).lineLimit(1)
+            }
+            if model.selection != nil || !model.queue.isEmpty {
+                Button { if let item = model.next { model.act(.paste, item) } } label: {
+                    HStack(spacing: 8) {
+                        Text(model.queue.isEmpty ? L("Paste", "粘贴") : L("Paste next", "粘贴队首"))
+                        Image(systemName: "return").font(.system(size: 11, weight: .semibold))
+                    }.fixedSize()
+                }.buttonStyle(Primary())
+            }
+        }.font(.system(size: 12)).frame(height: 30)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header.padding(.top, 20)
+            pinboards.padding(.top, 14)
+            cards.frame(maxWidth: .infinity, maxHeight: .infinity).padding(.top, 13)
+            Rectangle().fill(Ink.line).frame(height: 1).padding(.top, 13)
+            footer.padding(.top, 12).padding(.bottom, 15)
+        }
+        .padding(.horizontal, 24)
+        .font(.system(size: 12)).foregroundStyle(Ink.text).background(Ink.base)
         .environment(\.colorScheme, .dark)
         .sheet(item: model.boardEditor(inLibrary: false)) { board in BoardEdit(model: model, board: board) }
     }

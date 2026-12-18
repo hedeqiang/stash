@@ -23,21 +23,21 @@ struct InterfaceTests {
         try seed(store)
         let browser = Browser(store)
         #expect(browser.selected?.kind == .screenshot)
-        try await render("Shelf", 1440, 410, Shelf(model: browser), defaults)
+        try await render("Shelf", 1440, 440, Shelf(model: browser), defaults)
         browser.queuing = true
         browser.choose(browser.items[2])
         browser.choose(browser.items[0])
         #expect(browser.next?.kind == .translation)
-        try await render("Shelf-Queue", 1024, 410, Shelf(model: browser), defaults)
+        try await render("Shelf-Queue", 1024, 440, Shelf(model: browser), defaults)
         browser.query = "no-matching-item"
         #expect(browser.items.isEmpty)
-        try await render("Shelf-Empty", 1024, 410, Shelf(model: browser), defaults)
+        try await render("Shelf-Empty", 1024, 440, Shelf(model: browser), defaults)
 
         browser.library = true
         browser.queuing = false
         browser.queue.removeAll()
         browser.query = ""
-        try await render("Library", 1260, 785, Library(model: browser), defaults)
+        try await render("Library", 1380, 846, Library(model: browser), defaults)
         defaults.set(false, forKey: "grid")
         try await render("Library-List", 960, 630, Library(model: browser), defaults)
 
@@ -45,7 +45,7 @@ struct InterfaceTests {
             let view = SettingsView(page: page, shortcuts: Shortcuts(), translation: .init(), store: store,
                                     cleanup: { _ in Issue.record("Unexpected cleanup") },
                                     notify: { _ in Issue.record("Unexpected notification") })
-            try await render("Settings-\(page)", 846, 650, view, defaults)
+            try await render("Settings-\(page)", 1024, 782, view, defaults)
         }
     }
 
