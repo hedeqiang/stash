@@ -295,3 +295,24 @@ private final class Mac {
     #expect(await service.writeCount == 81)
     #expect(try await mac.sync() == 0)
 }
+
+@MainActor
+@Test func resetAfterAccountChangeMergesWithoutDeleting() async throws {
+    let service = MemoryCloud(), local = UUID(), remote = UUID()
+    let mac = Mac(service)
+    mac.put(local, "Local")
+    try await mac.sync()
+    await service.switchAccount()
+    do { try await mac.sync(); Issue.record("Switched accounts without confirmation") }
+    catch { #expect(ShelfSync.requiresReset(error)) }
+    #expect(!ShelfSync.requiresReset(SyncError.conflict))
+    let other = Mac(service)
+    other.put(remote, "Remote")
+    try await other.sync()
+    let engine = ShelfSync(directory: mac.directory, service: service)
+    try await engine.reset()
+    try await mac.sync()
+    try await other.sync()
+    #expect(mac.read(local) == "Local" && mac.read(remote) == "Remote")
+    #expect(other.read(local) == "Local")
+}

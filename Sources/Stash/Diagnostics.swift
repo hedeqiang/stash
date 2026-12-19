@@ -195,19 +195,31 @@ private struct DiagnosticPreview: View {
                     .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             }
-            TextField(L("Optional HTTPS endpoint", "可选的 HTTPS 接收地址"), text: $endpoint)
-                .textFieldStyle(.roundedBorder)
-                .disabled(sending != nil)
-            Text(L("Only send to a server you trust. The server sees your network address. No credentials, query or fragment are allowed.",
-                   "只向可信服务发送，对方可见你的网络地址。网址不能附带凭据、查询参数或片段。"))
+            Text(L("To report a problem, export the counts and attach the file to a GitHub issue.",
+                   "如需反馈问题，请导出计数并将文件附加到 GitHub 议题中。"))
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            DisclosureGroup(L("Send to your own server", "发送到自己的服务器")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField(L("HTTPS endpoint", "HTTPS 接收地址"), text: $endpoint)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(sending != nil)
+                    Text(L("Only send to a server you trust. The server sees your network address. No credentials, query or fragment are allowed.",
+                           "只向可信服务发送，对方可见你的网络地址。网址不能附带凭据、查询参数或片段。"))
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button(L("Send…", "发送…")) { confirmation = true }
+                            .disabled(DiagnosticDelivery.destination(endpoint) == nil || sending != nil)
+                        if sending != nil { ProgressView().controlSize(.small) }
+                    }
+                }.padding(.top, 6)
+            }
             if !status.isEmpty { Text(status) }
             HStack {
                 Button(L("Export JSON…", "导出 JSON…"), action: export)
-                Button(L("Send…", "发送…")) { confirmation = true }
-                    .disabled(DiagnosticDelivery.destination(endpoint) == nil || sending != nil)
-                if sending != nil { ProgressView().controlSize(.small) }
+                Link(L("Report a problem", "反馈问题"),
+                     destination: URL(string: "https://github.com/hedeqiang/stash/issues/new/choose")!)
                 Spacer()
                 Button(L("Done", "完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }

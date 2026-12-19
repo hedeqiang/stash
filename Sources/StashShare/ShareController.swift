@@ -4,6 +4,8 @@ import SwiftUI
 @MainActor
 public final class ShareController {
     public var onCopy: (String) -> Void = { _ in }
+    /// Opens Settings → Cloud. When set, the "not configured" alert offers a button for it.
+    public var onOpenSettings: (() -> Void)?
     public var settingsView: some View { ShareSettings(store: preferences, draft: preferences.saved) }
 
     private let preferences = SharePreferences()
@@ -14,11 +16,17 @@ public final class ShareController {
 
     /// Pass the flattened image or exported video, never the annotation document.
     public func share(file: URL) {
-        guard transfer == nil else { progress?.makeKeyAndOrderFront(nil); return }
+        guard transfer == nil else {
+            NSApp.activate(ignoringOtherApps: true)
+            progress?.makeKeyAndOrderFront(nil)
+            return
+        }
         let destination = preferences.saved
         guard destination.enabled else {
-            message(shareText("Enable sharing in Settings → Cloud and configure a private bucket.",
-                              "请在设置 → 云中开启分享并配置私有存储桶。"))
+            let open = onOpenSettings
+            if message(shareText("Enable sharing in Settings → Cloud and configure a private bucket.",
+                                 "请在设置 → 云中开启分享并配置私有存储桶。"),
+                       action: open == nil ? nil : shareText("Open Settings", "打开设置")) { open?() }
             return
         }
         let ext = file.pathExtension.lowercased()
@@ -44,6 +52,7 @@ public final class ShareController {
         alert.accessoryView = duration
         alert.addButton(withTitle: shareText("Upload and copy link", "上传并复制链接"))
         alert.addButton(withTitle: shareText("Cancel", "取消"))
+        NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn, preferences.saved == destination else { return }
         let seconds = [900, 3600, 86400, 604800][duration.indexOfSelectedItem]
 
@@ -76,13 +85,21 @@ public final class ShareController {
         }.padding(18).frame(width: 345))
         panel.center()
         progress = panel
+        NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
     }
 
-    private func message(_ description: String) {
+    /// Returns true when the optional action button was chosen.
+    @discardableResult
+    private func message(_ description: String, action: String? = nil) -> Bool {
         let alert = NSAlert()
         alert.messageText = shareText("Share link", "分享链接")
         alert.informativeText = description
-        alert.runModal()
+        if let action {
+            alert.addButton(withTitle: action)
+            alert.addButton(withTitle: shareText("Cancel", "取消"))
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn && action != nil
     }
 }

@@ -609,6 +609,12 @@ struct UpdateSettingsRows: View {
     }
 }
 
+/// The automatic update notice. Esc chooses Later even without a focused button.
+final class NoticePanel: FloatingPanel {
+    var onCancel: (() -> Void)?
+    override func cancelOperation(_ sender: Any?) { onCancel?() }
+}
+
 @MainActor
 enum Updater {
     private static var checkTask: Task<Void, Never>?
@@ -619,6 +625,9 @@ enum Updater {
     private static var notice: NSPanel?
     private static var pendingNotice: UpdatePlan?
     private static var noticeRetry: Task<Void, Never>?
+    private static var noticeTimeout: Task<Void, Never>?
+    /// An untouched notice hides itself, like "Later". It shows again on a later daily check.
+    static let noticeLifetime: Duration = .seconds(15)
     private static var timer: Timer?
     private static let settings = UpdateSettings(defaults: .standard)
 
@@ -809,12 +818,24 @@ enum Updater {
             })
         let host = NSHostingView(rootView: view)
         let size = host.fittingSize
-        let panel = FloatingPanel(view, size: size, radius: 14)
+        let panel = NoticePanel(view, size: size, radius: 14)
+        panel.onCancel = { dismissNotice() }
         panel.sharingType = .none
+        // Stay on the Space where it appeared, above normal windows, instead of following every Space.
+        panel.collectionBehavior = [.fullScreenAuxiliary]
         let frame = FloatingPanel.screen
         panel.setFrameOrigin(CGPoint(x: frame.maxX - size.width - 16, y: frame.maxY - size.height - 16))
         panel.orderFrontRegardless()
+        // Take the keyboard only when Stash is already in front. Otherwise a click makes it key, then Esc means Later.
+        if NSApp.isActive { panel.makeKey() }
         notice = panel
+        noticeTimeout = Task {
+            // Keep it while the pointer rests on it.
+            repeat {
+                do { try await Task.sleep(for: noticeLifetime) } catch { return }
+            } while panel.frame.contains(NSEvent.mouseLocation)
+            if notice === panel { dismissNotice() }
+        }
         NSAccessibility.post(element: panel, notification: .announcementRequested,
                              userInfo: [.announcement: L("Stash \(release.version) is available", "Stash \(release.version) 已发布"),
                                         .priority: NSAccessibilityPriorityLevel.medium.rawValue])
@@ -844,6 +865,8 @@ enum Updater {
     private static func dismissNotice() {
         noticeRetry?.cancel()
         noticeRetry = nil
+        noticeTimeout?.cancel()
+        noticeTimeout = nil
         pendingNotice = nil
         notice?.orderOut(nil)
         notice = nil

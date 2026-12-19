@@ -111,10 +111,18 @@ final class History {
                 try run("INSERT INTO search(search,rank) VALUES('secure-delete',1)")
             }
         }
+        // Favorites are protected from retention like pinboard items. Rows saved by
+        // older versions only flagged pinboards. Idempotent and uses the partial index.
+        try run("UPDATE entries SET pinned=1 WHERE pinned=0 AND json_extract(CAST(data AS TEXT), '$.favorite')=1")
         try recoverImports()
         try recoverMedia()
         checkpoint()
     }
+
+    /// Retention never removes an item on a pinboard or a favorite.
+    static func isProtected(_ entry: Entry) -> Bool { !entry.boards.isEmpty || entry.favorite }
+    /// Repeat the favorite check so a row written by an older version is never purged.
+    private static let expiring = "pinned=0 AND json_extract(CAST(data AS TEXT), '$.favorite') IS NOT 1"
 
     // An open reader may still need the old pages. Retry after the next write
     // or on reopen instead of reporting a committed deletion as a failure.
@@ -399,14 +407,14 @@ final class History {
 
     private func insertRow(_ entry: Entry, fingerprint: String) throws {
         try run("INSERT INTO entries VALUES(?,?,?,?,?)",
-                [entry.id.uuidString, entry.date.timeIntervalSince1970, fingerprint, try encoder.encode(entry), entry.boards.isEmpty ? 0 : 1])
+                [entry.id.uuidString, entry.date.timeIntervalSince1970, fingerprint, try encoder.encode(entry), Self.isProtected(entry) ? 1 : 0])
         try run("INSERT INTO search(rowid,body) VALUES(?,?)", [Int(sqlite3_last_insert_rowid(db)), entry.search])
     }
 
     private func replace(_ entry: Entry) throws {
         let id = entry.id.uuidString
         try run("UPDATE entries SET stamp=?,data=?,pinned=? WHERE id=?",
-                [entry.date.timeIntervalSince1970, try encoder.encode(entry), entry.boards.isEmpty ? 0 : 1, id])
+                [entry.date.timeIntervalSince1970, try encoder.encode(entry), Self.isProtected(entry) ? 1 : 0, id])
         if try run("UPDATE search SET body=?1 WHERE rowid=(SELECT rowid FROM entries WHERE id=?2) AND body IS NOT ?1",
                    [entry.search, id]) > 0 { needsCheckpoint = true }
     }
@@ -498,6 +506,19 @@ final class History {
             }
             try run("DELETE FROM boards WHERE id=?", [id.uuidString])
         }
+    }
+
+    /// Items that are only on this pinboard and not favorites. Deleting the board
+    /// leaves them to history retention, so the UI should say how many.
+    func unprotectedCount(removingBoard id: UUID) throws -> Int {
+        var count = 0
+        try run("""
+            SELECT count(*) FROM entries WHERE pinned=1
+            AND json_extract(CAST(data AS TEXT), '$.favorite') IS NOT 1
+            AND json_array_length(CAST(data AS TEXT), '$.boards')=1
+            AND EXISTS (SELECT 1 FROM json_each(CAST(entries.data AS TEXT), '$.boards') WHERE value=?)
+            """, [id.uuidString]) { count = Int(sqlite3_column_int64($0, 0)) }
+        return count
     }
 
     private var pendingImports: URL { root.appendingPathComponent(".pending-import", isDirectory: true) }
@@ -666,9 +687,18 @@ final class History {
         for path in staged { try? files.removeItem(at: path) }
     }
 
+    /// How many items `clean(before:)` would delete.
+    func expiredCount(before date: Date) throws -> Int {
+        var count = 0
+        try run("SELECT count(*) FROM entries WHERE stamp < ? AND " + Self.expiring, [date.timeIntervalSince1970]) {
+            count = Int(sqlite3_column_int64($0, 0))
+        }
+        return count
+    }
+
     func clean(before date: Date) throws {
         var ids = Set<UUID>()
-        try run("SELECT id FROM entries WHERE stamp < ? AND pinned=0", [date.timeIntervalSince1970]) { s in
+        try run("SELECT id FROM entries WHERE stamp < ? AND " + Self.expiring, [date.timeIntervalSince1970]) { s in
             if let id = UUID(uuidString: String(cString: sqlite3_column_text(s, 0))) { ids.insert(id) }
         }
         if !ids.isEmpty { try delete(ids) }

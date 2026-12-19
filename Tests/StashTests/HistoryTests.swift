@@ -30,6 +30,64 @@ func temporaryHistory(_ test: (History) throws -> Void) throws {
     }
 }
 
+@Test func favoritesSurviveRetentionAndBoardDeletionReportsWhatLosesProtection() throws {
+    try temporaryHistory { store in
+        let board = Board(name: "QA", color: 0), other = Board(name: "Keep", color: 1)
+        try store.save(board)
+        try store.save(other)
+        let old = Date(timeIntervalSince1970: 1_000)
+        var only = Entry(date: old, kind: .text, text: "only", source: "A")
+        only.boards = [board.id]
+        var both = Entry(date: old, kind: .text, text: "both", source: "A")
+        both.boards = [board.id, other.id]
+        var starred = Entry(date: old, kind: .text, text: "starred", source: "A")
+        starred.boards = [board.id]
+        starred.favorite = true
+        let plain = Entry(date: old, kind: .text, text: "plain", source: "A")
+        for entry in [only, both, starred, plain] { try store.insert(entry) }
+        #expect(try store.unprotectedCount(removingBoard: board.id) == 1)
+        #expect(try store.unprotectedCount(removingBoard: other.id) == 0)
+        #expect(try store.expiredCount(before: .distantFuture) == 1)
+        try store.removeBoard(board.id)
+        #expect(try store.expiredCount(before: .distantFuture) == 2)
+        #expect(try store.expiredCount(before: old) == 0)
+        try store.clean(before: .distantFuture)
+        #expect(Set(try store.list().map(\.text)) == ["both", "starred"])
+        // Unfavoriting an item with no pinboard returns it to retention.
+        starred.boards = []
+        starred.favorite = false
+        try store.update(starred)
+        try store.clean(before: .distantFuture)
+        #expect(try store.list().map(\.text) == ["both"])
+    }
+}
+
+@Test func favoritesSavedByOlderVersionsAreProtectedOnOpen() throws {
+    try temporaryHistory { store in
+        var starred = Entry(date: Date(timeIntervalSince1970: 1_000), kind: .text, text: "starred", source: "A")
+        starred.favorite = true
+        try store.insert(starred)
+        // Simulate a row written before favorites counted as protected.
+        var db: OpaquePointer?
+        #expect(sqlite3_open(store.root.appendingPathComponent("history.sqlite").path, &db) == SQLITE_OK)
+        #expect(sqlite3_exec(db, "UPDATE entries SET pinned=0", nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+        try store.clean(before: .distantFuture)
+        #expect(try store.list().count == 1)
+        let reopened = try History(root: store.root)
+        var pinned = -1
+        #expect(sqlite3_open(store.root.appendingPathComponent("history.sqlite").path, &db) == SQLITE_OK)
+        sqlite3_exec(db, "SELECT pinned FROM entries", { context, _, values, _ in
+            context?.assumingMemoryBound(to: Int.self).pointee = Int(atoi(values![0]!))
+            return 0
+        }, &pinned, nil)
+        sqlite3_close(db)
+        #expect(pinned == 1)
+        try reopened.clean(before: .distantFuture)
+        #expect(try reopened.list().count == 1)
+    }
+}
+
 @Test func deduplicationAndPersistence() throws {
     try temporaryHistory { store in
         var item = Entry(kind: .translation, text: "Today", source: "Stash", original: "今天")

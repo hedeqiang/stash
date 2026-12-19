@@ -73,6 +73,19 @@ final class SharePreferences {
         saved = value
     }
 
+    /// Turn sharing on or off for the saved destination right away. The rest of the
+    /// form still needs Save. Returns false when there is nothing saved yet.
+    @discardableResult
+    func setEnabled(_ value: Bool) throws -> Bool {
+        guard !saved.bucket.isEmpty else { return false }
+        var next = saved
+        next.enabled = value
+        try next.validate()
+        defaults.set(try JSONEncoder().encode(next), forKey: Self.key)
+        saved = next
+        return true
+    }
+
     func erase() throws {
         if !saved.bucket.isEmpty { try StorageKeychain.erase(saved.account) }
         defaults.removeObject(forKey: Self.key)
@@ -96,7 +109,17 @@ struct ShareSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle(shareText("Share via your private S3 or R2 bucket", "通过自己的 S3 或 R2 私有存储桶分享"), isOn: $draft.enabled)
+            Toggle(shareText("Share via your private S3 or R2 bucket", "通过自己的 S3 或 R2 私有存储桶分享"), isOn: Binding(
+                get: { draft.enabled }, set: { value in
+                    draft.enabled = value
+                    do {
+                        if try store.setEnabled(value) {
+                            feedback = value ? shareText("Sharing on", "已开启分享") : shareText("Sharing off", "已关闭分享")
+                        } else if value {
+                            feedback = shareText("Fill in the bucket and keys, then Save.", "请填写存储桶和密钥，然后保存。")
+                        }
+                    } catch { feedback = error.localizedDescription }
+                }))
                 .toggleStyle(.switch).font(.headline)
             Text(shareText("Only files you confirm are uploaded. Anyone with a link can download until expiry. Keep the bucket private and set a lifecycle rule to remove objects under stash/.",
                            "仅上传确认过的文件。持有链接的人可在到期前下载。请将存储桶设为私有，并设置生命周期规则清理 stash/ 下的对象。"))
@@ -134,13 +157,18 @@ struct ShareSettings: View {
                 if !store.saved.bucket.isEmpty {
                     Button(shareText("Remove configuration", "移除配置"), role: .destructive) { confirmRemove = true }
                 }
-                Text(feedback).font(.caption)
+                if feedback.isEmpty && hasChanges {
+                    Text(shareText("Unsaved changes", "有未保存的修改")).font(.caption).foregroundStyle(.orange)
+                } else {
+                    Text(feedback).font(.caption)
+                }
                 Spacer()
                 Button(shareText("Save sharing settings", "保存分享设置")) { save() }
                     .buttonStyle(.borderedProminent)
             }
         }
         .onChange(of: draft.account) { access = ""; secret = ""; feedback = "" }
+        .onChange(of: [draft.worker, access, secret]) { feedback = "" }
         .alert(shareText("Delete these settings and keys?", "删除此配置及密钥？"), isPresented: $confirmRemove) {
             Button(shareText("Remove", "删除"), role: .destructive) {
                 do {
@@ -154,6 +182,12 @@ struct ShareSettings: View {
         } message: {
             Text(shareText("Previously uploaded files remain in your bucket.", "此前上传的文件仍会保存在存储桶中。"))
         }
+    }
+
+    private var hasChanges: Bool {
+        var current = draft
+        current.enabled = store.saved.enabled
+        return current != store.saved || !access.isEmpty || !secret.isEmpty
     }
 
     private func save() {

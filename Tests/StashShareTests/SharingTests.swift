@@ -121,3 +121,22 @@ private final class StubStorage: URLProtocol, @unchecked Sendable {
     try Data("changed!!".utf8).write(to: real, options: .atomic)
     await #expect(throws: ShareFailure.changedFile) { try await current.send(file: approved, configuration: session) }
 }
+
+@MainActor
+@Test func sharingToggleSavesImmediatelyOnlyForASavedDestination() throws {
+    let suite = "Stash.ShareTests." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let empty = SharePreferences(defaults: defaults)
+    #expect(try !empty.setEnabled(true))
+    #expect(!empty.saved.enabled)
+    var stored = configuration
+    stored.enabled = false
+    defaults.set(try JSONEncoder().encode(stored), forKey: "Stash.Share.Configuration.v1")
+    let preferences = SharePreferences(defaults: defaults)
+    #expect(try preferences.setEnabled(true))
+    #expect(preferences.saved.enabled)
+    #expect(SharePreferences(defaults: defaults).saved == configuration)
+    try preferences.setEnabled(false)
+    #expect(!SharePreferences(defaults: defaults).saved.enabled)
+}

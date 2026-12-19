@@ -1,3 +1,4 @@
+import AppKit
 import Carbon
 import Foundation
 import Testing
@@ -78,6 +79,50 @@ struct ShortcutTests {
         #expect(reopened.active[.edit] == edit)
         custom.quickEdit(false)
         #expect(reopened.active[.edit] == nil)
+    }
+
+    @Test func recordingReleasesHotKeysAndRefusesDuplicates() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let registry = Registry()
+        let keys = registry.launch(defaults)
+        let shelf = try #require(Shortcut.initial(.shelf))
+        #expect(registry.active[.shelf] == shelf)
+        keys.toggleRecording(.region, in: nil)
+        #expect(keys.recording == .region)
+        #expect(registry.active.isEmpty)
+        // A combo another Stash action uses keeps recording and explains why.
+        #expect(!keys.record(shelf))
+        #expect(keys.recording == .region)
+        #expect(keys.warning != nil)
+        #expect(keys.bindings[.region] == Shortcut.initial(.region))
+        // A second click cancels and registers everything again.
+        keys.toggleRecording(.region, in: nil)
+        #expect(keys.recording == nil && keys.warning == nil)
+        #expect(registry.active[.shelf] == shelf)
+        #expect(registry.active[.region] == Shortcut.initial(.region))
+        let free = Shortcut(code: UInt32(kVK_ANSI_K), modifiers: UInt32(cmdKey | optionKey), key: "k")
+        keys.toggleRecording(.region, in: nil)
+        #expect(keys.record(free))
+        #expect(keys.recording == nil)
+        #expect(registry.active[.region] == free)
+        #expect(registry.active[.shelf] == shelf)
+    }
+
+    @Test func leavingTheWindowCancelsRecording() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let registry = Registry()
+        let keys = registry.launch(defaults)
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        keys.toggleRecording(.shelf, in: window)
+        #expect(registry.active.isEmpty)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        #expect(keys.recording == nil)
+        #expect(registry.active[.shelf] == Shortcut.initial(.shelf))
     }
 
     @Test func conflictsRespectCustomBindingsAndResetRestoresGlobalDefaults() throws {

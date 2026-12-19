@@ -75,7 +75,17 @@ struct SystemHotKey: Equatable {
     private var quickActive = false
     private var releaseQuickEdit: (() -> Void)?
     @Published var conflicts = Set<Action>()
-    @Published var recording: Action?
+    /// While recording, Stash's own hot keys are released so their combos reach the
+    /// Settings window as key events. Ending the recording registers them again.
+    @Published var recording: Action? {
+        didSet {
+            guard (oldValue == nil) != (recording == nil) else { return }
+            if recording == nil { resume() } else { suspend() }
+        }
+    }
+    /// Why the last recorded combination was not assigned.
+    @Published var warning: String?
+    private var resignObserver: NSObjectProtocol?
     @Published private(set) var bindings: [Action: Shortcut] = [:]
     @Published private(set) var systemKeys: [SystemHotKey] = []
     var invoke: (Action) -> Void = { _ in }
@@ -164,6 +174,66 @@ struct SystemHotKey: Equatable {
         bind(action, shortcut)
     }
 
+    private func suspend() {
+        for release in registered.values { release() }
+        registered.removeAll()
+    }
+
+    private func resume() {
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+        resignObserver = nil
+        guard started else { return }
+        let restoreQuick = quickActive
+        if restoreQuick { quickEdit(false) }
+        defer { if restoreQuick { quickEdit(true) } }
+        for action in Action.allCases where registered[action] == nil {
+            conflicts.remove(action)
+            guard let shortcut = bindings[action] else { continue }
+            if let release = reserve(action, shortcut) { registered[action] = release }
+            else { conflicts.insert(action) }
+        }
+    }
+
+    /// A second click on the same row cancels. Leaving the window cancels too, so
+    /// global shortcuts never stay released in the background.
+    func toggleRecording(_ action: Action) { toggleRecording(action, in: NSApp.keyWindow) }
+
+    func toggleRecording(_ action: Action, in window: NSWindow?) {
+        warning = nil
+        if recording == action { recording = nil; return }
+        recording = nil
+        recording = action
+        if let window {
+            resignObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.recording = nil }
+            }
+        }
+    }
+
+    /// Another Stash action already bound to the same keys.
+    func duplicate(of shortcut: Shortcut, except action: Action) -> Action? {
+        Action.allCases.first { other in
+            other != action && bindings[other].map { $0.code == shortcut.code && $0.modifiers == shortcut.modifiers } == true
+        }
+    }
+
+    /// Assign a recorded combination unless another Stash action already uses it.
+    @discardableResult
+    func record(_ shortcut: Shortcut) -> Bool {
+        guard let action = recording else { return false }
+        if let other = duplicate(of: shortcut, except: action) {
+            warning = L("\(shortcut.label) is already used for “\(other.label)”. Press another combination, or Esc to cancel.",
+                        "\(shortcut.label) 已用于「\(other.label)」。请按其他组合键，或按 Esc 取消。")
+            NSSound.beep()
+            return false
+        }
+        warning = nil
+        recording = nil
+        assign(action, shortcut)
+        return true
+    }
+
     private func bind(_ action: Action, _ shortcut: Shortcut?) {
         if recording == action { recording = nil }
         // A permanent binding takes priority if it uses the panel's ⌘E.
@@ -173,7 +243,7 @@ struct SystemHotKey: Equatable {
         registered.removeValue(forKey: action)?()
         bindings[action] = shortcut
         conflicts.remove(action)
-        guard started, let shortcut else { return }
+        guard started, recording == nil, let shortcut else { return }
         if let release = reserve(action, shortcut) { registered[action] = release }
         else { conflicts.insert(action) }
     }
@@ -187,11 +257,10 @@ struct SystemHotKey: Equatable {
     }
 
     func capture(_ event: NSEvent) -> Bool {
-        guard let action = recording else { return false }
-        if event.keyCode == 53 { recording = nil; return true }
+        guard recording != nil else { return false }
+        if event.keyCode == 53 { warning = nil; recording = nil; return true }
         guard let key = Shortcut(event: event) else { NSSound.beep(); return true }
-        recording = nil
-        assign(action, key)
+        record(key)
         return true
     }
 }
@@ -214,6 +283,12 @@ struct ShortcutSettings: View {
                 Text(L("Include ⌘, ⌥ or ⌃. Press Esc to cancel. If macOS already uses a combination, choose another or change it in System Settings → Keyboard → Keyboard Shortcuts.", "需包含 ⌘、⌥ 或 ⌃，按 Esc 取消。如组合已被 macOS 占用，请更换，或前往系统设置 → 键盘 → 键盘快捷键修改。"))
                     .font(.system(size: 12)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
             }
+            if let warning = shortcuts.warning {
+                Section {
+                    Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             ForEach(Self.sections, id: \.title) { section in
                 Section(section.title) {
                     ForEach(section.actions, id: \.self) { action in row(action) }
@@ -224,7 +299,7 @@ struct ShortcutSettings: View {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 shortcuts.refreshSystemKeys()
             }
-            .onDisappear { shortcuts.recording = nil }
+            .onDisappear { shortcuts.recording = nil; shortcuts.warning = nil }
     }
 
     private func row(_ action: Action) -> some View {
@@ -241,11 +316,16 @@ struct ShortcutSettings: View {
                     .help(L("macOS handles this shortcut first. Choose another, or turn it off in System Settings → Keyboard → Keyboard Shortcuts.",
                             "macOS 会优先响应此快捷键。请更换组合，或前往系统设置 → 键盘 → 键盘快捷键关闭它。"))
             } else if shortcuts.conflicts.contains(action) {
-                Text(L("In use", "已被占用")).foregroundStyle(.orange)
+                if let shortcut = shortcuts.bindings[action], let other = shortcuts.duplicate(of: shortcut, except: action) {
+                    Text(L("Same as “\(other.label)”", "与「\(other.label)」相同")).foregroundStyle(.orange)
+                } else {
+                    Text(L("In use", "已被占用")).foregroundStyle(.orange)
+                }
             }
             Button(shortcuts.label(for: action)) {
-                shortcuts.recording = action
+                shortcuts.toggleRecording(action)
             }.frame(minWidth: 90)
+                .help(shortcuts.recording == action ? L("Click again or press Esc to cancel", "再次点击或按 Esc 取消") : "")
             Symbol("arrow.counterclockwise", L("Reset", "重置")) { shortcuts.reset(action) }
             Symbol("xmark", L("Disable", "停用")) { shortcuts.assign(action, nil) }
         }

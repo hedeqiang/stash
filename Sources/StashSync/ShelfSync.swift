@@ -152,6 +152,20 @@ public actor ShelfSync {
         self.directory = directory
     }
 
+    /// The iCloud account changed or its zone was removed. Sync stays off until the
+    /// user explicitly resets this Mac's checkpoint for the account now signed in.
+    public static func requiresReset(_ error: Error) -> Bool {
+        guard let error = error as? SyncError else { return false }
+        return error == .accountChanged || error == .lostZone
+    }
+
+    /// Forget what this Mac synced before. The next sync treats the signed-in account
+    /// as new: it uploads local items and adds cloud items, deleting nothing on either side.
+    public func reset() throws {
+        guard !running else { throw SyncError.busy }
+        if manager.fileExists(atPath: file.path) { try manager.removeItem(at: file) }
+    }
+
     /// Snapshot must include the entire local replica. Copy staged downloads synchronously
     /// before returning from apply. On failure the page is replayed, so puts must be upserts.
     @discardableResult

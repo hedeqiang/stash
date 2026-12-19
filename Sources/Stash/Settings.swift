@@ -202,6 +202,12 @@ final class PermissionState: ObservableObject {
     private let live: Bool
     private var panel: FloatingPanel?
     private var refresh: Task<Void, Never>?
+    /// The guide closes on its own after this, or once the user leaves System Settings.
+    static let guideLifetime: TimeInterval = 20
+    private var guideDeadline: Date?
+    private var visitedSettings = false
+    private var activation: NSObjectProtocol?
+    private static let screenRequestedKey = "permission.screen.requested"
 
     init() {
         live = true
@@ -239,8 +245,25 @@ final class PermissionState: ObservableObject {
                 if status != .notDetermined, !requested.contains(kind) { requested.insert(kind) }
             }
         }
+        if UserDefaults.standard.bool(forKey: Self.screenRequestedKey), !requested.contains(.screen) { requested.insert(.screen) }
         if grants != allowed { allowed = grants }
         for kind in grants where remainingChecks[kind] != nil { stopWatching(kind) }
+    }
+
+    /// macOS often applies a new Screen Recording grant only after the app relaunches.
+    var mayNeedRelaunch: Bool { live && requested.contains(.screen) && !allowed.contains(.screen) }
+
+    /// Start a new copy, then quit this one, as long as nothing unsaved blocks quitting.
+    static func relaunch() {
+        if let app = NSApp.delegate as? App, !app.canEndSession(forUpdate: false) { return }
+        let options = NSWorkspace.OpenConfiguration()
+        options.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: options) { _, error in
+            Task { @MainActor in
+                if error == nil { NSApp.terminate(nil) }
+                else { NSSound.beep() }
+            }
+        }
     }
 
     func finishedDrop(_ kind: AppPermission, accepted: Bool) {
@@ -250,6 +273,7 @@ final class PermissionState: ObservableObject {
         feedback[kind] = accepted ? .accepted : .rejected
         // A drop from the settings row can leave its feedback hidden behind macOS.
         if live, guiding != kind { showGuide(kind, on: FloatingPanel.screen) }
+        extendGuide()
         watch(kind)
     }
 
@@ -257,6 +281,7 @@ final class PermissionState: ObservableObject {
         check()
         guard kind.supportsAppDrop, !allowed.contains(kind) else { return }
         feedback[kind] = .stillOff
+        extendGuide()
         watch(kind)
     }
 
@@ -285,6 +310,14 @@ final class PermissionState: ObservableObject {
             return
         }
         if kind == .screen {
+            // The first request shows the system prompt. Opening System Settings in the
+            // same click would cover it, so only open the pane on a later request.
+            guard UserDefaults.standard.bool(forKey: Self.screenRequestedKey) else {
+                UserDefaults.standard.set(true, forKey: Self.screenRequestedKey)
+                if !CGRequestScreenCaptureAccess() { requested.insert(.screen) }
+                check()
+                return
+            }
             if !CGRequestScreenCaptureAccess() { open(kind) }
         } else {
             check()
@@ -317,7 +350,28 @@ final class PermissionState: ObservableObject {
         helper.orderFrontRegardless()
         panel = helper
         guiding = kind
+        extendGuide()
+        visitedSettings = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Self.systemSettings
+        activation = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let identifier = app?.bundleIdentifier
+            MainActor.assumeIsolated { self?.activated(identifier) }
+        }
     }
+
+    private static let systemSettings = "com.apple.systempreferences"
+
+    /// Close the guide once the user has been to System Settings and moved on.
+    /// Finder and Stash stay allowed: the guide offers dragging the app from either.
+    func activated(_ identifier: String?) {
+        guard guiding != nil else { return }
+        if identifier == Self.systemSettings { visitedSettings = true; return }
+        guard visitedSettings, identifier != "com.apple.finder", identifier != Bundle.main.bundleIdentifier else { return }
+        closeGuide()
+    }
+
+    private func extendGuide() { if guiding != nil { guideDeadline = Date().addingTimeInterval(Self.guideLifetime) } }
 
     // One timer checks both rows. A drag or a retry gets its own full three
     // minutes, even if the floating guide was about to time out.
@@ -336,6 +390,7 @@ final class PermissionState: ObservableObject {
 
     func pollPermissions() {
         check()
+        if let guideDeadline, Date() >= guideDeadline { closeGuide() }
         for (kind, remaining) in remainingChecks {
             if remaining <= 1 { stopWatching(kind) }
             else { remainingChecks[kind] = remaining - 1 }
@@ -354,6 +409,10 @@ final class PermissionState: ObservableObject {
 
     private func closeGuide() {
         guiding = nil
+        guideDeadline = nil
+        visitedSettings = false
+        if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }
+        activation = nil
         panel?.orderOut(nil)
         panel = nil
     }
@@ -477,8 +536,15 @@ struct PermissionGuide: View {
             }.frame(maxWidth: .infinity)
             Spacer(minLength: 0)
             HStack {
-                Button(L("Check again", "重新检查")) { state.recheck(kind) }
-                    .buttonStyle(.plain).foregroundStyle(Ink.orange)
+                if kind == .screen {
+                    Button(L("Relaunch Stash", "重新启动 Stash")) { PermissionState.relaunch() }
+                        .buttonStyle(.plain).foregroundStyle(Ink.orange)
+                        .help(L("Already turned on? macOS applies Screen Recording after Stash relaunches.",
+                                "已打开开关？macOS 需要重新启动 Stash 才能生效。"))
+                } else {
+                    Button(L("Check again", "重新检查")) { state.recheck(kind) }
+                        .buttonStyle(.plain).foregroundStyle(Ink.orange)
+                }
                 Spacer(minLength: 2)
                 Button(L("Show in Finder", "在访达中显示")) {
                     NSWorkspace.shared.activateFileViewerSelecting([appURL])
@@ -527,6 +593,12 @@ struct PermissionRow: View {
                 HStack(spacing: 10) {
                     Button(L("Open System Settings", "打开系统设置")) { state.open(kind) }
                         .buttonStyle(.plain).foregroundStyle(Ink.orange)
+                    if kind == .screen && state.mayNeedRelaunch {
+                        Button(L("Relaunch Stash", "重新启动 Stash")) { PermissionState.relaunch() }
+                            .buttonStyle(.plain).foregroundStyle(Ink.orange)
+                            .help(L("Already turned on? macOS applies Screen Recording after Stash relaunches.",
+                                    "已打开开关？macOS 需要重新启动 Stash 才能生效。"))
+                    }
                     if let url = state.appURL {
                         Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(Ink.muted)
                         Text(L("Drag to list", "拖入列表")).foregroundStyle(Ink.muted)
@@ -541,6 +613,8 @@ struct PermissionRow: View {
 struct Welcome: View {
     @ObservedObject var permissions = PermissionState()
     @Local var stage = 0
+    /// "Keep history off" still walks through the permission steps.
+    @Local var keepHistory = true
     let done: (Bool) -> Void
     private var heading: String {
         switch stage {
@@ -597,7 +671,7 @@ struct Welcome: View {
             Spacer(minLength: 0)
             HStack(spacing: 12) {
                 Button {
-                    if stage == 0 { done(false) } else { stage -= 1 }
+                    if stage == 0 { keepHistory = false; stage = 1 } else { stage -= 1 }
                 } label: {
                     Text(stage == 0 ? L("Keep history off", "暂不记录") : L("Back", "上一步"))
                         .font(.system(size: 13, weight: .medium))
@@ -610,7 +684,8 @@ struct Welcome: View {
                         .font(.system(size: 12)).foregroundStyle(Ink.muted)
                 }
                 Button(stage == 0 ? L("Enable history", "启用历史") : stage == 1 ? L("Continue", "继续") : L("Open Shelf", "打开 Shelf")) {
-                    if stage == 2 { done(true) } else { stage += 1 }
+                    if stage == 0 { keepHistory = true }
+                    if stage == 2 { done(keepHistory) } else { stage += 1 }
                 }.buttonStyle(Primary(height: 32))
             }
         }.padding(30).frame(width: 570, height: 382)
@@ -674,8 +749,10 @@ struct SettingsView: View {
     @AppStorage("retention") var days = 30
     @AppStorage("ignored") var ignored = ClipboardValue.defaultIgnored.joined(separator: "\n")
     @AppStorage("onDemand") var onDemand = false
-    @Local var launch = SMAppService.mainApp.status == .enabled
+    @Local var launch = SMAppService.mainApp.status
     @Local var diskUsage = ""
+    /// A shorter retention waiting for confirmation, with the number of items it deletes now.
+    @Local var shorterRetention: (days: Int, count: Int)?
     @Environment(\.colorScheme) private var scheme
     private var dark: Bool { scheme == .dark }
     private var tabs: some View {
@@ -716,24 +793,65 @@ struct SettingsView: View {
             .background(dark ? Ink.rgb(0x131418) : Color(nsColor: .windowBackgroundColor))
             .alert(L("Open Privacy & Security in System Settings", "请在系统设置中打开隐私与安全"),
                    isPresented: $permissions.failedToOpen) { Button(L("OK", "好")) {} }
+            .alert(L("Delete older items now?", "现在删除较早的条目？"), isPresented: Binding(
+                get: { shorterRetention != nil }, set: { if !$0 { shorterRetention = nil } })) {
+                Button(L("Cancel", "取消"), role: .cancel) { shorterRetention = nil }
+                Button(L("Delete", "删除"), role: .destructive) {
+                    guard let pending = shorterRetention else { return }
+                    shorterRetention = nil
+                    days = pending.days
+                    cleanup(false)
+                }
+            } message: {
+                let count = shorterRetention?.count ?? 0
+                Text(L("\(count) items are older than the new limit and will be deleted with their local media. Pinboard items and favorites are kept.",
+                       "有 \(count) 个条目超过新的保留期限，将连同本地媒体一起删除。固定板中的条目和收藏会保留。"))
+            }
             .onAppear { permissions.check() }
             .onDisappear { permissions.dismiss() }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in permissions.check() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                permissions.check()
+                launch = SMAppService.mainApp.status
+            }
+    }
+
+    /// Shortening retention deletes items right away, so confirm when it would delete any.
+    private var retention: Binding<Int> {
+        Binding(get: { days }, set: { next in
+            guard next != days else { return }
+            let shorter = next > 0 && (days == 0 || next < days)
+            let count = shorter ? (try? store.expiredCount(before: Date().addingTimeInterval(-86400 * Double(next)))) ?? 0 : 0
+            if count > 0 { shorterRetention = (next, count) } else { days = next }
+        })
+    }
+
+    private var launchAtLogin: some View {
+        Toggle(L("Launch at login", "登录时启动"), isOn: Binding(
+            get: { launch == .enabled || launch == .requiresApproval }, set: { enable in
+            Task {
+                do {
+                    if enable { try SMAppService.mainApp.register() }
+                    else { try await SMAppService.mainApp.unregister() }
+                } catch { notify(error.localizedDescription) }
+                launch = SMAppService.mainApp.status
+            }
+        }))
     }
 
     @ViewBuilder var form: some View {
         switch page {
         case .general:
             Section {
-                Toggle(L("Launch at login", "登录时启动"), isOn: Binding(get: { launch }, set: { enable in
-                    Task {
-                        do {
-                            if enable { try SMAppService.mainApp.register() }
-                            else { try await SMAppService.mainApp.unregister() }
-                        } catch { notify(error.localizedDescription) }
-                        launch = SMAppService.mainApp.status == .enabled
+                launchAtLogin
+                if launch == .requiresApproval {
+                    HStack {
+                        Text(L("macOS needs your approval in System Settings → General → Login Items before Stash can open at login.",
+                               "需要在系统设置 → 通用 → 登录项中允许 Stash，才能在登录时启动。"))
+                            .font(.system(size: 12)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button(L("Open Login Items…", "打开登录项…")) { SMAppService.openSystemSettingsLoginItems() }
                     }
-                }))
+                }
                 Picker(L("Appearance", "外观"), selection: $appearance) {
                     Text(L("System", "跟随系统")).tag("auto")
                     Text(L("Light", "浅色")).tag("light")
@@ -818,13 +936,13 @@ struct SettingsView: View {
         case .clipboard:
             Section {
                 Toggle(L("Only read clipboard when opening Shelf", "仅在打开 Shelf 时读取剪贴板"), isOn: $onDemand)
-                Picker(L("Keep history", "历史保留期限"), selection: $days) {
+                Picker(L("Keep history", "历史保留期限"), selection: retention) {
                     Text(L("7 days", "7 天")).tag(7)
                     Text(L("30 days", "30 天")).tag(30)
                     Text(L("1 year", "1 年")).tag(365)
                     Text(L("Forever", "永久")).tag(0)
                 }.pickerStyle(.segmented)
-                Text(L("Pinboard items are kept. Cleanup runs daily.", "固定板中的条目会保留，每天自动清理过期条目。")).foregroundStyle(Ink.muted)
+                Text(L("Pinboard items and favorites are kept. Cleanup runs daily.", "固定板中的条目和收藏会保留，每天自动清理过期条目。")).foregroundStyle(Ink.muted)
                 Button(L("Clean expired items now", "立即清理过期条目")) { cleanup(false) }
             }
             WebPreviewSettings(previews: store.linkPreviews)

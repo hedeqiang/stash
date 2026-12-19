@@ -102,6 +102,8 @@ final class CloudLink: ObservableObject {
     @Published var feedback = ""
     @Published var active = false
     @Published private(set) var enabled = false
+    /// Sync stopped because the account changed or its cloud zone was removed.
+    @Published private(set) var needsReset = false
     let share = ShareController()
     private static let containerIdentifier = "iCloud.com.hedeqiang.stash"
     private let defaults: UserDefaults
@@ -185,8 +187,34 @@ final class CloudLink: ObservableObject {
                     try model.store.accept(change)
                 })
                 guard !Task.isCancelled else { return }
-                feedback = L("Up to date", "已同步") + " · \(count) · " + Date().formatted(date: .omitted, time: .shortened)
-            } catch { if !Task.isCancelled { feedback = error.localizedDescription } }
+                let changes = count == 1 ? L("1 change", "1 项更改") : L("\(count) changes", "\(count) 项更改")
+                feedback = L("Up to date", "已同步") + " · " + changes + " · " + Date().formatted(date: .omitted, time: .shortened)
+            } catch {
+                guard !Task.isCancelled else { return }
+                if ShelfSync.requiresReset(error) { stopForReset() }
+                feedback = error.localizedDescription
+            }
+        }
+    }
+
+    /// Turn sync off without cancelling the job that reported the error.
+    private func stopForReset() {
+        timer?.invalidate()
+        timer = nil
+        enabled = false
+        needsReset = true
+        defaults.set(false, forKey: "syncEnabled")
+    }
+
+    /// Start over with the account now signed in, after the user confirmed it.
+    func resetAndEnable() {
+        guard let sync, !active else { return }
+        Task {
+            do {
+                try await sync.reset()
+                needsReset = false
+                enable(true)
+            } catch { feedback = error.localizedDescription }
         }
     }
 }
@@ -194,11 +222,12 @@ final class CloudLink: ObservableObject {
 struct CloudView: View {
     @ObservedObject var link: CloudLink
     @Local var confirm = false
+    @Local var confirmReset = false
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Toggle(L("Sync with iCloud", "使用 iCloud 同步"), isOn: Binding(get: { link.enabled }, set: { value in
-                    if value { confirm = true } else { link.enable(false) }
+                    if value { if link.needsReset { confirmReset = true } else { confirm = true } } else { link.enable(false) }
                 })).toggleStyle(.switch).font(.headline).disabled(!link.supportsSync)
                 if link.supportsSync {
                     Text(L("Your private iCloud database can sync history, original images, annotations, videos and pinboards every five minutes. Local file references are excluded. Deletions also sync.", "每五分钟通过私有 iCloud 数据库同步历史、原图、标注、视频和固定板。跳过本地文件引用，删除操作也会同步。"))
@@ -206,6 +235,10 @@ struct CloudView: View {
                     HStack {
                         Button(L("Sync now", "立即同步")) { link.run() }.disabled(!link.enabled || link.active)
                         Text(link.feedback).font(.caption).textSelection(.enabled)
+                    }
+                    if link.needsReset {
+                        Button(L("Reset sync for this account…", "为此账户重置同步…")) { confirmReset = true }
+                            .disabled(link.active)
                     }
                 } else {
                     Label(link.unavailableMessage, systemImage: "icloud.slash")
@@ -219,6 +252,13 @@ struct CloudView: View {
             Button(L("Cancel", "取消"), role: .cancel) {}
         } message: {
             Text(L("Original screenshots, including content underneath redactions, will be uploaded to your private iCloud account. Turning sync off leaves existing cloud data in place.", "原始截图也会上传到你的私有 iCloud 账户，包含打码前的内容。停用同步后，已有云端数据仍会保留。"))
+        }
+        .alert(L("Reset sync for the signed-in iCloud account?", "为当前登录的 iCloud 账户重置同步？"), isPresented: $confirmReset) {
+            Button(L("Reset and sync", "重置并同步")) { link.resetAndEnable() }
+            Button(L("Cancel", "取消"), role: .cancel) {}
+        } message: {
+            Text(L("Stash forgets what this Mac synced before. Its history, including original screenshots under redactions, uploads to the account signed in now, and items already in that account are added here. Nothing is deleted.",
+                   "Stash 会忘记这台 Mac 之前的同步记录。本机历史（包含打码前的原始截图）将上传到当前登录的账户，该账户中已有的条目也会添加到本机。不会删除任何内容。"))
         }
     }
 }
