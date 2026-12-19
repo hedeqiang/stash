@@ -77,27 +77,8 @@ private struct IgnoredAppRow: View {
     }
 }
 
-/// The license texts that ship inside the app, readable from a SwiftPM build too.
+/// The copyright line on About. License texts ship in the app bundle (LICENSE, ServiceIcons/LICENSE).
 enum AboutText {
-    static func resource(_ path: String) -> String? {
-        var url = Bundle.main.resourceURL?.appendingPathComponent(path)
-        #if DEBUG || STASH_TESTING
-        if url.map({ !FileManager.default.fileExists(atPath: $0.path) }) ?? true {
-            let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-                .deletingLastPathComponent().deletingLastPathComponent()
-            url = root.appendingPathComponent(path == "LICENSE" ? "LICENSE" : "Resources/" + path)
-        }
-        #endif
-        return url.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
-    }
-
-    static var license: String {
-        resource("LICENSE") ?? L("Stash is released under the MIT License. See LICENSE in the source repository.",
-                                 "Stash 以 MIT 许可证发布，详见源代码仓库中的 LICENSE。")
-    }
-    static var iconLicense: String {
-        resource("ServiceIcons/LICENSE") ?? L("MIT License, © LobeHub.", "MIT 许可证，© LobeHub。")
-    }
     static var copyright: String {
         Bundle.main.object(forInfoDictionaryKey: "NSHumanReadableCopyright") as? String
             ?? "© 2026 hedeqiang and Stash contributors · MIT"
@@ -862,10 +843,9 @@ struct SettingsView: View {
                     Text(L("Top", "顶部")).tag(true)
                 }.pickerStyle(.segmented)
             }
-            Section {
-                LabeledContent("Stash", value: UpdateVersion.display)
+            // Version and links live on About; General only holds how updates are checked.
+            Section(L("Updates", "更新")) {
                 UpdateSettingsRows()
-                Button(L("About Stash", "关于 Stash")) { session.select(.about) }
             }
         case .about:
             Section {
@@ -878,29 +858,8 @@ struct SettingsView: View {
                         Text(AboutText.copyright).font(.system(size: 12)).foregroundStyle(Ink.muted)
                     }
                 }.padding(.vertical, 4).accessibilityElement(children: .combine)
-                Button(L("Check for updates…", "检查更新…")) { Updater.check() }
                 Link(L("Source code", "源代码"), destination: URL(string: "https://github.com/hedeqiang/stash")!)
                 Link(L("Report a problem", "反馈问题"), destination: URL(string: "https://github.com/hedeqiang/stash/issues/new/choose")!)
-            }
-            Section(L("License", "许可证")) {
-                ScrollView {
-                    Text(AboutText.license).font(.system(size: 11.5, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                }.frame(height: 150)
-            }
-            Section(L("Third-party software", "第三方软件")) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(L("Service logos from LobeHub Icons", "服务图标来自 LobeHub Icons"))
-                    Text(L("@lobehub/icons-static-svg 1.107.0 · MIT License. All trademarks belong to their owners.",
-                           "@lobehub/icons-static-svg 1.107.0 · MIT 许可证。所有商标归各自所有者所有。"))
-                        .font(.system(size: 12)).foregroundStyle(Ink.muted)
-                }
-                Link(L("LobeHub Icons on GitHub", "GitHub 上的 LobeHub Icons"),
-                     destination: URL(string: "https://github.com/lobehub/lobe-icons")!)
-                DisclosureGroup(L("License text", "许可证全文")) {
-                    Text(AboutText.iconLicense).font(.system(size: 11.5, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                }
             }
         case .capture:
             Section {

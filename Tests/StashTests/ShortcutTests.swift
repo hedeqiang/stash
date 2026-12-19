@@ -181,8 +181,7 @@ struct ShortcutTests {
     #expect(IgnoredApps.adding("com.example.three", to: "com.example.one") == "com.example.one\ncom.example.three")
 }
 
-@MainActor @Test func aboutShowsTheLicenseInDevelopmentBuilds() {
-    #expect(AboutText.license.contains("MIT"))
-    #expect(AboutText.iconLicense.contains("MIT"))
+@MainActor @Test func aboutIsTheLastPageAndNamesTheLicense() {
+    #expect(AboutText.copyright.contains("MIT"))
     #expect(Page.allCases.last == .about)
 }

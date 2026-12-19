@@ -551,17 +551,21 @@ struct UpdateProgressView: View {
     let cancel: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(progress.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 12) {
-                if let fraction = progress.fraction {
-                    ProgressView(value: fraction).accessibilityLabel(progress.title)
-                } else {
-                    ProgressView().progressViewStyle(.linear).accessibilityLabel(progress.title)
-                }
-                Button(L("Cancel", "取消"), action: cancel).keyboardShortcut(.cancelAction)
+        // Same card as the update notice, so checking, downloading and installing read as one flow.
+        HStack(alignment: .center, spacing: 12) {
+            StashBadge(size: 40).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(progress.title).font(.headline).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Group {
+                    if let fraction = progress.fraction {
+                        ProgressView(value: fraction)
+                    } else {
+                        ProgressView().progressViewStyle(.linear)
+                    }
+                }.tint(Ink.orange).accessibilityLabel(progress.title)
             }
-        }.padding(18).frame(width: 400)
+            Button(L("Cancel", "取消"), action: cancel).keyboardShortcut(.cancelAction)
+        }.padding(16).frame(width: 420).background(Ink.card)
     }
 }
 
@@ -576,7 +580,7 @@ struct UpdateNoticeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 40, height: 40).accessibilityHidden(true)
+                StashBadge(size: 40).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.headline)
                     Text(detail).font(.callout).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
@@ -602,10 +606,12 @@ struct UpdateSettingsRows: View {
         Toggle(L("Check for updates automatically", "自动检查更新"), isOn: $automatic)
             .onChange(of: automatic) { _, enabled in if enabled { Updater.checkAutomatically() } }
         LabeledContent(L("Last checked", "上次检查")) {
-            Text(lastChecked > 0 ? Date(timeIntervalSince1970: lastChecked).formatted(date: .abbreviated, time: .shortened)
-                                 : L("Never", "从未检查"))
+            HStack(spacing: 12) {
+                Text(lastChecked > 0 ? Date(timeIntervalSince1970: lastChecked).formatted(date: .abbreviated, time: .shortened)
+                                     : L("Never", "从未检查")).foregroundStyle(Ink.muted)
+                Button(L("Check now", "立即检查")) { Updater.check() }
+            }
         }
-        Button(L("Check for updates…", "检查更新…")) { Updater.check() }
     }
 }
 
@@ -882,9 +888,12 @@ enum Updater {
             progressPanel.makeKeyAndOrderFront(nil)
             return
         }
-        let panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         panel.title = L("Software Update", "软件更新")
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isMovableByWindowBackground = true
         let host = NSHostingView(rootView: UpdateProgressView(progress: progress) { checkTask?.cancel() })
         panel.contentView = host
         panel.setContentSize(host.fittingSize)
