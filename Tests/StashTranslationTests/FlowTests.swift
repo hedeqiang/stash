@@ -50,7 +50,8 @@ private func preferences(_ engine: ScriptedEngine, suite: String) -> Translation
     #expect(!workspace.comparison.fallback)
     #expect(workspace.comparison.failure != nil)
     #expect(local.requests.count == 1)
-    let status = workspace.privacyStatus(workspace.result, provider: "first")
+    let status = try #require(workspace.fallbackStatus(workspace.result, provider: "first"))
+    #expect(workspace.footerStatus == status)
     #expect(status.hasPrefix("First failed: ") || status.hasPrefix("First 失败："))
     #expect(status.contains("Translated on this Mac instead") || status.contains("已改用本机翻译"))
 
@@ -145,7 +146,7 @@ private func preferences(_ engine: ScriptedEngine, suite: String) -> Translation
     #expect(!manual.result.saved)
 }
 
-@MainActor @Test func statusSaysWhereTextGoesBeforeItIsSent() throws {
+@MainActor @Test func serviceTooltipSaysWhereTextGoes() throws {
     let suite = UUID().uuidString
     defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
     let prefs = TranslationPreferences(defaults: UserDefaults(suiteName: suite)!,
@@ -158,9 +159,9 @@ private func preferences(_ engine: ScriptedEngine, suite: String) -> Translation
     try prefs.update(remote, key: nil)
     try prefs.update(ollama, key: nil)
     let workspace = TranslationWorkspace(preferences: prefs, text: "Hi", isSelection: true, local: ScriptedEngine()) { _, _ in }
-    let before = workspace.privacyStatus(workspace.result, provider: remote.id)
-    #expect(before == "Sends to api.example.invalid · small" || before == "将发送至 api.example.invalid · small")
-    #expect(workspace.privacyStatus(workspace.result, provider: "ollama").hasSuffix("Ollama"))
+    #expect(workspace.serviceDetail(remote.id) == "api.example.invalid · small")
+    #expect(workspace.serviceDetail("ollama")?.hasSuffix("llama") == true)
+    #expect(workspace.footerStatus == nil)
     #expect(workspace.isLocal("ollama") && workspace.isLocal("apple") && !workspace.isLocal(remote.id))
     workspace.provider = "ollama"
     #expect(workspace.staysLocal)
@@ -228,8 +229,8 @@ private func preferences(_ engine: ScriptedEngine, suite: String) -> Translation
     #expect(TranslationSettings.packLanguages(preferred: "fr", reverse: "de").prefix(2) == ["fr", "de"])
 }
 
-/// Beside a comparison that leaves this Mac, the Apple lane must not claim that nothing was sent.
-@MainActor @Test func comparisonStatusNamesEachLaneTruthfully() async throws {
+/// A translation that worked leaves the footer empty, with or without a comparison.
+@MainActor @Test func successfulTranslationsKeepTheFooterQuiet() async throws {
     let suite = UUID().uuidString
     defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
     let remote = ScriptedEngine()
@@ -242,13 +243,14 @@ private func preferences(_ engine: ScriptedEngine, suite: String) -> Translation
     workspace.request()
     await settle(workspace)
     try #require(workspace.result.complete)
-    #expect(workspace.privacyStatus.contains("Nothing was sent") || workspace.privacyStatus.contains("未向外部发送"))
+    #expect(workspace.footerStatus == nil)
     workspace.compareWith = "second"
     workspace.refreshTranslation()
     await settle(workspace)
     try #require(workspace.comparison.complete)
-    let status = workspace.privacyStatus
-    #expect(!status.contains("Nothing was sent") && !status.contains("未向外部发送"))
-    #expect(status.contains("|") && status.contains("Second"))
-    #expect(status.hasPrefix(workspace.name(of: "apple")))
+    #expect(workspace.footerStatus == nil)
+    workspace.flash("Copied the translation")
+    #expect(workspace.footerStatus == "Copied the translation")
+    for _ in 0..<60 where workspace.footerStatus != nil { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(workspace.footerStatus == nil)
 }

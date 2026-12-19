@@ -60,21 +60,23 @@ struct TranslationCard: View {
     var engineIndicator: Color {
         !waitingOrFailed && workspace.isLocal(workspace.provider) ? Style.ready : Style.warning
     }
-    var statusIndicator: Color {
-        if waitingOrFailed || workspace.comparison.pending || workspace.comparison.failure != nil ||
-            (workspace.notice != nil && !workspace.result.complete) { return Style.warning }
-        return workspace.staysLocal ? Style.ready : Style.warning
+    /// The footer marks only a problem: a fallback, or a notice that interrupted the work.
+    /// The service button already shows where the text goes.
+    var statusIndicator: Color? {
+        guard workspace.footerStatus != nil else { return nil }
+        return workspace.result.fallback || (workspace.notice != nil && !workspace.result.complete) ? Style.warning : nil
     }
-    private var title: String {
-        (workspace.isSelection ? TranslationMode.selection : workspace.isScreenshot ? .screenshot : .input).title
-    }
+    private var title: String { workspace.mode.title }
     private var showsResult: Bool {
         [workspace.result, workspace.comparison].contains { $0.pending || $0.complete || $0.failure != nil }
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.leading, 17).padding(.trailing, 13).padding(.top, 1).frame(height: 47).background(Style.panel)
+            header.padding(.leading, 17).padding(.trailing, 13).padding(.top, 1).frame(height: 47)
+                // The panel's background is SwiftUI content, which AppKit never treats as a drag
+                // area. Drag the window from the header's empty space; controls keep their clicks.
+                .background(Style.panel.gesture(WindowDragGesture()))
             Style.divider.frame(height: 1)
             if let choice = workspace.consent {
                 privacyPrompt(choice)
@@ -143,9 +145,6 @@ struct TranslationCard: View {
             .background(Style.control, in: RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Style.border))
             .layoutPriority(1)
-            if workspace.source.isEmpty && !workspace.sourceText.isEmpty {
-                Text(localized("Auto-detected", "自动检测")).font(.system(size: 12)).foregroundStyle(Style.muted)
-            }
             Spacer(minLength: 0)
             Group {
                 if let showEngines {
@@ -158,10 +157,26 @@ struct TranslationCard: View {
                     } label: { engineLabel }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 }
             }
-            .help(localized("Choose a service (⌘E)", "选择翻译服务 (⌘E)"))
+            .help([workspace.serviceDetail(workspace.provider), localized("Choose a service (⌘E)", "选择翻译服务 (⌘E)")]
+                    .compactMap { $0 }.joined(separator: "\n"))
             .accessibilityLabel(localized("Translation service", "翻译服务"))
             .accessibilityValue(engineName)
+            HStack(spacing: 2) {
+                headerIcon(workspace.pinned ? "pin.fill" : "pin", localized("Keep open", "保持显示"),
+                           active: workspace.pinned) { workspace.pinned.toggle() }
+                    .accessibilityAddTraits(workspace.pinned ? .isSelected : [])
+                headerIcon("xmark", localized("Close (⌘W)", "关闭 (⌘W)"), action: close)
+            }
         }.lineLimit(1)
+    }
+
+    private func headerIcon(_ symbol: String, _ title: String, active: Bool = false,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 11, weight: .medium))
+                .foregroundStyle(active ? Style.accent : Style.muted)
+                .frame(width: 24, height: 26).contentShape(Rectangle())
+        }.buttonStyle(.plain).modifier(TranslationHover()).help(title).accessibilityLabel(title)
     }
 
     private var engineName: String {
@@ -250,7 +265,8 @@ struct TranslationCard: View {
         .modifier(TranslationHover())
         .accessibilityLabel(input ? localized("Source language", "原文语言") : localized("Target language", "目标语言"))
         .accessibilityValue(current.isEmpty ? shown + localized(", automatic", "，自动") : shown)
-        .help(current.isEmpty ? localized("Automatic", "自动") : TranslationPreferences.name(current))
+        .help(!current.isEmpty ? TranslationPreferences.name(current) : input && !workspace.sourceText.isEmpty ?
+              localized("Auto-detected: ", "自动检测：") + shown : localized("Automatic", "自动"))
     }
 
     private func languageOption(_ tag: String, label: String, current: String, input: Bool) -> some View {
@@ -503,12 +519,15 @@ struct TranslationCard: View {
 
     private var footer: some View {
         HStack(spacing: 2) {
-            let status = workspace.notice ?? workspace.privacyStatus
-            Circle().fill(statusIndicator)
-                .frame(width: 7, height: 7).padding(.trailing, 8)
-                .accessibilityHidden(true)
-            Text(status).font(.system(size: 11.6)).foregroundStyle(Style.muted).lineLimit(2)
-                .truncationMode(.middle).help(status)
+            if let status = workspace.footerStatus {
+                if let statusIndicator {
+                    Circle().fill(statusIndicator)
+                        .frame(width: 7, height: 7).padding(.trailing, 8)
+                        .accessibilityHidden(true)
+                }
+                Text(status).font(.system(size: 11.6)).foregroundStyle(Style.muted).lineLimit(2)
+                    .truncationMode(.middle).help(status)
+            }
             Spacer(minLength: 0)
             if pending {
                 Button(localized("Cancel", "取消")) {
@@ -580,13 +599,13 @@ struct TranslationCard: View {
     private func copyResult(_ lane: TranslationResult) {
         guard workspace.checkSource(), lane.complete else { return }
         copy(lane.text)
-        workspace.notice = localized("Copied the translation", "已复制译文")
+        workspace.flash(localized("Copied the translation", "已复制译文"))
     }
 
     private func copyBoth() {
         guard workspace.checkSource(), workspace.result.complete else { return }
         copy(workspace.sourceText + "\n\n" + workspace.result.text)
-        workspace.notice = localized("Copied the original and the translation", "已复制原文和译文")
+        workspace.flash(localized("Copied the original and the translation", "已复制原文和译文"))
     }
 
     private func icon(_ symbol: String, _ title: String, size: CGFloat = 30,

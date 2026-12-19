@@ -55,6 +55,11 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     private var enginePopup: NSPanel?
     private var engineMenu: EngineMenuState?
     private var dismissalMonitor: Any?
+    /// Clicks elsewhere, another app or another Space close the card unless it is pinned.
+    private var outsideMonitors: [Any] = []
+    private var outsideObservers: [NSObjectProtocol] = []
+    /// Our own frame changes are not drags. Only a drag picks a new growth direction.
+    private var resizing = false
     private var workspace: TranslationWorkspace?
     private let requests = TranslationRequests()
     private var reader: SelectionReader {
@@ -76,6 +81,11 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     }
 
     public func open(text: String = "", target: NSRunningApplication? = nil, screenshot: Bool = false) {
+        // Typing again into an open input card keeps its draft.
+        if text.isEmpty, !screenshot, let panel, workspace?.mode == .input {
+            panel.makeKeyAndOrderFront(nil)
+            return
+        }
         present(text, target: target ?? NSWorkspace.shared.frontmostApplication, selection: false, screenshot: screenshot)
     }
 
@@ -115,12 +125,11 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         panel.isReleasedWhenClosed = false
         panel.delegate = self
         panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
         panel.hidesOnDeactivate = false
         panel.hasShadow = true
         panel.backgroundColor = .clear
         panel.isOpaque = false
-        panel.isMovableByWindowBackground = true
         panel.title = localized("Translation", "翻译")
         panel.handleKey = { [weak self] event in self?.handleKey(event) == true }
         let paste: (String) -> Void = { [weak self, weak workspace] output in
@@ -165,8 +174,59 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         panel.growsUpwards = panel.frame.minY > pointer.y
         self.panel = panel
         panel.makeKeyAndOrderFront(nil)
-        showModes(selection ? .selection : screenshot ? .screenshot : .input, on: frame, target: target)
+        showModes(workspace.mode, on: frame, target: target)
+        watchOutside(ignoring: target)
         if !text.isEmpty { workspace.request() }
+    }
+
+    /// The panel never activates Stash, so hidesOnDeactivate cannot close it.
+    /// Watch for the user moving on instead, as the status menu does.
+    private func watchOutside(ignoring target: NSRunningApplication?) {
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: clicks, handler: { [weak self] _ in
+            self?.dismissIfIdle()
+        }) { outsideMonitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: clicks, handler: { [weak self] event in
+            if let self, !self.owns(event.window) { self.dismissIfIdle() }
+            return event
+        }) { outsideMonitors.append(local) }
+        let center = NSWorkspace.shared.notificationCenter
+        let own = ProcessInfo.processInfo.processIdentifier
+        let ignored = target?.processIdentifier
+        outsideObservers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                   object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let pid = app?.processIdentifier
+            guard pid != own, pid != ignored else { return }
+            MainActor.assumeIsolated { self?.dismissIfIdle() }
+        })
+        outsideObservers.append(center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
+                                                   object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dismissIfIdle() }
+        })
+    }
+
+    private func stopWatchingOutside() {
+        for monitor in outsideMonitors { NSEvent.removeMonitor(monitor) }
+        outsideMonitors.removeAll()
+        for observer in outsideObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        outsideObservers.removeAll()
+    }
+
+    /// The card, its popups and sheets, and the menus it opens all count as inside.
+    private func owns(_ window: NSWindow?) -> Bool {
+        guard let window, let panel else { return false }
+        if window === panel || window === modeBar || window === enginePopup || window.sheetParent === panel ||
+            panel.childWindows?.contains(where: { $0 === window }) == true { return true }
+        return String(describing: type(of: window)).contains("Menu")
+    }
+
+    /// Keep a card the user is still working in: pinned, holding an unsent draft,
+    /// showing a sheet, or waiting for Apple's language pack download.
+    private func dismissIfIdle() {
+        guard let panel, let workspace, !workspace.pinned, !workspace.hasDraft, !workspace.preparingLanguages,
+              panel.attachedSheet == nil else { return }
+        close()
     }
 
     private var manage: (() -> Void)? {
@@ -198,23 +258,52 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         let frame = Self.resizedFrame(panel.frame, on: screen, upwards: panel.growsUpwards,
                                       comparing: comparing, idealHeight: idealHeight)
         guard frame != panel.frame else { return }
+        resizing = true
         panel.setFrame(frame, display: true)
-        if let bar = modeBar {
-            bar.setFrameOrigin(Self.modeBarOrigin(frame: panel.frame, size: bar.frame.size, on: screen))
-        }
+        resizing = false
+        placeModeBar()
     }
 
+    /// The mode bar sits just below the card, or above it when the screen has no room.
     static func modeBarOrigin(frame: NSRect, size: NSSize, on screen: NSRect) -> NSPoint {
-        var origin = NSPoint(x: screen.midX - size.width / 2, y: screen.minY + 22)
-        if frame.intersects(NSRect(origin: origin, size: size)) {
-            origin.y = min(screen.maxY - size.height, frame.maxY + 14)
+        let gap: CGFloat = 8
+        let x = min(screen.maxX - size.width, max(screen.minX, frame.midX - size.width / 2))
+        let below = frame.minY - gap - size.height
+        if below >= screen.minY { return NSPoint(x: x, y: below) }
+        let above = frame.maxY + gap
+        if above + size.height <= screen.maxY { return NSPoint(x: x, y: above) }
+        return NSPoint(x: x, y: max(screen.minY, min(screen.maxY - size.height, below)))
+    }
+
+    private func placeModeBar() {
+        guard let panel, let bar = modeBar, let screen = panel.screen?.visibleFrame else { return }
+        let origin = Self.modeBarOrigin(frame: panel.frame, size: bar.frame.size, on: screen)
+        if origin != bar.frame.origin { bar.setFrameOrigin(origin) }
+    }
+
+    public func windowDidMove(_ notification: Notification) {
+        guard let panel, notification.object as? NSWindow === panel else { return }
+        if !resizing, let screen = panel.screen?.visibleFrame {
+            // After a drag, let a streamed translation grow toward the side with more room.
+            panel.growsUpwards = screen.maxY - panel.frame.maxY > panel.frame.minY - screen.minY
         }
-        return origin
+        placeModeBar()
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        guard notification.object as? NSWindow === panel else { return }
+        placeModeBar()
     }
 
     private func showModes(_ mode: TranslationMode, on screen: NSRect, target: NSRunningApplication?) {
         let view = TranslationModeBar(mode: mode, shortcuts: shortcutLabels(), switchMode: { [weak self] next in
-            guard let self, next != mode else { return }
+            guard let self else { return }
+            guard next != mode else {
+                // Try a failed selection again. Otherwise return to the open card as it is.
+                if mode == .selection, self.workspace?.isSelection == false { self.translateSelection() }
+                else { self.panel?.makeKeyAndOrderFront(nil) }
+                return
+            }
             switch next {
             case .selection: self.close(); self.translateSelection()
             case .screenshot:
@@ -227,6 +316,8 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         let bar = auxiliary(view)
         bar.setFrameOrigin(Self.modeBarOrigin(frame: panel?.frame ?? .zero, size: bar.frame.size, on: screen))
         modeBar = bar
+        // A child window follows the card when it is dragged and closes with it.
+        panel?.addChildWindow(bar, ordered: .above)
         bar.orderFront(nil)
     }
 
@@ -239,7 +330,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         window.contentView = host
         window.setContentSize(contentSize)
         window.level = .floating
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
         window.isReleasedWhenClosed = false
         window.isOpaque = false
         window.backgroundColor = .clear
@@ -311,15 +402,19 @@ public final class TranslationController: NSObject, NSWindowDelegate {
                 toggleEngines()
                 return true
             }
+            if flags == .command, key == "w" {
+                close()
+                return true
+            }
             if flags == [.command, .shift], key == "c", workspace.isScreenshot, workspace.result.complete,
                !workspace.editing, workspace.checkSource() {
                 onCopy(workspace.sourceText + "\n\n" + workspace.result.text)
-                workspace.notice = localized("Copied the original and the translation", "已复制原文和译文")
+                workspace.flash(localized("Copied the original and the translation", "已复制原文和译文"))
                 return true
             }
             if flags == .command, key == "c", copiesResult(workspace), workspace.checkSource() {
                 onCopy(workspace.result.text)
-                workspace.notice = localized("Copied the translation", "已复制译文")
+                workspace.flash(localized("Copied the translation", "已复制译文"))
                 return true
             }
         }
@@ -356,8 +451,12 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     public func windowWillClose(_ notification: Notification) {
         guard let current = panel, notification.object as? NSWindow === current else { return }
         requests.invalidate()
+        stopWatchingOutside()
         dismissEngines()
-        modeBar?.close()
+        if let bar = modeBar {
+            current.removeChildWindow(bar)
+            bar.close()
+        }
         modeBar = nil
         workspace?.reset()
         workspace = nil

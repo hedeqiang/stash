@@ -474,17 +474,19 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     workspace.request()
     let choice = try #require(workspace.consent)
     #expect(card.engineIndicator == TranslationStyle.warning)
-    #expect(card.statusIndicator == TranslationStyle.warning)
+    #expect(card.statusIndicator == nil)
     workspace.allow(choice)
     for _ in 0..<40 where workspace.pending { await Task.yield() }
     try #require(workspace.result.complete)
-    // A remote destination is marked yellow even when it succeeded.
+    // The service button marks a remote destination. The footer stays quiet.
     #expect(card.engineIndicator == TranslationStyle.warning)
-    #expect(card.statusIndicator == TranslationStyle.warning)
+    #expect(card.statusIndicator == nil)
     workspace.choose("apple")
     for _ in 0..<80 where system.job == nil { await Task.yield() }
     try #require(system.job?.phase == .needsDownload)
     #expect(card.engineIndicator == TranslationStyle.warning)
+    #expect(card.statusIndicator == nil)
+    workspace.notice = localized("Cancelled. Press Return to retry.", "已取消，按回车可重试。")
     #expect(card.statusIndicator == TranslationStyle.warning)
 }
 
@@ -793,9 +795,7 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     workspace.choose("apple")
     for _ in 0..<80 where workspace.pending { await Task.yield() }
     #expect(workspace.result.complete)
-    #expect(workspace.usedOtherService)
-    #expect(!workspace.localStatus.contains("Nothing was sent"))
-    #expect(!workspace.localStatus.contains("未向外部发送"))
+    #expect(workspace.footerStatus == nil)
 }
 
 @MainActor @Test func languagePackConsentAndPreparationUseOnlyTheCurrentJob() async throws {

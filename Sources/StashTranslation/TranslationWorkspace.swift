@@ -154,11 +154,15 @@ final class TranslationWorkspace {
     var notice: String? { didSet { requestAccessibility = nil } }
     private(set) var requestAccessibility: (() -> Void)?
     var consent: TranslationPreferences.Choice?
-    private(set) var usedOtherService = false
+    /// A pinned card stays open when the user clicks elsewhere or switches apps.
+    var pinned = false
+    /// ⌥D could not read a selection. The empty card still belongs to that request.
+    private(set) var selectionFailure = false
     private let onSave: (String, String) -> Void
     @ObservationIgnored var sourceAllowed: () -> Bool = { true }
     @ObservationIgnored private var speech: AVSpeechSynthesizer?
     @ObservationIgnored private var spoken: String?
+    @ObservationIgnored private var flashing: Task<Void, Never>?
 
     init(preferences: TranslationPreferences, text: String, isSelection: Bool, local: TranslationEngine? = nil,
          onSave: @escaping (String, String) -> Void) {
@@ -175,7 +179,32 @@ final class TranslationWorkspace {
 
     func selectionFailed(_ error: Error, requestAccess: (() -> Void)?) {
         notice = error.localizedDescription
+        selectionFailure = true
         if error as? SelectionFailure == .inaccessible { requestAccessibility = requestAccess }
+    }
+
+    var mode: TranslationMode {
+        if isSelection || (selectionFailure && sourceText.isEmpty) { return .selection }
+        return isScreenshot ? .screenshot : .input
+    }
+
+    /// Typed or revised text that has not been translated yet.
+    var hasDraft: Bool { editing && !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// Apple's language pack download runs in a system dialog outside the card.
+    var preparingLanguages: Bool {
+        [result, comparison].contains { $0.system?.job?.phase == .preparing }
+    }
+
+    /// Confirmations such as "Copied" fade on their own. Problems stay until resolved.
+    func flash(_ message: String) {
+        notice = message
+        flashing?.cancel()
+        flashing = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, self.notice == message else { return }
+            self.notice = nil
+        }
     }
 
     var detected: String { source.isEmpty ? automaticLanguage : source }
@@ -193,16 +222,6 @@ final class TranslationWorkspace {
         return false
     }
 
-    var localStatus: String {
-        if usedOtherService {
-            return localized("Apple Translation on this Mac · Another service was used earlier.",
-                             "当前使用系统翻译，本次会话此前使用过其他服务。")
-        }
-        return result.complete ?
-            localized("Translated on this Mac. Nothing was sent anywhere.", "翻译已在本机完成，未向外部发送内容。") :
-            localized("On this Mac · Apple Translation", "系统翻译 · 仅在本机处理")
-    }
-
     func name(of id: String) -> String {
         if id == "apple" { return localized("Apple Translation", "系统翻译") }
         return preferences.choices.first { $0.id == id }?.name
@@ -216,42 +235,26 @@ final class TranslationWorkspace {
 
     var staysLocal: Bool { [provider, compareWith].compactMap { $0 }.allSatisfy(isLocal) }
 
-    /// Say where one lane's text goes before it is sent, and where it went afterwards.
-    func privacyStatus(_ lane: TranslationResult, provider: String) -> String {
-        if let language = lane.alreadyIn {
-            return localized("Already in \(language). Nothing was sent anywhere.", "原文已是\(language)，未向外部发送内容。")
-        }
-        if lane.fallback {
-            let reason = (lane.fallbackReason ?? "").trimmingCharacters(in: CharacterSet(charactersIn: ".。 "))
-            return localized("\(name(of: provider)) failed: \(reason). Translated on this Mac instead.",
-                             "\(name(of: provider)) 失败：\(reason)。已改用本机翻译。")
-        }
-        if provider == "apple" { return localStatus }
-        guard let service = preferences.options.services.first(where: { $0.id == provider }) else {
-            return preferences.choices.first { $0.id == provider }?.destination ?? ""
-        }
-        if service.isLocal { return localized("On this Mac · ", "在此 Mac 上 · ") + service.name }
-        let host = (try? service.endpoint().host) ?? service.baseURL
-        guard lane.requestedDestination != nil else {
-            return localized("Sends to \(host) · \(service.model)", "将发送至 \(host) · \(service.model)")
-        }
-        return preferences.hasSavedKey(for: service) == true
-            ? localized("Sent to \(host) with your key · \(service.model)", "已使用你的密钥发送至 \(host) · \(service.model)")
-            : localized("Sent to \(host) · \(service.model)", "已发送至 \(host) · \(service.model)")
+    /// The footer stays quiet while things work. It speaks up only when the
+    /// result did not come from the chosen service.
+    func fallbackStatus(_ lane: TranslationResult, provider: String) -> String? {
+        guard lane.fallback else { return nil }
+        let reason = (lane.fallbackReason ?? "").trimmingCharacters(in: CharacterSet(charactersIn: ".。 "))
+        return localized("\(name(of: provider)) failed: \(reason). Translated on this Mac instead.",
+                         "\(name(of: provider)) 失败：\(reason)。已改用本机翻译。")
     }
 
-    var privacyStatus: String {
-        guard let compareWith else { return privacyStatus(result, provider: provider) }
-        // Name each lane. "Nothing was sent anywhere" would be false beside a remote comparison.
-        func lane(_ lane: TranslationResult, _ id: String) -> String {
-            if let language = lane.alreadyIn, !lane.fallback {
-                return name(of: id) + localized(": already in \(language)", "：原文已是\(language)")
-            }
-            if id == "apple" && !lane.fallback { return localized("Apple Translation on this Mac", "系统翻译在本机完成") }
-            let status = privacyStatus(lane, provider: id)
-            return status.hasPrefix(name(of: id)) ? status : name(of: id) + localized(": ", "：") + status
+    /// A comparison lane never falls back, so only the primary lane can report one.
+    var footerStatus: String? { notice ?? fallbackStatus(result, provider: provider) }
+
+    /// Where a service sends text, for the service button's tooltip.
+    func serviceDetail(_ id: String) -> String? {
+        guard id != "apple" else { return localized("On this Mac", "在此 Mac 上") }
+        guard let service = preferences.options.services.first(where: { $0.id == id }) else {
+            return preferences.choices.first { $0.id == id }?.destination
         }
-        return lane(result, provider) + "  |  " + lane(comparison, compareWith)
+        let host = service.isLocal ? localized("On this Mac", "在此 Mac 上") : (try? service.endpoint().host) ?? service.baseURL
+        return [host, service.model].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     var destination: String {
@@ -335,7 +338,7 @@ final class TranslationWorkspace {
         guard checkSource(), lane.complete, !lane.saved else { return }
         onSave(sourceText, lane.text)
         lane.markSaved()
-        notice = localized("Saved to Shelf", "已存入 Shelf")
+        flash(localized("Saved to Shelf", "已存入 Shelf"))
     }
 
     /// Reading the same text again stops it. Reading the other text switches to it.
@@ -354,9 +357,6 @@ final class TranslationWorkspace {
     }
 
     func reset() {
-        if result.requestedDestination != nil || comparison.requestedDestination != nil {
-            usedOtherService = true
-        }
         consent = nil
         notice = nil
         result.reset()
