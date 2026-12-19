@@ -332,6 +332,9 @@ private final class AssetServer: URLProtocol, @unchecked Sendable {
             let end = min(offset + 64 << 10, data.count)
             client?.urlProtocol(self, didLoad: data.subdata(in: offset..<end))
             offset = end
+            // Space the chunks out like a network would. Delivered back to back, a fast
+            // machine can coalesce them into one write and a single progress report.
+            if offset < data.count { usleep(2_000) }
         }
         client?.urlProtocolDidFinishLoading(self)
     }
