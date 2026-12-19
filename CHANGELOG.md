@@ -1,6 +1,6 @@
 # 更新日志
 
-## 未发布
+## 0.1.0-beta.13
 
 - Homebrew Cask 声明 `auto_updates true`，Tap 会在新版本发布后自动更新。
 - 发布页新增 Apple 芯片与 Intel 各自的 DMG 安装包，双击后拖进「应用程序」即可，不用解压。每次 CI 检查也会生成这两个安装包。
