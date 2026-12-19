@@ -64,8 +64,7 @@ struct ServiceEditor: View {
                         }
                     }
                     formRow(localized("API key", "密钥"), hint: keyHint ?? localized(
-                        "Stored in your Mac’s Keychain. Never written to Stash’s database or logs.",
-                        "密钥保存在 Mac 钥匙串中，不写入 Stash 的数据库或日志。"), warning: keyHint != nil) {
+                        "Kept in your Keychain only.", "只保存在钥匙串中。"), warning: keyHint != nil) {
                         HStack(spacing: 5) {
                             let placeholder = keyPlaceholder
                             if eraseKey {
@@ -106,14 +105,6 @@ struct ServiceEditor: View {
                             icon("arrow.clockwise", localized("Refresh models", "刷新模型列表")) { loadModels(open: true) }
                         }
                     }
-                    formRow(localized("Sends to", "发送至"), hint: localized(
-                        "Model discovery sends no text. Translation sends the text, language pair and prompt.",
-                        "获取模型不会发送原文。翻译时会发送原文、语言对和提示词。"), readOnly: true) {
-                        Text(sendsTo)
-                            .font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
-                            .help(draft.baseURL).textSelection(.enabled)
-                            .accessibilityValue(sendsTo)
-                    } accessory: { EmptyView() }
                 }.padding(.horizontal, 20).padding(.vertical, 14)
             }
             Style.divider.frame(height: 1)
@@ -121,12 +112,13 @@ struct ServiceEditor: View {
                 if operation != nil {
                     ProgressView().controlSize(.small)
                 } else {
-                    Circle().fill(status.isEmpty ? Style.dim.opacity(0.55) : failed ? Style.warning : Style.ready)
+                    Circle().fill(status.isEmpty ? (stored.map { $0.enabled && !$0.model.isEmpty } == true ? Style.ready : Style.dim.opacity(0.55))
+                                 : failed ? Style.warning : Style.ready)
                         .frame(width: 7, height: 7)
                 }
                 Text(status.isEmpty ? idleStatus : status)
                     .font(.system(size: 12)).foregroundStyle(failed ? Style.warning : Style.muted)
-                    .lineLimit(2).help(status)
+                    .lineLimit(2).help(status.isEmpty ? testHelp : status)
                 Spacer(minLength: 0)
                 if draft.preset == nil {
                     icon("trash", localized("Remove", "删除")) { confirmDelete = true }
@@ -137,10 +129,10 @@ struct ServiceEditor: View {
                     if isNew {
                         // A new service is added only once it answers.
                         Button(localized("Test and add", "测试并添加")) { testAndAdd() }
-                            .buttonStyle(ServiceButton(prominent: true))
+                            .buttonStyle(ServiceButton(prominent: true)).help(testHelp)
                             .disabled(catalog.loading || !canTestNew)
                     } else {
-                        Button(localized("Test", "测试")) { testConnection() }.buttonStyle(ServiceButton())
+                        Button(localized("Test", "测试")) { testConnection() }.buttonStyle(ServiceButton()).help(testHelp)
                             .disabled(!hasModel || catalog.loading || (try? draft.endpoint()) == nil)
                         if changed {
                             Button(localized("Save", "保存")) { requestSave(asDefault: false) }
@@ -208,12 +200,8 @@ struct ServiceEditor: View {
                 }
             }.lineLimit(1)
             Spacer(minLength: 0)
-            if preferences.defaultID == draft.id {
-                Text(localized("Default service", "默认服务")).font(.system(size: 12)).foregroundStyle(Style.emphasis)
-            } else if !isNew {
-                Button(localized("Set as default", "设为默认")) { requestSave(asDefault: true) }
-                    .buttonStyle(ServiceButton()).disabled(!valid || !hasModel)
-            }
+            Text(localized("Enabled", "启用")).font(.system(size: 12)).foregroundStyle(Style.muted)
+                .accessibilityHidden(true)
             let show = localized("Show \(draft.name) in the translate window", "在翻译窗口中显示 \(draft.name)")
             Toggle(isOn: Binding(get: { draft.enabled }, set: { enabled in
                 draft.enabled = enabled
@@ -264,14 +252,13 @@ struct ServiceEditor: View {
         return current == draft
     }
 
+    /// Says where text goes, which is what the address decides.
     private var baseURLHint: String {
-        guard let preset = draft.preset else {
-            return localized("The address of the compatible API, usually ending in /v1.", "兼容接口的地址，通常以 /v1 结尾。")
+        guard let host = try? draft.endpoint().host else {
+            return localized("Usually ends in /v1.", "通常以 /v1 结尾。")
         }
-        if preset.id == "ollama" && draft.isLocal {
-            return localized("The local Ollama server. Nothing leaves this Mac.", "本机的 Ollama 服务，内容不会离开这台 Mac。")
-        }
-        return localized("Change it to use a proxy or a regional endpoint.", "可改用代理或区域接口。")
+        if draft.isLocal { return localized("Runs on this Mac. Nothing leaves it.", "在本机运行，内容不会离开这台 Mac。") }
+        return localized("Text you translate is sent to \(host).", "翻译时原文会发送到 \(host)。")
     }
 
     /// A saved key belongs to the address it was saved for. Say so before it disappears.
@@ -282,17 +269,13 @@ struct ServiceEditor: View {
                          "更改地址会移除已保存的密钥。请输入此地址对应的密钥。")
     }
 
-    private var sendsTo: String {
-        guard let host = try? draft.endpoint().host else { return localized("Enter a valid URL", "请输入有效地址") }
-        return draft.isLocal ? localized("Stays on this Mac", "仅在此 Mac 上") : host
+    private var idleStatus: String {
+        guard let stored, !stored.model.isEmpty else { return localized("Not set up", "未设置") }
+        return stored.enabled ? localized("Ready", "可用") : localized("Off", "已关闭")
     }
 
-    private var idleStatus: String {
-        if isNew {
-            return localized("Test and add sends “Hello” to check the address, key and model.",
-                             "“测试并添加”会发送 “Hello” 检查地址、密钥和模型。")
-        }
-        return localized("Test sends “Hello” to check the key and model.", "测试会发送 “Hello” 检查密钥和模型。")
+    private var testHelp: String {
+        localized("Sends “Hello” to check the address, key and model.", "发送 “Hello” 检查地址、密钥和模型。")
     }
 
     private var canTestNew: Bool {

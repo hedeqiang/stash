@@ -161,29 +161,54 @@ struct TranslationSettings: View {
     var body: some View {
         GeometryReader { proxy in
             ScrollView {
+                // One column, like the other settings pages: what to translate into,
+                // which services can do it, then the rarely changed safeguards.
                 VStack(alignment: .leading, spacing: 0) {
-                    defaults
-                    Style.divider.frame(height: 1).padding(.vertical, 18)
-                    HStack(spacing: 11) {
-                        Text(localized("Services", "服务")).font(.system(size: 14, weight: .semibold))
-                        Text(localized("Text is only sent to a service when you translate with it.", "只有使用所选服务翻译时，才会向它发送原文。"))
-                            .font(.system(size: 12)).foregroundStyle(Style.muted)
-                        Spacer()
-                        Button { promptsOpen.toggle() } label: {
-                            Label(localized("Model prompts", "模型提示词"), systemImage: "text.bubble")
-                        }.buttonStyle(.plain).foregroundStyle(Style.muted).font(.system(size: 12))
-                            .popover(isPresented: $promptsOpen) { prompts }
-                    }.frame(height: 24).padding(.bottom, 10)
+                    card {
+                        row(localized("Translate into", "翻译为")) {
+                            box(localized("Translate into", "翻译为"), value: TranslationPreferences.name(preferences.options.preferred)) {
+                                languagePicker(options.preferred)
+                            }
+                        }
+                        divider
+                        row(localized("If the text is already in that language", "原文已是目标语言时")) { swapPicker }
+                        divider
+                        row(localized("Default service", "默认服务")) { defaultPicker }
+                        divider
+                        row(localized("Save translations to the Shelf", "保存译文到 Shelf")) {
+                            toggle(options.save, localized("Save translations to the Shelf", "保存译文到 Shelf"))
+                        }
+                    }
+                    title(localized("Services", "服务"))
                     HStack(alignment: .top, spacing: 0) {
-                        serviceList.frame(width: proxy.size.width < 900 ? 202 : 250)
+                        serviceList.frame(width: proxy.size.width < 900 ? 210 : 240)
                         Style.divider.frame(width: 1)
                         details.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
-                    .frame(height: max(432, proxy.size.height - 246))
-                    .clipShape(RoundedRectangle(cornerRadius: 11))
-                    .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Style.divider))
+                    .frame(height: 400)
+                    .background(Style.panel.opacity(0.5))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Style.divider))
+                    title(localized("Advanced", "高级"))
+                    card {
+                        row(localized("Use Apple Translation if the default fails", "默认服务失败时改用系统翻译")) {
+                            toggle(options.fallback, localized("Use Apple Translation if the default fails", "默认服务失败时改用系统翻译"))
+                        }
+                        divider
+                        row(localized("Ask before sending text to a service for the first time", "首次向新服务发送原文前询问")) {
+                            toggle(options.ask, localized("Ask before sending text to a service for the first time", "首次向新服务发送原文前询问"))
+                        }
+                        divider
+                        row(localized("Model prompts", "模型提示词")) {
+                            Button(localized("Edit…", "编辑…")) { promptsOpen.toggle() }
+                                .buttonStyle(ServiceButton())
+                                .popover(isPresented: $promptsOpen) { prompts }
+                        }
+                    }
                 }
-                .padding(.horizontal, min(57, max(20, (proxy.size.width - 910) / 2)))
+                .frame(maxWidth: 860)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 24)
                 .padding(.top, 28).padding(.bottom, 20)
             }
         }
@@ -218,60 +243,89 @@ struct TranslationSettings: View {
         }
     }
 
-    private var defaults: some View {
-        HStack(alignment: .top, spacing: 28) {
-            VStack(alignment: .leading, spacing: 10) {
-                preference(localized("Default service", "默认服务"),
-                           value: preferences.choices.first { $0.id == preferences.defaultID }?.name ?? "") {
-                    Menu {
-                        ForEach(preferences.choices) { choice in
-                            Button(choice.name) { preferences.options.provider = choice.id }
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Circle().fill(defaultIsLocal ? Style.ready : Style.warning).frame(width: 7, height: 7)
-                            Text(preferences.choices.first { $0.id == preferences.defaultID }?.name ?? "")
-                            Spacer(minLength: 4)
-                            Text(preferences.defaultID == "apple" ? localized("On-device", "本机") :
-                                preferences.options.services.first { $0.id == preferences.defaultID }?.model ?? localized("Plugin", "插件"))
-                                .foregroundStyle(Style.muted)
-                        }
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(spacing: 0) { content() }
+            .background(Style.panel, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Style.divider))
+    }
+
+    private var divider: some View { Style.divider.frame(height: 1).padding(.leading, 14) }
+
+    private func title(_ text: String) -> some View {
+        Text(text).font(.system(size: 13, weight: .semibold)).foregroundStyle(Style.muted)
+            .padding(.leading, 4).padding(.top, 24).padding(.bottom, 8)
+    }
+
+    private func row<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
+        HStack(spacing: 16) {
+            Text(label).lineLimit(1)
+            Spacer(minLength: 0)
+            control()
+        }.padding(.horizontal, 14).frame(height: 44)
+    }
+
+    private func toggle(_ value: Binding<Bool>, _ label: String) -> some View {
+        Toggle(isOn: value) { EmptyView() }.accessibilityLabel(label)
+    }
+
+    /// One choice instead of a switch plus a language: leave it, or translate into another language.
+    private var swapPicker: some View {
+        let label = localized("If the text is already in that language", "原文已是目标语言时")
+        let value = preferences.options.swap
+            ? localized("Translate into \(TranslationPreferences.name(preferences.options.reverse))",
+                        "改译为\(TranslationPreferences.name(preferences.options.reverse))")
+            : localized("Leave it", "不切换")
+        return box(label, value: value) {
+            Menu {
+                Button(localized("Leave it", "不切换")) { preferences.options.swap = false }
+                Divider()
+                ForEach(TranslationPreferences.languages, id: \.self) { tag in
+                    Button(localized("Translate into \(TranslationPreferences.name(tag))", "改译为\(TranslationPreferences.name(tag))")) {
+                        preferences.options.reverse = tag
+                        preferences.options.swap = true
                     }
                 }
-                HStack(spacing: 6) {
-                    Toggle(localized("Swap when it’s already that language", "原文已是目标语言时切换至"), isOn: options.swap)
-                    if preferences.options.swap {
-                        languagePicker(options.reverse).foregroundStyle(Style.muted)
-                            .menuStyle(.button).buttonStyle(.plain).fixedSize()
-                            .accessibilityLabel(localized("Swap to", "切换至"))
-                            .accessibilityValue(TranslationPreferences.name(preferences.options.reverse))
-                    }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(value)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(Style.muted)
                 }
-                Toggle(localized("Use Apple Translation if the default fails", "默认服务失败时使用系统翻译"), isOn: options.fallback)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .leading, spacing: 10) {
-                preference(localized("Translate into", "翻译为"), value: TranslationPreferences.name(preferences.options.preferred)) {
-                    languagePicker(options.preferred)
+            }
+        }
+    }
+
+    private var defaultPicker: some View {
+        let name = preferences.choices.first { $0.id == preferences.defaultID }?.name ?? ""
+        return box(localized("Default service", "默认服务"), value: name) {
+            Menu {
+                ForEach(preferences.choices) { choice in
+                    Button(choice.name) { preferences.options.provider = choice.id }
                 }
-                Toggle(localized("Save translations to the Shelf", "保存译文至 Shelf"), isOn: options.save)
-                Toggle(localized("Ask before sending to a new service", "首次向新服务发送原文前询问"), isOn: options.ask)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }.lineLimit(1)
+            } label: {
+                HStack(spacing: 8) {
+                    Circle().fill(defaultIsLocal ? Style.ready : Style.warning).frame(width: 7, height: 7)
+                    Text(name)
+                    Spacer(minLength: 4)
+                    Text(preferences.defaultID == "apple" ? localized("On-device", "本机") :
+                        preferences.options.services.first { $0.id == preferences.defaultID }?.model ?? localized("Plugin", "插件"))
+                        .foregroundStyle(Style.muted).truncationMode(.middle)
+                    Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(Style.muted)
+                }
+            }
+        }
     }
 
     private var defaultIsLocal: Bool {
         preferences.defaultID == "apple" || preferences.options.services.first { $0.id == preferences.defaultID }?.isLocal == true
     }
 
-    private func preference<Content: View>(_ title: String, value: String, @ViewBuilder menu: () -> Content) -> some View {
-        HStack(spacing: 12) {
-            Text(title).frame(width: 120, alignment: .leading)
-            menu().menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-                .font(.system(size: 12)).accessibilityLabel(title).accessibilityValue(value)
-                .padding(.horizontal, 11).frame(maxWidth: .infinity).frame(height: 30)
-                .background(Style.control, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Style.border))
-        }
+    private func box<Content: View>(_ title: String, value: String, @ViewBuilder menu: () -> Content) -> some View {
+        menu().menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .font(.system(size: 12)).lineLimit(1).accessibilityLabel(title).accessibilityValue(value)
+            .padding(.horizontal, 10).frame(width: 260, height: 28)
+            .background(Style.control, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Style.border))
     }
 
     private func languagePicker(_ selection: Binding<String>) -> some View {
@@ -412,16 +466,10 @@ struct TranslationSettings: View {
                         Text(localized("Built in · on-device", "系统内置 · 本机运行")).font(.system(size: 12)).foregroundStyle(Style.muted)
                     }
                     Spacer()
-                    if preferences.defaultID != "apple" {
-                        Button(localized("Set as default", "设为默认")) { preferences.options.provider = "apple" }
-                            .buttonStyle(ServiceButton())
-                    } else {
-                        Text(localized("Default service", "默认服务")).font(.system(size: 12)).foregroundStyle(Style.emphasis)
-                    }
                 }
                 Style.divider.frame(height: 1)
-                Text(localized("Uses macOS translation. Runs on this Mac, works offline, and needs no key.",
-                               "使用 macOS 系统翻译。在本机运行，可离线使用，无需密钥。"))
+                Text(localized("Runs on this Mac, offline, with no key.",
+                               "在本机离线运行，无需密钥。"))
                 VStack(spacing: 0) {
                     ForEach(packs, id: \.tag) { pack in
                         HStack {
@@ -439,11 +487,6 @@ struct TranslationSettings: View {
                                "缺少的语言会在首次使用时从 Apple 下载。"))
                     .font(.system(size: 11.5)).foregroundStyle(Style.muted)
                 Spacer(minLength: 0)
-                HStack(spacing: 10) {
-                    Circle().fill(Style.ready).frame(width: 7, height: 7).accessibilityHidden(true)
-                    Text(localized("Ready on this Mac. Works offline.", "已可在本机使用，支持离线。"))
-                        .font(.system(size: 12)).foregroundStyle(Style.muted)
-                }
             }.padding(20)
                 .task(id: [preferences.options.preferred, preferences.options.reverse]) { await loadPacks() }
         }
