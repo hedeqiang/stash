@@ -55,6 +55,9 @@ final class Panels {
     private var quick: FloatingPanel?
     private var previewPlayer: AVPlayer?
     private var monitor: Any?
+    private var localMonitor: Any?
+    private var observers = [NSObjectProtocol]()
+    private weak var shelfModel: Browser?
     private(set) var pins = [UUID: FloatingPanel]()
     private var pinStates = [UUID: PinState]()
     var hasPins: Bool { !pins.isEmpty }
@@ -66,6 +69,8 @@ final class Panels {
     var quickItem: Entry? { didSet { quickChanged?(quickItem != nil) } }
     /// Copies without a toast. The quick panel confirms in place.
     var copyQuick: ((Entry) -> Bool)?
+    /// Saves straight to the save folder, as the panel's Save promises.
+    var saveQuick: ((Entry) -> Void)?
 
     // Lay out the actual Shelf once, without ordering a window, attaching
     // a global event monitor or visiting links while the window is hidden.
@@ -80,7 +85,13 @@ final class Panels {
 
     func show(_ model: Browser) {
         statusMenu.dismiss()
-        if showing { dismiss(); return }
+        if showing {
+            // A Shelf left open behind another window comes back to the front;
+            // only the one the user is looking at closes.
+            if shelf?.isKeyWindow == true || review?.window.isKeyWindow == true { dismiss() } else { shelf?.makeKeyAndOrderFront(nil) }
+            return
+        }
+        shelfModel = model
         let display = FloatingPanel.currentDisplay
         let id = (display?.deviceDescription[.init("NSScreenNumber")] as? NSNumber)?.uint32Value
         let placement = ShelfPlacement(screen: display?.visibleFrame ?? FloatingPanel.screen,
@@ -104,13 +115,55 @@ final class Panels {
                 if model.editingBoard == nil { self?.dismiss() }
             }
         }
+        // Clicking one of Stash's own windows (Library, Settings, a pinned image)
+        // never reaches the global monitor. Treat it like a click in another app.
+        if localMonitor == nil {
+            localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                if let self, self.showing, self.clickLeavesShelf(event.window) { self.dismiss() }
+                return event
+            }
+        }
+        // Switching apps or Spaces with the keyboard leaves no click behind.
+        if observers.isEmpty {
+            let own = ProcessInfo.processInfo.processIdentifier
+            let center = NSWorkspace.shared.notificationCenter
+            observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard app?.processIdentifier != own else { return }
+                MainActor.assumeIsolated { self?.dismiss() }
+            })
+            observers.append(center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.dismiss() }
+            })
+        }
     }
+
+    private func clickLeavesShelf(_ window: NSWindow?) -> Bool {
+        guard let window, NSApp.modalWindow == nil, shelfModel?.editingBoard == nil else { return false }
+        if window === shelf || window === review?.window || window.sheetParent === shelf { return false }
+        // Menus and pop-ups opened from the Shelf run in their own windows.
+        return window.level < .popUpMenu
+    }
+
     func dismiss() {
         statusMenu.dismiss()
         if let monitor { NSEvent.removeMonitor(monitor) }
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         monitor = nil
+        localMonitor = nil
+        for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        observers.removeAll()
+        // An unfinished pinboard sheet would otherwise block every Shelf key on the next open.
+        let wasShowing = showing
+        if wasShowing { shelfModel?.editingBoard = nil }
         closePreview()
         shelf?.orderOut(nil)
+        // A confirmation or Quick Look can make Stash the active app. With the Shelf
+        // gone and no Stash window left, hand the keyboard back to the user's app.
+        if wasShowing, NSApp.isActive,
+           !NSApp.windows.contains(where: { $0.isVisible && $0.level == .normal && $0.canBecomeMain }) {
+            NSApp.deactivate()
+        }
     }
 
     /// Return keyboard focus to the Shelf after a confirmation closes.
@@ -142,7 +195,11 @@ final class Panels {
     }
 
     func preview(_ item: Entry, store: History) {
-        if review != nil { closePreview(); return }
+        // Space on the item already shown closes it; another item replaces it, like Finder's Quick Look.
+        if let shown = review?.item {
+            closePreview()
+            if shown.id == item.id { return }
+        }
         let frame = FloatingPanel.screen
         let size = CGSize(width: min(frame.width - 50, 800), height: min(frame.height - 50, 560))
         if item.kind == .recording { previewPlayer = AVPlayer(url: store.url(item)) }
@@ -236,12 +293,13 @@ final class Panels {
         quickItem = nil
     }
 
-    func quickActions(_ item: Entry, model: Browser) {
+    func quickActions(_ item: Entry, model: Browser, copied: Bool = false) {
         hideQuick()
         let size = QuickActions.size
         let frame = FloatingPanel.screen
         let panel = FloatingPanel(QuickActions(model: model, item: item, shortcut: shortcutLabel(.shelf),
-                                               shortcuts: shortcutLabel, copy: copyQuick,
+                                               shortcuts: shortcutLabel, copy: copyQuick, save: saveQuick,
+                                               copied: copied,
                                                close: { [weak self] in
                                                    // A newer capture may have replaced this panel meanwhile.
                                                    if self?.quickItem?.id == item.id { self?.hideQuick() }
@@ -272,12 +330,15 @@ final class Panels {
         let panel = FloatingPanel(PinView(title: item.title, image: image, state: state) { [weak self] value, through in
             self?.pins[item.id]?.alphaValue = value
             self?.pins[item.id]?.ignoresMouseEvents = through
-        } close: { [weak self] in self?.unpin(item.id) }, size: size, radius: 12)
+        } close: { [weak self] in self?.closePin(item.id) }, size: size, radius: 12)
         pinStates[item.id] = state
         panel.isMovableByWindowBackground = true
         panel.setFrameOrigin(CGPoint(x: frame.midX - size.width/2, y: frame.midY - size.height/2))
         setPin(panel, for: item.id)
+        watchPinModifiers()
         panel.orderFrontRegardless()
+        // Key straight away, so the Esc and ⌘W its close button promises work before any click.
+        panel.makeKey()
     }
 
     func setPin(_ panel: FloatingPanel, for id: UUID) {
@@ -296,6 +357,30 @@ final class Panels {
     func unpin(_ id: UUID) {
         pinStates.removeValue(forKey: id)
         pins.removeValue(forKey: id)?.orderOut(nil)
+        if pins.isEmpty, let pinModifiers { NSEvent.removeMonitor(pinModifiers); self.pinModifiers = nil }
+    }
+
+    private var pinModifiers: Any?
+
+    /// The user closed a pin. The capture itself stays.
+    func closePin(_ id: UUID) {
+        unpin(id)
+        notify(L("Pin closed · still on your Shelf", "已关闭悬浮图 · 仍在 Shelf 中"))
+    }
+
+    /// Holding ⌘ makes click-through pins clickable again, so their own controls
+    /// can turn click-through off or close them.
+    private func watchPinModifiers() {
+        guard pinModifiers == nil else { return }
+        pinModifiers = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let held = event.modifierFlags.contains(.command)
+                for (id, panel) in self.pins where self.pinStates[id]?.through == true {
+                    panel.ignoresMouseEvents = !held
+                }
+            }
+        }
     }
     func restorePins() {
         for panel in pins.values { panel.ignoresMouseEvents = false }
@@ -384,18 +469,23 @@ struct QuickActions: View {
     var shortcut: String?
     var shortcuts: (Action) -> String? = { _ in nil }
     var copy: ((Entry) -> Bool)?
+    var save: ((Entry) -> Void)?
+    var copied = false
     var close: () -> Void
     @Local var hovering = false
-    @Local var selected = ItemAction.copy
-    @Local var copied = false
+    @Local var selected: ItemAction?
+    @Local var copiedHere = false
+    private var isCopied: Bool { copied || copiedHere }
 
     private func perform(_ command: ItemAction) {
+        if command == .save, let save { close(); save(item); return }
         guard command == .copy, let copy else { close(); model.act(command, item); return }
+        let copied = isCopied
         guard !copied else { return }
         // Fall back to the regular command, which explains a failure.
         guard copy(item) else { close(); model.act(.copy, item); return }
         // Confirm in place, then get out of the way.
-        copied = true
+        copiedHere = true
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
             .announcement: L("Copied", "已复制"), .priority: NSAccessibilityPriorityLevel.high.rawValue
         ])
@@ -413,7 +503,7 @@ struct QuickActions: View {
 
     private func action(_ icon: String, _ label: String, _ command: ItemAction) -> some View {
         let active = selected == command
-        let done = command == .copy && copied
+        let done = command == .copy && isCopied
         return Button { perform(command) } label: {
             Image(systemName: done ? "checkmark" : icon).font(.system(size: 13, weight: done ? .bold : .medium))
                 .foregroundStyle(done ? Ink.success : active ? Ink.orange : Ink.text)
@@ -422,7 +512,7 @@ struct QuickActions: View {
         }.accessibilityLabel(done ? L("Copied", "已复制") : label).help(help(label, command))
             .onHover { inside in
                 if inside { selected = command }
-                else if selected == command { selected = .copy }
+                else if selected == command { selected = nil }
             }
     }
 
@@ -448,9 +538,9 @@ struct QuickActions: View {
                 action("character.bubble", Action.translate.label, .translate)
             }
             HStack(spacing: 7) {
-                if copied { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Ink.success) }
+                if isCopied { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Ink.success) }
                 else { Circle().fill(Ink.success).frame(width: 7) }
-                Text(copied ? L("Copied · on your Shelf", "已复制 · 已在 Shelf 中")
+                Text(isCopied ? L("Copied · on your Shelf", "已复制 · 已在 Shelf 中")
                      : L("On your Shelf · drag into any app", "已加入 Shelf · 可直接拖出")).lineLimit(1)
                 Spacer(minLength: 0)
                 if let shortcut { Text(shortcut).foregroundStyle(Ink.muted) }

@@ -94,6 +94,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         connectBrowsers()
         observeDeletions()
         panels.quickChanged = { [weak self] active in self?.shortcuts.quickEdit(active) }
+        panels.saveQuick = { [weak self] entry in self?.savePicture(entry, automatic: true) }
         panels.copyQuick = { [weak self] entry in
             guard let self, let current = try? self.store.item(entry.id) else { return false }
             return self.clipboard.write(current, url: self.store.url(current), plain: false)
@@ -199,6 +200,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Date().timeIntervalSince(lastCleanup) > 86400 { lastCleanup = Date(); cleanup(false) }
     }
     @objc private func appChanged(_ notification: Notification) {
+        // Paste goes back to the app the user last worked in, even when the Shelf
+        // or Library is opened from another Stash window.
+        if let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+           app.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous = app }
         poll(read: !defaults.bool(forKey: "onDemand"))
     }
 
@@ -261,8 +266,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                       (L("Select All", "全选"), "selectAll:", "a")] {
             edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
         }
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: L("Quit Stash", "退出 Stash"), action: #selector(quit), keyEquivalent: "q").target = self
+        let appItem = NSMenuItem()
+        appItem.submenu = appMenu
+        main.addItem(appItem)
         let windowMenu = NSMenu()
         windowMenu.addItem(withTitle: L("Close", "关闭"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: L("Minimize", "最小化"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         let windowItem = NSMenuItem()
         windowItem.submenu = windowMenu
         main.addItem(windowItem)
@@ -453,7 +464,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // A floating pin takes key focus when clicked. Esc or ⌘W closes it.
         if NSApp.modalWindow == nil, let pin = panels.keyPin,
            (code == 53 && modifiers.isEmpty) || (code == 13 && modifiers == .command) {
-            panels.unpin(pin)
+            panels.closePin(pin)
             return true
         }
         let library = libraryWindow?.isKeyWindow == true
@@ -485,7 +496,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if panels.showingPreview { panels.closePreview() }
             else if !model.query.isEmpty { model.query = "" }
             else if library && model.multi.count > 1 { model.collapseSelection() }
-            else if library { libraryWindow?.orderOut(nil) }
+            else if library { libraryWindow?.orderOut(nil); syncActivationPolicy() }
             else { panels.dismiss() }
             return true
         }
@@ -520,6 +531,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 model.selectAllLoaded()
                 return true
             }
+            // The Shelf floats over the user's own app, so ⌘W and ⌘Q there mean "go away",
+            // not "quit Stash".
+            if !library && (code == 13 || code == 12) { panels.dismiss(); return true }
             if code == 12 { quit(); return true }
             return false
         }
@@ -542,7 +556,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if editing && modifiers.isEmpty && (code == 125 || code == 126) {
             event.window?.makeFirstResponder(nil)
-            model.move(code == 125 ? 1 : -1, vertical: library)
+            // Search already highlights the first result; the first ↓ only moves focus onto it.
+            let onFirst = model.selected?.id == model.items.first?.id
+            if !(code == 125 && onFirst) { model.move(code == 125 ? 1 : -1, vertical: library) }
             return true
         }
         if editing { return false }
@@ -558,17 +574,25 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard modifiers.isEmpty || (library && modifiers == .shift) else { return false }
             model.move(code == 123 || code == 126 ? -1 : 1, vertical: library && code >= 125,
                        extending: library && flags.contains(.shift))
+            // An open Quick Look follows the selection.
+            if let shown = panels.review?.item, let entry = model.selected, entry.id != shown.id {
+                panels.preview(entry, store: store)
+            }
             return true
         }
-        if !library, !flags.contains(.control), let input = event.characters,
-           input.rangeOfCharacter(from: .alphanumerics) != nil {
-            // The field is not focused yet. Keep earlier keystrokes and type after them.
-            model.query += input
-            NotificationCenter.default.post(name: .init("FocusStashSearch"), object: false)
+        if !library, !flags.contains(.control), !flags.contains(.option), let input = event.characters,
+           let scalar = input.unicodeScalars.first, !(0xF700...0xF8FF).contains(scalar.value),
+           input.rangeOfCharacter(from: Self.searchable.inverted) == nil {
+            // The field is not focused yet. Hand it this key so the input method
+            // composes it (pinyin) and symbols like # . / start a search too.
+            NotificationCenter.default.post(name: .init("FocusStashSearch"), object: false, userInfo: ["key": event])
             return true
         }
         return false
     }
+
+    /// Printable characters that start a Shelf search. Space stays Quick Look.
+    private static let searchable = CharacterSet.whitespacesAndNewlines.union(.controlCharacters).inverted
 
     @objc private func welcome() {
         let content = Welcome(permissions: permissionState) { [weak self] enable in
@@ -576,6 +600,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.defaults.set(true, forKey: "welcomed")
             self.defaults.set(!enable, forKey: "paused")
             self.welcomeWindow?.orderOut(nil)
+            self.syncActivationPolicy()
             self.begin()
             self.performAction(.shelf)
         }
@@ -640,10 +665,35 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         host.sizingOptions = [.minSize]
         window.contentView = host
-        if old == nil { window.center() }
+        if old == nil {
+            // Reopen where the user left it, keyed by a name that doesn't change with the language.
+            let name = "Stash." + String(describing: V.self)
+            if !window.setFrameUsingName(name) { window.center() }
+            window.setFrameAutosaveName(name)
+            if !isolated {
+                windowCloses.append(NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                    MainActor.assumeIsolated { self?.syncActivationPolicy(closing: window) }
+                })
+            }
+        }
+        if !isolated && NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         return window
+    }
+
+    private var windowCloses = [NSObjectProtocol]()
+
+    /// A Dock icon and a ⌘Tab entry while the Library, Settings or Welcome window
+    /// is open, so they can't get lost behind other apps; a menu-bar-only app otherwise.
+    func syncActivationPolicy(closing: NSWindow? = nil) {
+        guard !isolated else { return }
+        let open = [libraryWindow, settingsWindow, welcomeWindow].contains { window in
+            guard let window, window !== closing else { return false }
+            return window.isVisible || window.isMiniaturized
+        }
+        let policy: NSApplication.ActivationPolicy = open ? .regular : .accessory
+        if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
     }
 
     func confirm(_ message: String, label: String) -> Bool {

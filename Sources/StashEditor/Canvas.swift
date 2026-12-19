@@ -419,7 +419,10 @@ final class MarkupCanvas: NSView, NSTextFieldDelegate {
             holdingSpace = true
             window?.invalidateCursorRects(for: self)
         case kVK_Escape:
-            if drag == nil { session.choose(.select); session.selection = nil }
+            // Esc backs out one step: a drag or draft, then the selection, and only then the tool.
+            if drag == nil && draft == nil {
+                if session.selection == nil { session.choose(.select) } else { session.selection = nil }
+            }
             drag = nil
             draft = nil
             needsDisplay = true

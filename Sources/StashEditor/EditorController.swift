@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 public final class EditorController: NSObject, NSWindowDelegate {
     private var sessions: [NSWindow: EditingSession] = [:]
+    private var keys: [NSWindow: AnyHashable] = [:]
 
     public override init() { super.init() }
 
@@ -10,8 +11,15 @@ public final class EditorController: NSObject, NSWindowDelegate {
     /// and independent editable layer data. Retain the controller while its windows are open.
     /// `pixelsPerPoint` is the capture's display scale; a 1× export divides by it.
     public func open(image: CGImage, layers: Data?, title: String? = nil, pixelsPerPoint: CGFloat = 2,
+                     key: AnyHashable? = nil,
                      onShare: (() -> Void)? = nil, onTranslate: (() -> Void)? = nil,
                      onSave: @escaping (CGImage, Data) throws -> Void) {
+        // One editor per capture: a second window would save over the first one's edits.
+        if let key, let window = keys.first(where: { $0.value == key })?.key {
+            if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
         guard let markup = try? Markup.restore(layers, imageSize: image.pixelSize) else {
             let alert = NSAlert()
             alert.messageText = L("Could not open these annotations.", "无法打开标注图层。")
@@ -26,6 +34,7 @@ public final class EditorController: NSObject, NSWindowDelegate {
         let window = Self.makeWindow(for: session, size: size)
         window.delegate = self
         sessions[window] = session
+        if let key { keys[window] = key }
         window.center()
         if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
         window.makeKeyAndOrderFront(nil)
@@ -86,7 +95,9 @@ public final class EditorController: NSObject, NSWindowDelegate {
     }
 
     public func windowWillClose(_ notification: Notification) {
-        if let window = notification.object as? NSWindow { sessions.removeValue(forKey: window)?.cancelScan() }
+        guard let window = notification.object as? NSWindow else { return }
+        keys.removeValue(forKey: window)
+        sessions.removeValue(forKey: window)?.cancelScan()
     }
 }
 

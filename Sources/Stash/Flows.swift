@@ -24,6 +24,7 @@ extension App {
                 return self.shortcuts.bindings[action]?.label ?? ""
             }
         }
+        cloud.share.onOpenSettings = { [weak self] in self?.showSettings(.cloud) }
         cloud.share.onCopy = { [weak self] link in
             guard let self else { return }
             if self.writeText(link) { self.panels.notify(L("Private link copied", "临时分享链接已复制")) }
@@ -105,12 +106,14 @@ extension App {
                 case "pin": panels.pin(entry, store: store)
                 case "panel": panels.quickActions(entry, model: model)
                 default:
+                    var copied = false
                     if stamp == clipboard.board.changeCount {
-                        _ = clipboard.write(entry, url: store.url(entry), plain: false)
+                        copied = clipboard.write(entry, url: store.url(entry), plain: false)
                     } else {
                         panels.notify(L("Clipboard changed. Capture saved to Shelf.", "剪贴板已变化，截图已保存到 Shelf。"))
                     }
-                    panels.quickActions(entry, model: model)
+                    // Already on the clipboard: the panel says so instead of offering Copy again.
+                    panels.quickActions(entry, model: model, copied: copied)
                 }
                 indexImage(entry)
             } catch { panels.notify(error.localizedDescription) }
@@ -171,8 +174,10 @@ extension App {
                 try store.update(current)
                 reloadBrowsers()
                 if let action {
-                    guard change == clipboard.board.changeCount, previous?.processIdentifier == target?.processIdentifier,
-                          foreground == nil || foreground?.processIdentifier == target?.processIdentifier else {
+                    // Only a paste has a destination that can change while text is read.
+                    let pasting = action == .paste || action == .plain
+                    guard !pasting || (change == clipboard.board.changeCount && previous?.processIdentifier == target?.processIdentifier &&
+                          (foreground == nil || foreground?.processIdentifier == target?.processIdentifier)) else {
                         panels.notify(L("Target changed. Text is available on Shelf.", "目标已改变，识别结果已保存在 Shelf。"))
                         return
                     }
@@ -221,6 +226,8 @@ extension App {
         case .preview: panels.preview(item, store: store)
         case .translate, .ocr:
             if isolated && action == .translate { return }
+            // The panel or a pin may hold the entry from before background OCR finished.
+            let item = (try? store.item(item.id)) ?? item
             if item.kind.isPicture && item.ocr.isEmpty {
                 panels.notify(L("Reading text on this Mac…", "正在本机识别文字…"))
                 indexImage(item, then: action)
@@ -256,7 +263,9 @@ extension App {
 
     func paste(to target: NSRunningApplication?, entry: Entry? = nil, consumeQueue: Bool = false,
                validate: @escaping @MainActor () -> Bool = { true }) {
-        let fallback = L("Copied · press ⌘V to paste. Check Accessibility in Settings → Privacy.", "已复制，按 ⌘V 粘贴。可在设置 → 隐私中检查辅助功能权限。")
+        let fallback = AXIsProcessTrusted() || isolated
+            ? L("Copied · press ⌘V to paste.", "已复制，按 ⌘V 粘贴。")
+            : L("Copied · press ⌘V to paste. Check Accessibility in Settings → Privacy.", "已复制，按 ⌘V 粘贴。可在设置 → 隐私中检查辅助功能权限。")
         guard !isolated, AXIsProcessTrusted(), let target, !target.isTerminated,
               target.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
             if consumeQueue, let entry { model.queue.removeAll { $0 == entry.id } }
@@ -335,7 +344,7 @@ extension App {
                 guard let self, let latest = try? self.store.item(current.id) else { return }
                 self.handle(kind, item: latest)
             }
-            editor.open(image: image, layers: base, title: current.title,
+            editor.open(image: image, layers: base, title: current.title, key: current.id,
                         onShare: { action(.share) }, onTranslate: { action(.translate) }) { [weak self] flattened, layers in
                 guard let self else { throw CocoaError(.userCancelled) }
                 let data = try ImageFormat.png.encode(flattened)
@@ -346,7 +355,7 @@ extension App {
                 base = layers
                 self.reloadBrowsers(resetShelf: true)
                 self.indexImage(saved)
-                self.panels.notify(L("Saved to Shelf", "已保存到 Shelf"))
+                // The editor confirms the save in its own window.
             }
         } catch { panels.notify(error.localizedDescription) }
     }

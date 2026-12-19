@@ -3,8 +3,6 @@ import SwiftUI
 struct Library: View {
     @ObservedObject var model: Browser
     @AppStorage("grid") var grid = true
-    @AppStorage("retention") var daysKept = 30
-    @Local private var usage = ""
     let primary: [Filter] = [.all, .captures, .clipboard, .recordings, .translations, .favorites]
 
     var body: some View {
@@ -116,7 +114,7 @@ struct Library: View {
                         tab(.ocr)
                     }.padding(.vertical, Self.fade)
                 }
-                // Rows fade out under the window's edge and the storage card instead of being cut in half.
+                // Rows fade out under the window's edges instead of being cut in half.
                 .mask {
                     VStack(spacing: 0) {
                         LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: Self.fade)
@@ -129,28 +127,6 @@ struct Library: View {
                     if !Task.isCancelled { proxy.scrollTo(model.filter) }
                 }
             }
-            Button { model.launch(.settings) } label: {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        if daysKept == 0 {
-                            Text(L("Keep forever", "永久保留"))
-                        } else {
-                            let period = "\(daysKept)" + L(daysKept == 1 ? " day" : " days", " 天")
-                            ViewThatFits(in: .horizontal) {
-                                Text(L("History kept for ", "历史保留 ") + period).fixedSize()
-                                Text(L("Keep for ", "保留 ") + period).lineLimit(1)
-                            }
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "gearshape")
-                    }
-                    if !usage.isEmpty {
-                        Text(usage + L(" on this Mac", " · 本机存储")).foregroundStyle(Ink.muted)
-                    }
-                }.font(.system(size: 12)).padding(12).background(Ink.card, in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Ink.line))
-            }.buttonStyle(.plain).help(Action.settings.label)
-                .task(id: model.counts[.all]) { usage = await Preferences.storage(at: model.store.root) }
         }.padding(.horizontal, 12).padding(.top, 64 - Self.fade).padding(.bottom, 16)
     }
     private static let fade: CGFloat = 12

@@ -196,6 +196,7 @@ struct SearchBar: View {
     var inLibrary = false
     @FocusState var focused: Bool
     @Local private var caretToEnd = false
+    @Local private var pendingKey: NSEvent?
     var body: some View {
         HStack {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -212,16 +213,26 @@ struct SearchBar: View {
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .init("FocusStashSearch"))) { notification in
-                    if (notification.object as? Bool) == inLibrary { caretToEnd = true; focused = true }
+                    guard (notification.object as? Bool) == inLibrary else { return }
+                    caretToEnd = true
+                    pendingKey = notification.userInfo?["key"] as? NSEvent
+                    focused = true
                 }
                 .onChange(of: focused) { _, now in
                     guard now, caretToEnd else { return }
                     caretToEnd = false
+                    let key = pendingKey
+                    pendingKey = nil
                     // AppKit selects the whole field on focus. Type-to-search
-                    // must keep typing after the characters it already added.
+                    // must keep typing after the characters already there, and
+                    // the first key goes through the input method so pinyin composes.
                     DispatchQueue.main.async {
-                        guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor else { return }
+                        guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor else {
+                            if let text = key?.characters { model.query += text }
+                            return
+                        }
                         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+                        if let key { editor.interpretKeyEvents([key]) }
                     }
                 }
             if !model.query.isEmpty {
@@ -512,6 +523,8 @@ struct PinboardChoices: View {
 struct BoardEdit: View {
     @ObservedObject var model: Browser
     @Local var board: Board
+    /// Items that would lose their pinboard protection, while the delete confirmation is up.
+    @Local private var removing: Int?
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text(L("Pinboard", "固定板")).font(.headline)
@@ -526,7 +539,9 @@ struct BoardEdit: View {
             }
             HStack {
                 if model.boards.contains(where: { $0.id == board.id }) {
-                    Button(L("Delete", "删除"), role: .destructive) { model.board(board, remove: true) }
+                    Button(L("Delete", "删除"), role: .destructive) {
+                        removing = (try? model.store.unprotectedCount(removingBoard: board.id)) ?? 0
+                    }
                 }
                 Spacer()
                 Button(L("Cancel", "取消")) { model.editingBoard = nil }.keyboardShortcut(.cancelAction)
@@ -534,6 +549,16 @@ struct BoardEdit: View {
                     .disabled(board.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }.padding(20).frame(width: 320)
+        .alert(L("Delete “\(board.name)”?", "删除「\(board.name)」？"),
+               isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+            Button(L("Delete pinboard", "删除固定板"), role: .destructive) { model.board(board, remove: true) }
+            Button(L("Cancel", "取消"), role: .cancel) {}
+        } message: {
+            let count = removing ?? 0
+            Text(count == 0 ? L("Its items stay in your history.", "其中的条目会保留在历史中。")
+                : L("\(count) items are only on this pinboard. They stay in history but will be removed when they pass your retention period. Favorites are always kept.",
+                    "有 \(count) 个条目仅在此固定板中。它们会留在历史中，但超过保留期限后将被清理。收藏的条目始终保留。"))
+        }
     }
 }
 
@@ -647,7 +672,11 @@ struct Shelf: View {
     private var queueToggle: some View {
         let on = model.queuing
         let count = model.queue.count
-        return Button { model.queuing.toggle() } label: {
+        return Button {
+            model.queuing.toggle()
+            // Leaving queue mode drops the stack, so Return pastes the highlighted card again.
+            if !model.queuing { model.queue.removeAll() }
+        } label: {
             Image(systemName: "list.bullet").font(.system(size: 14))
                 .foregroundStyle(on ? Ink.orange : Ink.text)
                 .frame(width: 34, height: 34).contentShape(Rectangle())
