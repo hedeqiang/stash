@@ -13,6 +13,7 @@ repo="hedeqiang/stash"
 app=dist/Stash.app
 archive="Stash-$version.zip"
 
+# Keep in step with .github/scripts/stash-cask.sh in hedeqiang/homebrew-tap, which renders the same cask.
 render_cask() {
     [[ "$1" =~ ^[0-9a-f]{64}$ ]] || fail 'Expected a 64-digit lowercase SHA-256.'
     cat <<RUBY
@@ -25,6 +26,7 @@ cask "stash" do
   desc "Menu bar capture, clipboard history and translation"
   homepage "https://github.com/$repo"
 
+  auto_updates true
   depends_on macos: :sequoia
 
   app "Stash.app"

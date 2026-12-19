@@ -1,5 +1,9 @@
 # 更新日志
 
+## 未发布
+
+- Homebrew Cask 声明 `auto_updates true`，Tap 会在新版本发布后自动更新。
+
 ## 0.1.0-beta.12
 
 - 应用图标和 Shelf 标志改为石墨色底、米白取景框和低饱和陶土色圆点。
