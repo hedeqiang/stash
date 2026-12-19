@@ -4,7 +4,10 @@ import ImageIO
 import UniformTypeIdentifiers
 
 private let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
-private let white = color(0xFFFFFF)
+// Graphite tile, warm off-white frame and one muted clay dot: quiet next to other Dock icons.
+private let graphite = color(0x2B2D32)
+private let paper = color(0xECE8E1)
+private let clay = color(0xC07A5C)
 private func color(_ rgb: Int, _ alpha: CGFloat = 1) -> CGColor {
     let components = [16, 8, 0].map { CGFloat((rgb >> $0) & 255) / 255 } + [alpha]
     return CGColor(colorSpace: sRGB, components: components)!
@@ -55,13 +58,13 @@ private func paintBase(_ g: CGContext, side: CGFloat, detail: Bool) {
     let d = side / 2
     g.saveGState()
     g.setShadow(
-        offset: CGSize(width: 0, height: -side * 0.018), blur: side * 0.032, color: color(0x291306, 0.28))
-    g.setFillColor(color(0xD65A26))
+        offset: CGSize(width: 0, height: -side * 0.018), blur: side * 0.032, color: color(0x000000, 0.3))
+    g.setFillColor(graphite)
     g.addPath(tile)
     g.fillPath()
     g.restoreGState()
     gradient(
-        g, tile, [(0, color(0xFF884B)), (0.48, color(0xF4682C)), (1, color(0xD74915))],
+        g, tile, [(0, color(0x393B41)), (0.5, color(0x2E3035)), (1, color(0x24262A))],
         from: .init(x: -d * 0.17, y: -d), to: .init(x: d * 0.17, y: d))
     if detail {
         let edge = tile.copy(
@@ -72,8 +75,8 @@ private func paintBase(_ g: CGContext, side: CGFloat, detail: Bool) {
         gradient(
             g, edge,
             [
-                (0, color(0xFFF6DC, 0.58)), (0.26, color(0xFFF2D7, 0.18)), (0.8, color(0xDE4C15, 0.05)),
-                (1, color(0x981F00, 0.32)),
+                (0, color(0xFFFFFF, 0.22)), (0.26, color(0xFFFFFF, 0.06)), (0.8, color(0x000000, 0.04)),
+                (1, color(0x000000, 0.35)),
             ],
             from: .init(x: 0, y: -d), to: .init(x: 0, y: d))
         g.restoreGState()
@@ -109,32 +112,33 @@ private func paintDock(_ g: CGContext, pixels: Int) {
     g.translateBy(x: side / 2, y: side / 2)
     g.scaleBy(x: 1, y: -1)
     // Snap the frame and aperture to whole pixels at the two smallest sizes.
+    // The dot's radius lands on whole pixels at 16 and 32 so its edge stays crisp.
     let glyph: CGPath
+    let dot: CGFloat
     switch pixels {
     case 16:
         paintBase(g, side: 14, detail: false)
-        glyph = focus(10, 1, 4)
+        glyph = focus(10, 1, 0)
+        dot = 2
     case 32:
         paintBase(g, side: 26, detail: false)
-        glyph = focus(18, 2, 8)
+        glyph = focus(18, 2, 0)
+        dot = 3
     default:
         paintBase(g, side: side * 824 / 1024, detail: true)
-        glyph = focus(side * 544 / 1024, side * 64 / 1024, side * 240 / 1024)
+        glyph = focus(side * 544 / 1024, side * 60 / 1024, 0)
+        dot = side * 62 / 1024
     }
     g.saveGState()
     if pixels >= 64 {
-        g.setShadow(
-            offset: CGSize(width: 0, height: -side * 0.008), blur: side * 0.012, color: color(0x8E2405, 0.32))
+        g.setShadow(offset: CGSize(width: 0, height: -side * 0.006), blur: side * 0.01, color: color(0x000000, 0.35))
     }
-    g.setFillColor(white)
+    g.setFillColor(paper)
     g.addPath(glyph)
-    g.fillPath(using: .evenOdd)
+    g.fillPath()
+    g.setFillColor(clay)
+    g.fillEllipse(in: CGRect(x: -dot, y: -dot, width: dot * 2, height: dot * 2))
     g.restoreGState()
-    if pixels >= 64 {
-        gradient(
-            g, glyph, [(0, white), (0.55, white), (1, color(0xFFF5EA))],
-            from: .init(x: 0, y: -side / 4), to: .init(x: 0, y: side / 4))
-    }
 }
 
 private func writeDock(_ url: URL) throws {
@@ -188,12 +192,19 @@ try FileManager.default.createDirectory(at: resources, withIntermediateDirectori
 try writeDock(resources.appendingPathComponent("Stash.icns"))
 
 try writeVector(resources.appendingPathComponent("StashBadge.pdf"), side: 30) { g in
-    g.setFillColor(color(0xD65A26))
+    g.setFillColor(graphite)
     g.addPath(centeredSquare(30, 8))
     g.fillPath()
-    g.setFillColor(white)
-    g.addPath(focus(13.5, 1.5, 6))
-    g.fillPath(using: .evenOdd)
+    // A faint rim keeps the tile visible on the dark Shelf.
+    g.setStrokeColor(color(0xFFFFFF, 0.14))
+    g.setLineWidth(1)
+    g.addPath(centeredSquare(29, 7.5))
+    g.strokePath()
+    g.setFillColor(paper)
+    g.addPath(focus(15, 1.6, 0))
+    g.fillPath()
+    g.setFillColor(clay)
+    g.fillEllipse(in: CGRect(x: -2.1, y: -2.1, width: 4.2, height: 4.2))
 }
 
 // The status item uses the open frame, tinted by AppKit via NSImage.isTemplate.
