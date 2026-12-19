@@ -40,6 +40,10 @@ final class RecordingSession: ObservableObject {
     @Published var options = RecordingOptions() {
         didSet {
             if let defaults { options.save(to: defaults) }
+            // The Accessibility note appears only with Show shortcuts on, so fit the setup panel again.
+            if options.shortcuts != oldValue.shortcuts, stage == .setup {
+                Task { @MainActor [weak self] in self?.panel.refit() }
+            }
             guard let permission else { return }
             switch permission {
             case .microphone where !options.microphone, .camera where !options.camera,
@@ -64,6 +68,13 @@ final class RecordingSession: ObservableObject {
     private var interrupted = false
     private var picker: CapturePicker?
     private var panel = CapturePanel()
+    /// Only the live control bar and countdown cover every app. Setup floats; the preview is a normal window.
+    private enum Stage { case setup, live, preview }
+    private var stage = Stage.setup
+    /// The last file written by Save as…, revealed only on request.
+    @Published private(set) var savedFile: URL?
+    /// The running export's completed fraction, or nil when no export is running.
+    @Published private(set) var progress: Double?
     private var job: Task<Void, Never>?
     private var began = 0.0
     private var accrued = 0.0
@@ -86,12 +97,41 @@ final class RecordingSession: ObservableObject {
 
     func configure(preselected: Preselection? = nil) {
         if let preselected { self.preselected = preselected }
-        panel.level = .screenSaver
+        arrange(.setup)
         panel.isMovableByWindowBackground = true
         panel.escape = { [weak self] in self?.completion(nil) }
         panel.show(at: center, screen: self.preselected?.source.screen ?? NSScreen.atMouse, key: true) {
             RecordingSetup(session: self)
         }
+    }
+
+    private func arrange(_ next: Stage) {
+        stage = next
+        // Swap to a panel of the right kind. AppKit does not reliably apply a changed nonactivating style.
+        let document = next == .preview
+        if panel.styleMask.contains(.nonactivatingPanel) == document {
+            panel.orderOut(nil)
+            panel.contentView = nil
+            panel = CapturePanel(document: document)
+        }
+        switch next {
+        case .setup:
+            panel.level = .floating
+            panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        case .live:
+            panel.level = .screenSaver
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        case .preview:
+            panel.level = .normal
+        }
+    }
+
+    /// Esc in the source picker returns to setup with the same choices.
+    private func returnToSetup() {
+        picker?.dismiss()
+        picker = nil
+        busy = false
+        configure()
     }
 
     /// Return to choosing a source in the picker.
@@ -119,7 +159,8 @@ final class RecordingSession: ObservableObject {
     func bringForward() {
         if panel.isVisible {
             recheckPermission()
-            panel.level = .screenSaver
+            arrange(stage)
+            if stage == .preview { NSApp.activate(ignoringOtherApps: true) }
             panel.makeKeyAndOrderFront(nil)
         }
     }
@@ -159,7 +200,6 @@ final class RecordingSession: ObservableObject {
         warning = nil
         permission = nil
         panel.orderOut(nil)
-        panel.level = .screenSaver
         job = Task { [self] in
             do {
                 try await CaptureAuthorization.system.authorize(options, allowRequests: true)
@@ -179,7 +219,7 @@ final class RecordingSession: ObservableObject {
                                                freezeCursor: false)
                     picker.modes = [.region, .window, .display]
                     picker.forRecording = true
-                    picker.cancel = { [weak self] in self?.completion(nil) }
+                    picker.cancel = { [weak self] in self?.returnToSetup() }
                     self.picker = picker
                     try await picker.present { [weak self, weak picker] choice, content in
                         guard let self, let picker, self.picker === picker else { return }
@@ -209,6 +249,7 @@ final class RecordingSession: ObservableObject {
         lastSource = Preselection(source: source, content: content)
         job = Task { [self] in
             do {
+                arrange(.live)
                 if delay > 0 {
                     for remaining in (1...delay).reversed() {
                         panel.showCountdown(remaining) { [weak self] in self?.completion(nil) }
@@ -298,6 +339,9 @@ final class RecordingSession: ObservableObject {
                 try Task.checkCancellation()
                 busy = false
                 player = AVPlayer(url: recording.file)
+                // An ordinary window: other apps can cover it, and it takes keys once clicked.
+                arrange(.preview)
+                NSApp.activate(ignoringOtherApps: true)
                 // Trim handles are dragged, so only the header moves the window.
                 panel.isMovableByWindowBackground = false
                 panel.escape = nil
@@ -316,6 +360,8 @@ final class RecordingSession: ObservableObject {
                 // it. Let the user save the original instead of deleting it.
                 busy = false
                 warning = error.localizedDescription
+                arrange(.preview)
+                NSApp.activate(ignoringOtherApps: true)
                 panel.show(at: center, screen: NSScreen.atMouse, key: true) {
                     RecordingRecovery(session: self)
                 }
@@ -335,8 +381,7 @@ final class RecordingSession: ObservableObject {
         let save = NSSavePanel()
         save.allowedContentTypes = [format == .gif ? .gif : .mpeg4Movie]
         save.nameFieldStringValue = "Stash \(Int(Date().timeIntervalSince1970)).\(format.rawValue.lowercased())"
-        // A screen-level overlay otherwise obscures the standard save panel.
-        panel.orderOut(nil)
+        // The preview is a normal window, so the modal save panel appears above it.
         NSApp.activate(ignoringOtherApps: true)
         let response = save.runModal()
         panel.makeKeyAndOrderFront(nil)
@@ -369,16 +414,25 @@ final class RecordingSession: ObservableObject {
         guard toShelf || destination != nil else { return nil }
         busy = true
         warning = nil
+        progress = 0
         job = Task { [self] in
+            defer { progress = nil }
             do {
                 let url = try await movie.export(format, start: range.lowerBound, end: range.upperBound,
-                                                 options: options, directory: destination?.deletingLastPathComponent())
+                                                 options: options, directory: destination?.deletingLastPathComponent()) {
+                    [weak self] value in
+                    Task { @MainActor in
+                        guard let self, let current = self.progress else { return }
+                        self.progress = max(current, min(1, value))
+                    }
+                }
                 if let destination {
                     defer { try? FileManager.default.removeItem(at: url) }
                     try await MovieExporter.install(url, at: destination, keepSource: false)
                     busy = false
                     exported = true
-                    NSWorkspace.shared.activateFileViewerSelecting([destination])
+                    // Finder would open behind the preview, so the saved note offers Show in Finder instead.
+                    savedFile = destination
                 } else if let saveVideo {
                     defer { try? FileManager.default.removeItem(at: url) }
                     try Task.checkCancellation()
@@ -400,6 +454,11 @@ final class RecordingSession: ObservableObject {
 
     func cancelExport() { job?.cancel() }
 
+    func showSavedFile() {
+        guard let savedFile else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([savedFile])
+    }
+
     /// Close the preview. Without a saved copy this discards the movie, so the view confirms first.
     func finishPreview() {
         guard !busy else { return }
@@ -416,6 +475,7 @@ final class RecordingSession: ObservableObject {
         if let original { try? FileManager.default.removeItem(at: original) }
         original = nil
         exported = false
+        savedFile = nil
         paused = false
         accrued = 0
         began = 0

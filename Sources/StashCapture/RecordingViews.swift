@@ -70,9 +70,9 @@ struct RecordingSetup: View {
                     Toggle(local("Camera overlay", "摄像头画中画"), isOn: $session.options.camera)
                 }
             }.toggleStyle(RecordingSwitch())
-            // macOS 15 can retain the panel's initial height. Explain the
-            // permission before the user turns it on and keep the footer still.
-            if session.permission != .accessibility {
+            // Explain the permission only when it matters. The session refits the panel on toggle.
+            if session.options.shortcuts && session.permission != .accessibility
+                && CaptureAuthorization.system.status(.accessibility) != .authorized {
                 Text(local("Shortcut overlays require Accessibility. Only key combinations appear.",
                            "「显示快捷键」需要辅助功能权限，录制时仅显示组合按键。"))
                     .font(.callout).foregroundStyle(Color.captureSecondary).fixedSize(horizontal: false, vertical: true)
@@ -360,6 +360,8 @@ private struct PillPicker<Value: Hashable>: View {
     let title: String
     let options: [(Value, String)]
     @Binding var selection: Value
+    var disabled: Set<Value> = []
+    var disabledHelp = ""
 
     var body: some View {
         HStack(spacing: 2) {
@@ -372,6 +374,9 @@ private struct PillPicker<Value: Hashable>: View {
                         .background(on ? PreviewStyle.pill : .clear, in: RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
+                .disabled(disabled.contains(value))
+                .opacity(disabled.contains(value) ? 0.4 : 1)
+                .help(disabled.contains(value) ? disabledHelp : "")
                 .accessibilityLabel(label)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
@@ -670,7 +675,7 @@ struct RecordingPreview: View {
                 .keyboardShortcut("s", modifiers: .command)
             Button(action: toShelf) {
                 HStack(spacing: 8) {
-                    Text(local("Copy to Shelf", "存入 Shelf")).fontWeight(.semibold)
+                    Text(local("Save to Shelf", "存入 Shelf")).fontWeight(.semibold)
                     Text("⌘C").fontWeight(.medium).opacity(0.85)
                 }
                 .font(.system(size: 12.5)).foregroundStyle(.white)
@@ -680,7 +685,7 @@ struct RecordingPreview: View {
             }
             .buttonStyle(.plain)
             .keyboardShortcut("c", modifiers: .command)
-            .help(local("Save the trimmed MP4 to the Shelf", "将裁剪后的 MP4 存入 Shelf"))
+            .help(local("Save the trimmed MP4 to the Shelf (⌘C)", "将裁剪后的 MP4 存入 Shelf (⌘C)"))
             .padding(.leading, 6)
         }
         .disabled(session.busy)
@@ -741,8 +746,11 @@ struct RecordingPreview: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text(local("Frame rate", "帧率"))
+                // A rate above the recording would only repeat frames.
                 PillPicker(title: local("Frame rate", "帧率"),
-                           options: ExportOptions.rates.map { ($0, "\($0) fps") }, selection: $trim.options.fps)
+                           options: ExportOptions.rates.map { ($0, "\($0) fps") }, selection: $trim.options.fps,
+                           disabled: Set(ExportOptions.rates.filter { $0 > movie.recordedRate }),
+                           disabledHelp: local("Above the recorded frame rate", "高于录制帧率"))
             }
             Toggle(local("Remove audio", "移除音频"), isOn: $trim.options.removeAudio)
                 .disabled(movie.audioCount == 0 || trim.format == .gif)
@@ -770,9 +778,21 @@ struct RecordingPreview: View {
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(PreviewStyle.wellBorder))
             if session.busy {
                 HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(local("Exporting…", "正在导出…"))
-                    Spacer()
+                    if let progress = session.progress {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text(local("Exporting…", "正在导出…"))
+                                Spacer()
+                                Text(progress.formatted(.percent.precision(.fractionLength(0))))
+                                    .monospacedDigit().foregroundStyle(PreviewStyle.secondary)
+                            }
+                            ProgressView(value: progress).progressViewStyle(.linear).tint(Color.captureAccent)
+                        }
+                    } else {
+                        ProgressView().controlSize(.small)
+                        Text(local("Exporting…", "正在导出…"))
+                        Spacer()
+                    }
                     Button(local("Cancel", "取消")) { session.cancelExport() }.buttonStyle(CaptureActionButton())
                 }
             } else {
@@ -786,8 +806,14 @@ struct RecordingPreview: View {
                 Text(warning).font(.callout).foregroundStyle(Color.captureAccentLight)
                     .lineLimit(4).fixedSize(horizontal: false, vertical: true).help(warning)
             } else if session.exported {
-                Label(local("Saved. Press Esc to close.", "已保存，按 Esc 关闭。"), systemImage: "checkmark.circle")
-                    .font(.callout).foregroundStyle(PreviewStyle.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(local("Saved. Press Esc to close.", "已保存，按 Esc 关闭。"), systemImage: "checkmark.circle")
+                        .font(.callout).foregroundStyle(PreviewStyle.secondary)
+                    if session.savedFile != nil {
+                        Button(local("Show in Finder", "在访达中显示")) { session.showSavedFile() }
+                            .buttonStyle(CaptureActionButton())
+                    }
+                }
             }
         }
         .toggleStyle(PreviewCheckbox())

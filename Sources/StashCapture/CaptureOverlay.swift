@@ -24,6 +24,8 @@ final class CaptureOverlay: NSView {
     private var pointer: CGPoint?
     private var space = false
     private var dragging = false
+    /// Where the current drag began and the selection before it, so a stray click keeps the area.
+    private var press: (point: CGPoint, rect: CGRect)?
     private var toolbar: NSView?
     private var toolbarBottom: NSLayoutConstraint?
 
@@ -194,6 +196,7 @@ final class CaptureOverlay: NSView {
             finish()
         } else {
             dragging = true
+            press = (point, selection.rect)
             selection.begin(point, space: space)
         }
     }
@@ -211,10 +214,22 @@ final class CaptureOverlay: NSView {
         mouseDragged(with: event)
         selection.endPan()
         dragging = false
+        let point = convert(event.locationInWindow, from: nil)
+        let moved = press.map { hypot(point.x - $0.point.x, point.y - $0.point.y) >= 3 } ?? true
+        let created = selection.isCreating
+        if !moved, let previous = press?.rect { selection.rect = previous }
+        press = nil
+        // The magnifier returns when the pointer moves again.
+        pointer = nil
         updateAccessibility()
         placeToolbar()
         toolbar?.isHidden = false
         needsDisplay = true
+        // Grab text and Translate act as soon as an area is drawn.
+        if moved, created, picker.mode == .text || picker.mode == .translate, selection.isValid,
+           min(selection.pixels.width, selection.pixels.height) >= minimumSize {
+            finish()
+        }
     }
 
     override func rightMouseDown(with event: NSEvent) { picker.cancel() }
@@ -409,6 +424,10 @@ final class CaptureOverlay: NSView {
         return true
     }
 
+    private var minimumSize: CGFloat {
+        picker.mode == .scroll ? 64 : picker.modes.contains(.record) ? 1 : 32
+    }
+
     private func finish() {
         guard let frame = frozen else { return }
         let image = frame.pixels, submit = frame.submit
@@ -432,7 +451,7 @@ final class CaptureOverlay: NSView {
                 showKeyboardSelection()
                 return
             }
-            let minimum: CGFloat = picker.mode == .scroll ? 64 : picker.modes.contains(.record) ? 1 : 32
+            let minimum = minimumSize
             if min(selection.pixels.width, selection.pixels.height) < minimum {
                 let limit = Int(minimum)
                 feedback = local("Minimum \(limit) × \(limit) px. Use ⌥ Arrows to resize.",
@@ -463,7 +482,7 @@ final class CaptureOverlay: NSView {
             }
             CaptureDecoration.selection(bounds: bounds, area: area, handles: selection.handles, image: image,
                                         pointer: lens ? pointer : nil, action: picker.actionTitle, note: hint,
-                                        recording: picker.forRecording)
+                                        recording: picker.forRecording, dragging: dragging)
         }
     }
 }
@@ -534,7 +553,8 @@ enum CaptureDecoration {
     }
 
     static func selection(bounds: CGRect, area: CGRect, handles: [CGPoint], image: CGImage,
-                          pointer: CGPoint?, action: String, note: (String, String)? = nil, recording: Bool = false) {
+                          pointer: CGPoint?, action: String, note: (String, String)? = nil, recording: Bool = false,
+                          dragging: Bool = false) {
         shade(bounds, outside: area)
         if !area.isEmpty {
             (recording ? red : NSColor.white).setStroke()
@@ -552,7 +572,8 @@ enum CaptureDecoration {
                 handle.stroke()
             }
             let size = "\(Int(area.width.rounded())) × \(Int(area.height.rounded())) pt"
-            let hint = pointer == nil ? "↩ \(action)" : local("Drag to select", "拖动选区")
+            let hint = dragging ? local("Drag to select", "拖动选区")
+                : "↩ \(action)  ·  " + local("double-click", "双击")
             label(note?.0 ?? size, hint: note?.1 ?? hint, relativeTo: area, in: bounds,
                   tint: recording ? recordingHint : highlight)
         } else {
@@ -571,16 +592,24 @@ enum CaptureDecoration {
         border.stroke()
     }
 
-    static func recording(bounds: CGRect, area: CGRect, pixels: CGSize, fps: Int, paused: Bool) {
-        shade(bounds, outside: area)
+    /// The live indicator only outlines the area. Nothing dims the screen, so the menu bar,
+    /// Dock and other windows stay usable. `top` is the menu bar height, which the label never covers.
+    static func recording(bounds: CGRect, area: CGRect, pixels: CGSize, fps: Int, paused: Bool, top: CGFloat = 0) {
         let color = paused ? Self.paused : red
         color.setStroke()
         let border = NSBezierPath(roundedRect: area.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5)
         border.lineWidth = 2
         border.stroke()
+        // The control bar shows the state too, so the label is omitted when it cannot sit above the area.
+        guard recordingLabelFits(above: area, top: top) else { return }
         let status = paused ? local("PAUSED", "已暂停") : "REC"
         label("\(status) · \(Int(pixels.width)) × \(Int(pixels.height)) · \(fps) fps",
               relativeTo: area, in: bounds, dot: color)
+    }
+
+    /// The 26 pt label and its 7 pt gap fit between the menu bar and the top of the area.
+    static func recordingLabelFits(above area: CGRect, top: CGFloat) -> Bool {
+        area.minY - 26 - 7 >= top + 6
     }
 
     static func label(_ text: String, hint: String = "", relativeTo area: CGRect, in bounds: CGRect,
@@ -679,7 +708,10 @@ final class RecordingIndicator {
         guard let screen = source.screen else { return nil }
         let display = source.display.frame
         let area = source.window?.frame.offsetBy(dx: -display.minX, dy: -display.minY) ?? source.area
-        view = RecordingMask(size: screen.frame.size, area: area, pixels: pixels, fps: fps)
+        view = RecordingMask(size: screen.frame.size, area: area, pixels: pixels, fps: fps,
+                             top: max(0, screen.frame.maxY - screen.visibleFrame.maxY))
+        // Just below the control bar's level, so the bar always stays on top.
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
         panel.ignoresMouseEvents = true
         panel.isMovableByWindowBackground = false
         panel.hasShadow = false
@@ -719,12 +751,14 @@ private final class RecordingMask: NSView {
     var paused = false { didSet { needsDisplay = true } }
     let pixels: CGSize
     let fps: Int
+    let top: CGFloat
     override var isFlipped: Bool { true }
 
-    init(size: CGSize, area: CGRect, pixels: CGSize, fps: Int) {
+    init(size: CGSize, area: CGRect, pixels: CGSize, fps: Int, top: CGFloat) {
         self.area = area
         self.pixels = pixels
         self.fps = fps
+        self.top = top
         super.init(frame: CGRect(origin: .zero, size: size))
     }
 
@@ -734,6 +768,6 @@ private final class RecordingMask: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor.clear.setFill()
         dirtyRect.fill(using: .copy)
-        CaptureDecoration.recording(bounds: bounds, area: area, pixels: pixels, fps: fps, paused: paused)
+        CaptureDecoration.recording(bounds: bounds, area: area, pixels: pixels, fps: fps, paused: paused, top: top)
     }
 }

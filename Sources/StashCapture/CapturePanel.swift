@@ -59,17 +59,19 @@ final class CapturePanel: NSPanel {
 
     override func cancelOperation(_ sender: Any?) { escape?() }
 
-    init() {
-        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+    /// An overlay by default. `document` makes an ordinary window that activates Stash,
+    /// takes key focus when clicked and stays in its own Space below other apps' windows.
+    init(document: Bool = false) {
+        super.init(contentRect: .zero, styleMask: document ? [.borderless] : [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         backgroundColor = .clear
         isOpaque = false
-        isFloatingPanel = true
+        isFloatingPanel = !document
         hidesOnDeactivate = false
-        becomesKeyOnlyIfNeeded = true
-        level = .screenSaver
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        becomesKeyOnlyIfNeeded = !document
+        level = document ? .normal : .screenSaver
+        collectionBehavior = document ? [.fullScreenAuxiliary] : [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         animationBehavior = .none
         isMovableByWindowBackground = true
     }
@@ -92,6 +94,15 @@ final class CapturePanel: NSPanel {
                    width: size.width, height: size.height)
         setFrame(frame, display: true)
         if key { makeKeyAndOrderFront(nil) } else { orderFrontRegardless() }
+    }
+
+    /// Fit the content again after it grows or shrinks, keeping the top edge in place.
+    func refit() {
+        guard let view = contentView, isVisible else { return }
+        view.layoutSubtreeIfNeeded()
+        let size = view.fittingSize
+        guard size.height > 0, size != frame.size else { return }
+        setFrame(CGRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height), display: true)
     }
 
     /// AppKit coordinates. Prefer the space below `area`, then above it. Only a region

@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import ScreenCaptureKit
 import SwiftUI
 
@@ -135,6 +136,12 @@ final class ScrollCapture: ObservableObject {
     @Published var warning: String?
     @Published var limited = false
     @Published private(set) var finishing = false
+    /// Cancel was requested after scrolling added content. A second Cancel or Esc discards it.
+    @Published private(set) var confirmingCancel = false
+    /// The Scrolling capture shortcut, which also means Done.
+    var doneShortcut: String?
+    private var firstHeight = 0
+    private var escapeKey: TemporaryHotKey?
     private var worker: Task<Void, Never>?
     private let controls = CapturePanel()
     private var outline: ScrollOutline?
@@ -154,6 +161,8 @@ final class ScrollCapture: ObservableObject {
             try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         }
         outline = ScrollOutline(source)
+        // The controls never take key focus, so the scrolled app keeps it. Esc still cancels.
+        escapeKey = TemporaryHotKey(code: UInt32(kVK_Escape)) { [weak self] in self?.requestCancel() }
         controls.show(at: source.controlPosition, screen: source.screen, bar: true, around: source.screenArea) {
             ScrollControls(session: self)
         }
@@ -162,6 +171,7 @@ final class ScrollCapture: ObservableObject {
     func start(first: CGImage, sample: @escaping @MainActor () async throws -> CGImage) throws {
         assembler = try ScrollAssembler(first: first)
         height = first.height
+        firstHeight = first.height
         self.sample = sample
         poll()
     }
@@ -170,6 +180,19 @@ final class ScrollCapture: ObservableObject {
         outline?.bringForward()
         if controls.isVisible { controls.orderFrontRegardless() }
     }
+
+    /// More than the first frame was stitched, so cancelling would lose scrolling work.
+    var extended: Bool { height > firstHeight }
+
+    func requestCancel() {
+        if extended && !confirmingCancel && !finishing {
+            confirmingCancel = true
+            return
+        }
+        completion(nil)
+    }
+
+    func keepCapturing() { confirmingCancel = false }
 
     func retry() {
         guard !finishing, !limited, warning != nil, assembler != nil else { return }
@@ -219,6 +242,7 @@ final class ScrollCapture: ObservableObject {
     func finish() -> Task<Void, Never>? {
         guard !finishing, assembler != nil else { return nil }
         finishing = true
+        confirmingCancel = false
         let previous = worker
         previous?.cancel()
         worker = Task {
@@ -249,6 +273,8 @@ final class ScrollCapture: ObservableObject {
         worker = nil
         assembler = nil
         sample = nil
+        escapeKey?.release()
+        escapeKey = nil
         controls.orderOut(nil)
         controls.contentView = nil
         outline?.dismiss()
@@ -257,6 +283,10 @@ final class ScrollCapture: ObservableObject {
 
     var status: String {
         if finishing { return local("Finishing…", "正在拼接…") }
+        if confirmingCancel {
+            return local("Discard \(height.formatted()) px captured? Esc again discards.",
+                         "丢弃已截取的 \(height.formatted()) px？再按 Esc 丢弃。")
+        }
         if let warning { return warning }
         return local("Scroll or press ↓ to extend · \(height.formatted()) px so far",
                      "滚动或按 ↓ 继续延长 · 已截取 \(height.formatted()) px")
@@ -328,12 +358,66 @@ struct ScrollControls: View {
                 }
             }.frame(width: 340)
             Rectangle().fill(.white.opacity(0.14)).frame(width: 1, height: 22).padding(.horizontal, 2)
-            Button(local("Cancel", "取消")) { session.completion(nil) }
-                .buttonStyle(CaptureActionButton())
-            Button(session.warning == nil ? local("Done", "完成") : local("Keep", "保留")) { session.finish() }
-                .buttonStyle(CaptureActionButton(primary: true)).disabled(session.finishing)
+            if session.confirmingCancel {
+                Button(local("Continue", "继续截取")) { session.keepCapturing() }
+                    .buttonStyle(CaptureActionButton())
+                Button(local("Discard", "丢弃")) { session.completion(nil) }
+                    .buttonStyle(CaptureActionButton(primary: true)).help(local("Discard (Esc)", "丢弃 (Esc)"))
+            } else {
+                Button(local("Cancel", "取消")) { session.requestCancel() }
+                    .buttonStyle(CaptureActionButton()).help(local("Cancel (Esc)", "取消 (Esc)"))
+                Button(session.warning == nil ? local("Done", "完成") : local("Keep", "保留")) { session.finish() }
+                    .buttonStyle(CaptureActionButton(primary: true)).disabled(session.finishing)
+                    .help(session.doneShortcut.map { local("Done (\($0))", "完成 (\($0))") } ?? "")
+            }
         }
         .padding(.leading, 8)
         .captureBar()
+    }
+}
+
+private let temporaryHotKeySignature: OSType = 0x5354_4553 // "STES"
+
+/// A system hotkey held only while a capture runs. Nonactivating panels never receive keys,
+/// and a Carbon hotkey needs no Accessibility access. It consumes the key in every app until released.
+@MainActor
+final class TemporaryHotKey {
+    private var handler: EventHandlerRef?
+    private var key: EventHotKeyRef?
+    private let action: () -> Void
+
+    init?(code: UInt32, modifiers: UInt32 = 0, action: @escaping () -> Void) {
+        self.action = action
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let status = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+            guard let event, let context else { return OSStatus(eventNotHandledErr) }
+            var id = EventHotKeyID()
+            guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                    nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr,
+                  id.signature == temporaryHotKeySignature else { return OSStatus(eventNotHandledErr) }
+            return MainActor.assumeIsolated {
+                let hotKey = Unmanaged<TemporaryHotKey>.fromOpaque(context).takeUnretainedValue()
+                guard id.id == UInt32(truncatingIfNeeded: ObjectIdentifier(hotKey).hashValue) else {
+                    return OSStatus(eventNotHandledErr)
+                }
+                // The action may release this hotkey, so run it after the Carbon callback returns.
+                Task { @MainActor [weak hotKey] in hotKey?.action() }
+                return noErr
+            }
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        guard status == noErr else { return nil }
+        let id = EventHotKeyID(signature: temporaryHotKeySignature,
+                               id: UInt32(truncatingIfNeeded: ObjectIdentifier(self).hashValue))
+        guard RegisterEventHotKey(code, modifiers, id, GetApplicationEventTarget(), 0, &key) == noErr else {
+            release()
+            return nil
+        }
+    }
+
+    func release() {
+        if let key { UnregisterEventHotKey(key) }
+        key = nil
+        if let handler { RemoveEventHandler(handler) }
+        handler = nil
     }
 }

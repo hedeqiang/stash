@@ -18,6 +18,9 @@ struct Selection {
         self.scale = max(1, scale)
     }
 
+    /// The current drag draws a new area rather than moving or resizing the old one.
+    var isCreating: Bool { !move && handle == nil }
+
     var handles: [CGPoint] {
         [(rect.minX, rect.minY), (rect.midX, rect.minY), (rect.maxX, rect.minY),
          (rect.maxX, rect.midY), (rect.maxX, rect.maxY), (rect.midX, rect.maxY),
@@ -35,7 +38,11 @@ struct Selection {
         pointerOffset = .zero
         origin = point
         initial = rect
-        handle = isValid ? handles.firstIndex { abs($0.x - point.x) < 6 && abs($0.y - point.y) < 6 } : nil
+        // A generous reach, shrunk for small areas so their interior can still be moved.
+        let reach = min(12, max(6, min(rect.width, rect.height) / 3))
+        handle = isValid ? handles.indices.filter { abs(handles[$0].x - point.x) < reach && abs(handles[$0].y - point.y) < reach }
+            .min { hypot(handles[$0].x - point.x, handles[$0].y - point.y) < hypot(handles[$1].x - point.x, handles[$1].y - point.y) }
+            : nil
         move = isValid && (space || (handle == nil && rect.contains(point)))
         if !move && handle == nil { rect = .zero }
     }

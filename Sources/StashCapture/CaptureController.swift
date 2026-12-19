@@ -184,12 +184,19 @@ public final class CaptureController {
         // An accidental capture hotkey must never discard an active recording or unexported movie.
         // The Record shortcut itself stops a live take, like the Stop button.
         if let recording {
-            if mode == .record && recording.isLive { recording.stop() }
-            else { recording.bringForward() }
-            return
+            if mode == .record && recording.isLive { recording.stop(); return }
+            if recording.isLive || recording.busy || recording.hasUnsavedMovie {
+                recording.bringForward()
+                return
+            }
+            // Setup, or a preview already saved, loses nothing: the Record shortcut closes it
+            // and any other capture shortcut closes it and goes ahead.
+            cancel()
+            if mode == .record { return }
         }
         if let scrolling, scrolling.height > 0 {
-            scrolling.bringForward()
+            // The Scrolling capture shortcut again means Done.
+            if mode == .scroll { scrolling.finish() } else { scrolling.bringForward() }
             return
         }
         cancel()
@@ -328,6 +335,7 @@ public final class CaptureController {
         if choice.mode == .scroll {
             let session = ScrollCapture()
             scrolling = session
+            session.doneShortcut = shortcutLabel(.scroll)
             session.completion = { [weak self] image in
                 self?.cancel()
                 if let image { self?.deliver(image) }

@@ -116,8 +116,9 @@ struct MovieExporter {
     }
 
     /// Always create a fresh file. Clients can move it on success without risking the source.
+    /// `progress` receives the completed fraction, from 0 to 1, on an arbitrary thread.
     func export(_ format: Format, start: Double, end: Double, options: ExportOptions = .init(),
-                directory: URL? = nil) async throws -> URL {
+                directory: URL? = nil, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> URL {
         try Task.checkCancellation()
         guard start.isFinite, end.isFinite, start >= 0, end > start, end <= duration else {
             throw CaptureFailure("Choose a valid trim range.", "请选择有效的裁剪范围。")
@@ -130,11 +131,11 @@ struct MovieExporter {
         let asset = AVURLAsset(url: file)
         do {
             if format == .gif {
-                try await gif(asset, from: start, to: end, options: options, at: output)
+                try await gif(asset, from: start, to: end, options: options, at: output, progress: progress)
             } else if isOriginal(start: start, end: end, options: options) {
                 try FileManager.default.copyItem(at: file, to: output)
             } else {
-                try await mp4(asset, from: start, to: end, options: options, at: output)
+                try await mp4(asset, from: start, to: end, options: options, at: output, progress: progress)
             }
             try Task.checkCancellation()
             return output
@@ -145,7 +146,7 @@ struct MovieExporter {
     }
 
     private func mp4(_ asset: AVAsset, from start: Double, to end: Double, options: ExportOptions,
-                     at output: URL) async throws {
+                     at output: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
         let range = CMTimeRange(start: .init(seconds: start, preferredTimescale: 60_000),
                                 end: .init(seconds: end, preferredTimescale: 60_000))
         // Assemble only the tracks to keep. Leaving audio out removes it from the file.
@@ -191,6 +192,13 @@ struct MovieExporter {
             composition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(outputRate(.mp4, options: options)))
             session.videoComposition = composition
         }
+        let states = session.states(updateInterval: 0.1)
+        let watcher = Task {
+            for await state in states {
+                if case .exporting(let current) = state { progress(current.fractionCompleted) }
+            }
+        }
+        defer { watcher.cancel() }
         try await session.export(to: output, as: .mp4)
     }
 
@@ -217,7 +225,7 @@ struct MovieExporter {
     }
 
     private func gif(_ asset: AVAsset, from start: Double, to end: Double, options: ExportOptions,
-                     at output: URL) async throws {
+                     at output: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
         let rate = Double(outputRate(.gif, options: options))
         let count = max(1, Int(ceil((end - start) * rate - 1e-6)))
         guard let destination = CGImageDestinationCreateWithURL(
@@ -238,6 +246,7 @@ struct MovieExporter {
             let time = CMTime(seconds: start + Double(index) / rate, preferredTimescale: 60_000)
             let (image, _) = try await generator.image(at: time)
             autoreleasepool { CGImageDestinationAddImage(destination, image, attributes) }
+            progress(Double(index + 1) / Double(count))
         }
         guard CGImageDestinationFinalize(destination) else { throw MovieEncoder.encodingError }
     }

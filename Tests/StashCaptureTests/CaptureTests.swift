@@ -211,6 +211,46 @@ struct CaptureTests {
         #expect(result === first)
     }
 
+    @MainActor @Test func scrollCancelConfirmsOnlyAfterScrolling() throws {
+        _ = NSApplication.shared
+        let first = try page(height: 240)
+        let session = ScrollCapture()
+        defer { session.cancel() }
+        var cancelled = 0
+        session.completion = { image in #expect(image == nil); cancelled += 1 }
+        try session.start(first: first) { first }
+        // Only the first frame: nothing to lose, so Cancel acts at once.
+        session.requestCancel()
+        #expect(cancelled == 1 && !session.confirmingCancel)
+        session.height = first.height + 120
+        session.requestCancel()
+        #expect(cancelled == 1 && session.confirmingCancel)
+        session.keepCapturing()
+        #expect(!session.confirmingCancel)
+        session.requestCancel()
+        session.requestCancel()
+        #expect(cancelled == 2)
+    }
+
+    @Test func strayClickKeepsTheAreaAndHandlesAreEasyToHit() {
+        var selection = Selection(size: .init(width: 800, height: 600), scale: 1)
+        selection.rect = CGRect(x: 100, y: 100, width: 200, height: 150)
+        var resize = selection
+        resize.begin(.init(x: 309, y: 259), space: false)
+        #expect(!resize.isCreating)
+        resize.drag(.init(x: 330, y: 280))
+        #expect(resize.rect == CGRect(x: 100, y: 100, width: 230, height: 180))
+        var fresh = selection
+        fresh.begin(.init(x: 500, y: 400), space: false)
+        #expect(fresh.isCreating && fresh.rect == .zero)
+    }
+
+    @MainActor @Test func liveRecordingLabelNeverCoversTheMenuBar() {
+        #expect(!CaptureDecoration.recordingLabelFits(above: CGRect(x: 0, y: 0, width: 1440, height: 900), top: 24))
+        #expect(!CaptureDecoration.recordingLabelFits(above: CGRect(x: 0, y: 40, width: 400, height: 300), top: 24))
+        #expect(CaptureDecoration.recordingLabelFits(above: CGRect(x: 0, y: 200, width: 400, height: 300), top: 24))
+    }
+
     @MainActor @Test func cancellingScrollCompletionNeverPublishesAnImage() async throws {
         _ = NSApplication.shared
         let first = try page(height: 240)
@@ -1051,13 +1091,16 @@ struct RecordingSetupPreview {
                 .write(to: root.appendingPathComponent(name + ".png"))
         }
         if name == "Setup" {
+            var heights = [Bool: CGFloat]()
             for enabled in [true, false] {
                 session.options.shortcuts = enabled
                 try await Task.sleep(for: .milliseconds(45))
                 host.layoutSubtreeIfNeeded()
-                #expect(abs(host.fittingSize.height - size.height) <= 1)
+                heights[enabled] = host.fittingSize.height
                 #expect(host.bounds.height + 1 >= host.fittingSize.height)
             }
+            // The Accessibility note appears only with Show shortcuts on and access missing.
+            #expect((heights[false] ?? 0) <= (heights[true] ?? 0) + 1)
         }
     }
 }
