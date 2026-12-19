@@ -171,8 +171,10 @@ struct InterfaceTests {
         #expect(permissions.grants.values.allSatisfy { !$0 })
         let ready = Welcome(permissions: granted, stage: 2, done: { _ in })
         try await render("Welcome-Ready", 570, 382, ready, defaults)
+        // The drag helper appears only after Allow… has been clicked.
+        let asked = PermissionState(preview: appURL, requested: [.screen, .accessibility])
         for stage in 1...2 {
-            let welcome = Welcome(permissions: permissions, stage: stage, done: { _ in })
+            let welcome = Welcome(permissions: asked, stage: stage, done: { _ in })
             try await render("Permission-\(stage)", 570, 382, welcome, defaults)
         }
         // Bind the factory shortcuts without registering hot keys. macOS owns ⇧⌘4 here.
@@ -499,7 +501,8 @@ struct InterfaceTests {
                 return view.subviews.flatMap { controls(in: $0) }
             }
             let controls = controls(in: host)
-            let expected = name.hasPrefix("Welcome") ? 0 : name.hasPrefix("Settings-privacy") ? 2 : 1
+            // Settings opens before anything is requested, so it shows no drag helper yet.
+            let expected = name.hasPrefix("Welcome") || name.hasPrefix("Settings-privacy") ? 0 : 1
             #expect(controls.count == expected)
             for control in controls {
                 #expect(control.bounds.width >= 110 && control.bounds.height >= 30)

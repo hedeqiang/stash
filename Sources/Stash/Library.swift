@@ -335,8 +335,8 @@ struct SelectionDetail: View {
                             }
                         }
                     }.font(.system(size: 12))
-                    Text(L("Return queues them on the Shelf in this order. Paste them one by one with Paste next.",
-                           "按回车会按此顺序加入 Shelf 的粘贴队列，再用“粘贴队首”逐条粘贴。"))
+                    Text(L("Return adds them to the paste queue in this order.",
+                           "按回车，按此顺序排入粘贴队列。"))
                         .font(.system(size: 12)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }

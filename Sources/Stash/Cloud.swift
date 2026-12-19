@@ -121,8 +121,8 @@ final class CloudLink: ObservableObject {
     }
 
     var unavailableMessage: String {
-        L("This build doesn’t have iCloud access. History stays on this Mac. You can still set up link sharing below.",
-          "当前版本没有 iCloud 权限，历史记录仅保存在此 Mac 上。你仍可在下方配置链接分享。")
+        L("This build has no iCloud access. History stays on this Mac.",
+          "此版本不含 iCloud 权限，历史只保存在本机。")
     }
 
     /// Every browser reloads after a sync. They share one store.
@@ -224,30 +224,33 @@ struct CloudView: View {
     @Local var confirm = false
     @Local var confirmReset = false
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+        Form {
+            Section {
                 Toggle(L("Sync with iCloud", "使用 iCloud 同步"), isOn: Binding(get: { link.enabled }, set: { value in
                     if value { if link.needsReset { confirmReset = true } else { confirm = true } } else { link.enable(false) }
-                })).toggleStyle(.switch).font(.headline).disabled(!link.supportsSync)
+                })).disabled(!link.supportsSync)
                 if link.supportsSync {
-                    Text(L("Your private iCloud database can sync history, original images, annotations, videos and pinboards every five minutes. Local file references are excluded. Deletions also sync.", "每五分钟通过私有 iCloud 数据库同步历史、原图、标注、视频和固定板。跳过本地文件引用，删除操作也会同步。"))
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack {
+                    LabeledContent(L("Status", "状态")) {
+                        Text(link.feedback).textSelection(.enabled)
                         Button(L("Sync now", "立即同步")) { link.run() }.disabled(!link.enabled || link.active)
-                        Text(link.feedback).font(.caption).textSelection(.enabled)
                     }
                     if link.needsReset {
-                        Button(L("Reset sync for this account…", "为此账户重置同步…")) { confirmReset = true }
-                            .disabled(link.active)
+                        LabeledContent(L("This account", "当前账户")) {
+                            Button(L("Reset sync…", "重置同步…")) { confirmReset = true }.disabled(link.active)
+                        }
                     }
-                } else {
-                    Label(link.unavailableMessage, systemImage: "icloud.slash")
-                        .foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
                 }
-                Divider()
-                link.share.settingsView
-            }.padding(24)
-        }.alert(L("Sync this Mac’s history?", "同步这台 Mac 上的历史？"), isPresented: $confirm) {
+            } header: {
+                Text("iCloud")
+            } footer: {
+                Text(link.supportsSync
+                     ? L("History, images and pinboards sync every 5 minutes.", "每 5 分钟同步历史、图片和固定板。")
+                     : link.unavailableMessage)
+                    .font(.system(size: 11.5)).foregroundStyle(Ink.muted)
+            }
+            link.share.settingsView
+        }.formStyle(.grouped).scrollContentBackground(.hidden)
+        .alert(L("Sync this Mac’s history?", "同步这台 Mac 上的历史？"), isPresented: $confirm) {
             Button(L("Enable sync", "启用同步")) { link.enable(true) }
             Button(L("Cancel", "取消"), role: .cancel) {}
         } message: {

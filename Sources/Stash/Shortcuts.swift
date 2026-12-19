@@ -223,8 +223,8 @@ struct SystemHotKey: Equatable {
     func record(_ shortcut: Shortcut) -> Bool {
         guard let action = recording else { return false }
         if let other = duplicate(of: shortcut, except: action) {
-            warning = L("\(shortcut.label) is already used for “\(other.label)”. Press another combination, or Esc to cancel.",
-                        "\(shortcut.label) 已用于「\(other.label)」。请按其他组合键，或按 Esc 取消。")
+            warning = L("\(shortcut.label) is used for “\(other.label)”. Try another.",
+                        "\(shortcut.label) 已用于「\(other.label)」，请换一个。")
             NSSound.beep()
             return false
         }
@@ -280,7 +280,7 @@ struct ShortcutSettings: View {
     var body: some View {
         Form {
             Section {
-                Text(L("Include ⌘, ⌥ or ⌃. Press Esc to cancel. If macOS already uses a combination, choose another or change it in System Settings → Keyboard → Keyboard Shortcuts.", "需包含 ⌘、⌥ 或 ⌃，按 Esc 取消。如组合已被 macOS 占用，请更换，或前往系统设置 → 键盘 → 键盘快捷键修改。"))
+                Text(L("Click a shortcut, then press a combination with ⌘, ⌥ or ⌃. Esc cancels.", "点击快捷键后按下含 ⌘、⌥ 或 ⌃ 的组合，Esc 取消。"))
                     .font(.system(size: 12)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
             }
             if let warning = shortcuts.warning {
@@ -313,8 +313,8 @@ struct ShortcutSettings: View {
             Spacer()
             if shortcuts.usedByMacOS(action) {
                 Text(L("Used by macOS", "已被 macOS 使用")).foregroundStyle(.orange)
-                    .help(L("macOS handles this shortcut first. Choose another, or turn it off in System Settings → Keyboard → Keyboard Shortcuts.",
-                            "macOS 会优先响应此快捷键。请更换组合，或前往系统设置 → 键盘 → 键盘快捷键关闭它。"))
+                    .help(L("macOS handles it first. Choose another, or turn it off in System Settings → Keyboard.",
+                            "macOS 会优先响应。请换一个，或在系统设置 → 键盘中关闭它。"))
             } else if shortcuts.conflicts.contains(action) {
                 if let shortcut = shortcuts.bindings[action], let other = shortcuts.duplicate(of: shortcut, except: action) {
                     Text(L("Same as “\(other.label)”", "与「\(other.label)」相同")).foregroundStyle(.orange)

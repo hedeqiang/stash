@@ -127,10 +127,10 @@ enum AppPermission: CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
-        case .screen: L("Capture, record and read text on screen. Reopen Stash if macOS asks.", "用于截图、录屏和屏幕取字。授权后如有提示，请重新打开 Stash。")
-        case .accessibility: L("Paste back and read selected text. Without access, you can still copy.", "用于粘贴回原应用、读取选中文字。未授权时仍可复制。")
-        case .microphone: L("Record your voice when you turn on the microphone.", "仅在录屏时打开麦克风才录入你的声音。")
-        case .camera: L("Show your camera in a picture-in-picture recording.", "用于录屏时的摄像头画中画。")
+        case .screen: L("For captures, recordings and grabbing text.", "用于截图、录屏和屏幕取字。")
+        case .accessibility: L("For pasting back and reading selected text.", "用于粘贴回原应用和读取选中文字。")
+        case .microphone: L("For your voice in recordings.", "用于录屏时录入声音。")
+        case .camera: L("For the camera in recordings.", "用于录屏时的摄像头画面。")
         }
     }
     var icon: String {
@@ -195,10 +195,11 @@ final class PermissionState: ObservableObject {
         appURL = Self.appLocation(Bundle.main)
     }
 
-    init(preview: URL?, allowed: Set<AppPermission> = []) {
+    init(preview: URL?, allowed: Set<AppPermission> = [], requested: Set<AppPermission> = []) {
         live = false
         appURL = preview
         self.allowed = allowed
+        self.requested = requested
     }
 
     static func appLocation(_ bundle: Bundle) -> URL? {
@@ -269,15 +270,15 @@ final class PermissionState: ObservableObject {
     func dropFeedback(_ kind: AppPermission) -> String? {
         guard let outcome = feedback[kind], !allowed.contains(kind) else { return nil }
         if outcome == .stillOff {
-            return L("Access is still off. Turn on Stash and reopen the app if macOS asks.",
-                     "仍未授权。请打开 Stash 的开关，如系统提示，请退出并重新打开应用。")
+            return L("Still off. Turn on Stash, then reopen it if macOS asks.",
+                     "仍未开启。打开 Stash 的开关，系统提示时重新打开应用。")
         }
         if outcome == .accepted {
-            return L("Drop received. Turn on Stash in the list. If it’s missing, use + to add it.",
-                     "已接收拖放。请在列表中打开 Stash 的开关，找不到时点 ＋ 添加。")
+            return L("Added. Now turn on Stash in the list.",
+                     "已添加，请打开列表中 Stash 的开关。")
         }
-        return L("Drop not accepted. Turn on Stash if listed, or use + to add it from Applications.",
-                 "未接收拖放。已有 Stash 请直接打开开关，否则点 ＋ 从「应用程序」添加。")
+        return L("Not added. Use + to add Stash from Applications.",
+                 "未能添加，请点 ＋ 从「应用程序」添加 Stash。")
     }
 
     func request(_ kind: AppPermission) {
@@ -302,7 +303,7 @@ final class PermissionState: ObservableObject {
             if !CGRequestScreenCaptureAccess() { open(kind) }
         } else {
             check()
-            if !allowed.contains(kind) { open(kind) }
+            if !allowed.contains(kind) { requested.insert(kind); open(kind) }
         }
         check()
     }
@@ -507,8 +508,8 @@ struct PermissionGuide: View {
                 Spacer(minLength: 0)
                 Symbol("xmark", L("Close", "关闭"), close)
             }
-            Text(feedback ?? L("If Stash is listed, turn it on. Otherwise drag the app into the list or add it with +.",
-                               "列表里已有 Stash 时，直接打开开关。没有时请拖入下方应用，或点 ＋ 添加。"))
+            Text(feedback ?? L("Turn on Stash in the list. If it’s missing, drag it in.",
+                               "打开列表中 Stash 的开关；没有的话把它拖进去。"))
                 .font(.system(size: 13)).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(feedback == nil ? Ink.text : Ink.orange)
             HStack(spacing: 9) {
@@ -547,9 +548,7 @@ struct PermissionRow: View {
     private var detail: String {
         guard granted else { return state.dropFeedback(kind) ?? kind.detail }
         switch kind {
-        case .screen: return L("Capture, record and read text on screen.", "可截图、录屏和读取屏幕上的文字。")
-        case .accessibility: return L("Paste into the previous app and translate selected text.", "可直接粘贴回原应用，也可以翻译选中的文字。")
-        case .microphone, .camera: return kind.detail
+        case .screen, .accessibility, .microphone, .camera: return kind.detail
         }
     }
     var body: some View {
@@ -570,7 +569,8 @@ struct PermissionRow: View {
                     Button(L("Allow…", "允许…")) { state.request(kind) }
                 }
             }
-            if !granted && kind.supportsAppDrop {
+            // The drag helper only helps once System Settings is open; before that, Allow… is enough.
+            if !granted && kind.supportsAppDrop && state.requested.contains(kind) {
                 HStack(spacing: 10) {
                     Button(L("Open System Settings", "打开系统设置")) { state.open(kind) }
                         .buttonStyle(.plain).foregroundStyle(Ink.orange)
@@ -619,13 +619,13 @@ struct Welcome: View {
 
     private var history: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(L("Stash keeps what you copy for 30 days. Pause history anytime from the menu bar.",
-                   "新复制的内容默认在 Shelf 中保留 30 天。你可以随时从菜单栏暂停记录。"))
+            Text(L("What you copy stays on this Mac for 30 days. Pause anytime from the menu bar.",
+                   "复制的内容保留 30 天，只存在本机。可随时从菜单栏暂停。"))
                 .font(.system(size: 14)).lineSpacing(4)
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "lock.shield").font(.system(size: 16)).foregroundStyle(Ink.orange)
-                Text(L("Stash skips items marked hidden or temporary. Unmarked passwords and other sensitive text may still be saved.",
-                       "Stash 会跳过标记为隐藏或临时的内容。没有这类标记的密码和其他敏感信息仍可能被保存。"))
+                Text(L("Password managers’ copies are skipped. Other sensitive text may still be saved.",
+                       "会跳过密码管理器标记的内容，其他敏感文字仍可能被记录。"))
                     .font(.system(size: 12.5)).lineSpacing(3).foregroundStyle(Ink.muted)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
                 .background(Ink.card, in: RoundedRectangle(cornerRadius: 11))
@@ -660,10 +660,6 @@ struct Welcome: View {
                         .background(Ink.fill, in: RoundedRectangle(cornerRadius: 7))
                 }.buttonStyle(HoverButton())
                 Spacer(minLength: 0)
-                if stage > 0 && !permissions.allowed.contains(stage == 1 ? .screen : .accessibility) {
-                    Text(L("You can grant access later", "可稍后在设置中授权"))
-                        .font(.system(size: 12)).foregroundStyle(Ink.muted)
-                }
                 Button(stage == 0 ? L("Enable history", "启用历史") : stage == 1 ? L("Continue", "继续") : L("Open Shelf", "打开 Shelf")) {
                     if stage == 0 { keepHistory = true }
                     if stage == 2 { done(keepHistory) } else { stage += 1 }
@@ -901,14 +897,20 @@ struct SettingsView: View {
                     Text(L("1 year", "1 年")).tag(365)
                     Text(L("Forever", "永久")).tag(0)
                 }.pickerStyle(.segmented)
-                Text(L("Pinboard items and favorites are kept. Cleanup runs daily.", "固定板中的条目和收藏会保留，每天自动清理过期条目。")).foregroundStyle(Ink.muted)
-                Button(L("Clean expired items now", "立即清理过期条目")) { cleanup(false) }
+            } footer: {
+                Text(L("Pinboards and favorites are always kept.", "固定板和收藏不会被清理。"))
+                    .font(.system(size: 11.5)).foregroundStyle(Ink.muted)
             }
             WebPreviewSettings(previews: store.linkPreviews)
             Section {
-                LabeledContent(L("Local storage", "本地占用"), value: diskUsage)
-                Button(L("Reveal history folder", "显示历史目录")) { NSWorkspace.shared.open(store.root) }
-                Button(L("Clear unpinned history…", "清空未固定历史…"), role: .destructive) { cleanup(true) }
+                LabeledContent(L("Local storage", "本地占用")) {
+                    Text(diskUsage)
+                    Button(L("Show in Finder", "在访达中显示")) { NSWorkspace.shared.open(store.root) }
+                }
+                LabeledContent(L("Clean up", "清理")) {
+                    Button(L("Remove expired", "清理过期条目")) { cleanup(false) }
+                    Button(L("Clear unpinned…", "清空未固定…"), role: .destructive) { cleanup(true) }
+                }
             }.task {
                 diskUsage = await Preferences.storage(at: store.root)
             }
@@ -917,7 +919,7 @@ struct SettingsView: View {
                 ForEach(AppPermission.allCases) { kind in PermissionRow(state: permissions, kind: kind) }
             }
             DiagnosticsView()
-            Section(L("Ignored apps", "忽略的应用")) {
+            Section {
                 ForEach(IgnoredApps.identifiers(ignored), id: \.self) { id in
                     IgnoredAppRow(id: id) { ignored = IgnoredApps.removing(id, from: ignored) }
                 }
@@ -933,7 +935,11 @@ struct SettingsView: View {
                     TextEditor(text: $ignored).font(.body.monospaced()).frame(minHeight: 105)
                         .accessibilityLabel(L("Ignored bundle identifiers, one per line", "忽略的 App 标识符，每行一个"))
                 }
-                Text(L("Ignored apps are excluded from clipboard logging and selection translation.", "忽略名单内的应用不记录剪贴板，也不读取选中文字。")).foregroundStyle(Ink.muted)
+            } header: {
+                Text(L("Ignored apps", "忽略的应用"))
+            } footer: {
+                Text(L("Not recorded, and selected text there isn’t read.", "这些应用的复制不记录，选中文字也不读取。"))
+                    .font(.system(size: 11.5)).foregroundStyle(Ink.muted)
             }
         default: EmptyView()
         }

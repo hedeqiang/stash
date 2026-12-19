@@ -107,9 +107,11 @@ struct ShareSettings: View {
     @FormState private var feedback = ""
     @FormState private var confirmRemove = false
 
+    private var hasSavedKeys: Bool { !store.saved.bucket.isEmpty && store.saved.account == draft.account }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Toggle(shareText("Share via your private S3 or R2 bucket", "通过自己的 S3 或 R2 私有存储桶分享"), isOn: Binding(
+        Section {
+            Toggle(shareText("Share files with a link", "通过链接分享文件"), isOn: Binding(
                 get: { draft.enabled }, set: { value in
                     draft.enabled = value
                     do {
@@ -120,52 +122,36 @@ struct ShareSettings: View {
                         }
                     } catch { feedback = error.localizedDescription }
                 }))
-                .toggleStyle(.switch).font(.headline)
-            Text(shareText("Only files you confirm are uploaded. Anyone with a link can download until expiry. Keep the bucket private and set a lifecycle rule to remove objects under stash/.",
-                           "仅上传确认过的文件。持有链接的人可在到期前下载。请将存储桶设为私有，并设置生命周期规则清理 stash/ 下的对象。"))
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
-                GridRow {
-                    Text(shareText("Endpoint", "接口地址"))
-                    TextField("https://<account>.r2.cloudflarestorage.com", text: $draft.endpoint)
-                }
-                GridRow {
-                    Text(shareText("Bucket", "存储桶"))
-                    HStack {
-                        TextField("my-private-bucket", text: $draft.bucket)
-                        Text(shareText("Region", "区域"))
-                        TextField("auto", text: $draft.region).frame(width: 115)
-                    }
-                }
-                GridRow {
-                    Text(shareText("Access key ID", "访问密钥 ID"))
-                    SecureField(shareText("Bucket-scoped key", "仅限此桶的访问密钥"), text: $access)
-                }
-                GridRow {
-                    Text(shareText("Secret key", "私有密钥"))
-                    SecureField(shareText("Stored in Keychain", "保存到钥匙串"), text: $secret)
-                }
-                GridRow {
-                    Text(shareText("Short links", "短链接"))
-                    TextField(shareText("Optional R2 Worker origin", "可选的 R2 Worker 地址"), text: $draft.worker)
-                }
-            }.textFieldStyle(.roundedBorder)
-            Text(shareText("Use an HTTPS path-style S3 API endpoint. Leave both keys empty to keep the saved pair. Without a Worker, Stash creates a signed download URL.",
-                           "请使用支持路径式访问的 HTTPS S3 地址。留空两项密钥以沿用已保存的凭据。未配置 Worker 时，使用预签名下载链接。"))
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField(shareText("Endpoint", "接口地址"), text: $draft.endpoint,
+                      prompt: Text("https://<account>.r2.cloudflarestorage.com"))
+            TextField(shareText("Bucket", "存储桶"), text: $draft.bucket, prompt: Text("my-private-bucket"))
+            TextField(shareText("Region", "区域"), text: $draft.region, prompt: Text("auto"))
+            SecureField(shareText("Access key ID", "访问密钥 ID"), text: $access,
+                        prompt: Text(hasSavedKeys ? shareText("Saved · leave blank to keep", "已保存 · 留空保持不变")
+                                                  : shareText("Bucket-scoped key", "仅限此桶的密钥")))
+            SecureField(shareText("Secret key", "私有密钥"), text: $secret,
+                        prompt: Text(hasSavedKeys ? shareText("Saved · leave blank to keep", "已保存 · 留空保持不变")
+                                                  : shareText("Stored in Keychain", "保存到钥匙串")))
+            TextField(shareText("Short links", "短链接"), text: $draft.worker,
+                      prompt: Text(shareText("Optional R2 Worker origin", "可选，R2 Worker 地址")))
             HStack {
-                if !store.saved.bucket.isEmpty {
-                    Button(shareText("Remove configuration", "移除配置"), role: .destructive) { confirmRemove = true }
-                }
                 if feedback.isEmpty && hasChanges {
-                    Text(shareText("Unsaved changes", "有未保存的修改")).font(.caption).foregroundStyle(.orange)
+                    Text(shareText("Unsaved changes", "有未保存的修改")).foregroundStyle(.orange)
                 } else {
-                    Text(feedback).font(.caption)
+                    Text(feedback).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(shareText("Save sharing settings", "保存分享设置")) { save() }
-                    .buttonStyle(.borderedProminent)
+                if !store.saved.bucket.isEmpty {
+                    Button(shareText("Remove…", "移除…"), role: .destructive) { confirmRemove = true }
+                }
+                Button(shareText("Save", "保存")) { save() }.buttonStyle(.borderedProminent).disabled(!hasChanges)
             }
+        } header: {
+            Text(shareText("Link sharing", "链接分享"))
+        } footer: {
+            Text(shareText("Uploads only files you confirm, to your own S3 or R2 bucket. Keep the bucket private.",
+                           "只上传你确认的文件，存到你自己的 S3 或 R2 存储桶。请保持存储桶私有。"))
+                .font(.system(size: 11.5)).foregroundStyle(.secondary)
         }
         .onChange(of: draft.account) { access = ""; secret = ""; feedback = "" }
         .onChange(of: [draft.worker, access, secret]) { feedback = "" }

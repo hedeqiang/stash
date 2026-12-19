@@ -153,21 +153,23 @@ struct DiagnosticsView: View {
     @DiagnosticState private var report = DiagnosticTotals()
 
     var body: some View {
-        Section(L("Diagnostics", "诊断")) {
+        Section {
             Toggle(L("Count actions and crashes on this Mac", "在本机统计操作和崩溃次数"),
                    isOn: Binding(get: { store.enabled }, set: store.setEnabled))
-            Text(L("Only aggregate counts are kept. No automatic uploads. Turning this off clears the counters.",
-                   "只在本机保留汇总次数，不自动上传。关闭后清空计数。"))
-                .foregroundStyle(.secondary).font(.callout)
             if store.enabled {
-                HStack {
-                    Button(L("Review report…", "查看报告…")) {
+                LabeledContent(L("Counts", "计数")) {
+                    Button(L("Review…", "查看…")) {
                         report = store.totals
                         preview = true
                     }
-                    Button(L("Reset counts", "清空计数"), action: store.clear)
+                    Button(L("Reset", "清空"), action: store.clear)
                 }
             }
+        } header: {
+            Text(L("Diagnostics", "诊断"))
+        } footer: {
+            Text(L("Totals only, never uploaded. Turning this off clears them.", "只记汇总次数，不会上传。关闭即清空。"))
+                .font(.system(size: 11.5)).foregroundStyle(.secondary)
         }
         .sheet(isPresented: $preview) {
             DiagnosticPreview(report: report)
@@ -186,8 +188,8 @@ private struct DiagnosticPreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(L("Local diagnostic totals", "本机诊断汇总")).font(.title2.bold())
-            Text(L("Launches, screenshots, recordings, translations, paste attempts and crash counts. MetricKit reports may arrive late or be unavailable.",
-                   "仅含启动、截图、录屏、翻译、尝试粘贴和崩溃次数。系统崩溃报告可能延迟送达或不可用。"))
+            Text(L("Counts of launches, captures, recordings, translations, pastes and crashes.",
+                   "启动、截图、录屏、翻译、粘贴和崩溃的次数。"))
                 .fixedSize(horizontal: false, vertical: true)
             if let data = try? report.data() {
                 Text(String(decoding: data, as: UTF8.self))

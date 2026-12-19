@@ -463,13 +463,17 @@ struct WebActions: View {
 struct WebPreviewSettings: View {
     @ObservedObject var previews: LinkPreviews
     var body: some View {
-        Section(L("Link previews", "链接预览")) {
-            Toggle(L("Automatically load web previews", "自动联网加载网页预览"),
+        Section {
+            Toggle(L("Load link previews from the web", "联网加载链接预览"),
                    isOn: Binding(get: { previews.automatic }, set: previews.setAutomatic))
-            Text(L("Off by default. Cards use local titles. When on, visible HTTPS links may contact websites and image hosts. Links with queries or fragments still require a click. Previews stay in memory only.",
-                   "默认使用本地标题。开启后，显示 HTTPS 链接时会访问网页和图片来源。含查询参数或片段的链接仍需手动加载。预览仅保留在内存中。"))
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Button(L("Clear web previews", "清除网页预览")) { previews.clear() }
+            LabeledContent(L("Loaded previews", "已加载的预览")) {
+                Button(L("Clear", "清除")) { previews.clear() }
+            }
+        } header: {
+            Text(L("Link previews", "链接预览"))
+        } footer: {
+            Text(L("Fetches each page’s cover and icon. Kept in memory only.", "获取网页封面和图标，只保存在内存中。"))
+                .font(.system(size: 11.5)).foregroundStyle(.secondary)
         }
     }
 }

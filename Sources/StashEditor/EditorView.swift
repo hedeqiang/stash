@@ -626,8 +626,8 @@ private struct Inspector: View {
                 }
             }.frame(height: 19)
             if layers.isEmpty {
-                Text(L("Drag to annotate or choose a tool and press Return. Try X then Return to redact. Press ⌘/ for shortcuts.",
-                       "拖动添加标注，或选择工具后按回车。按 X 再按回车添加遮盖，按 ⌘/ 查看快捷键。"))
+                Text(L("Drag to annotate. ⌘/ shows shortcuts.",
+                       "拖动即可标注，⌘/ 查看快捷键。"))
                     .foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(spacing: 0) {

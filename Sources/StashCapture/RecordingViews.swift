@@ -324,8 +324,8 @@ private struct RecordingQualityView: View {
                 Divider()
                 Text(local("\(quality.outputFrames) frames written, including \(quality.refresh.written) extra overlay updates. \(quality.compositedFrames) frames contain overlays.",
                            "共写入 \(quality.outputFrames) 帧，其中额外刷新叠层 \(quality.refresh.written) 帧。含叠层画面共 \(quality.compositedFrames) 帧。"))
-                Text(local("Input loss counts complete screen frames that could not be written. A gap can mean an unchanged screen or a missed capture. These local statistics cannot distinguish the two.",
-                           "输入损耗仅统计收到却未写入的完整屏幕帧。输入间隔可能来自画面静止或采集遗漏，本机统计无法区分两者。"))
+                Text(local("A gap can mean a still screen or a missed frame.",
+                           "输入间隔可能是画面静止，也可能是漏帧。"))
                     .foregroundStyle(.secondary)
             }.font(.callout).padding(16).frame(maxWidth: .infinity, alignment: .leading)
         }.background(.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
