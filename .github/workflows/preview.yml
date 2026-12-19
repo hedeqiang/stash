@@ -53,7 +53,7 @@ jobs:
           PREVIEW_P12_B64: ${{ secrets.PREVIEW_P12_B64 }}
           PREVIEW_P12_PASSWORD: ${{ secrets.PREVIEW_P12_PASSWORD }}
         run: Scripts/preview-release.sh sign "$PREVIEW_TAG"
-      - name: Check certificate, architectures, Cask and ZIP contents
+      - name: Check certificate, architectures, Cask, ZIP and disk images
         run: Scripts/preview-release.sh verify "$PREVIEW_TAG"
       - name: Publish a prerelease for the tested commit
         if: inputs.publish
@@ -63,4 +63,5 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           gh release create "$PREVIEW_TAG" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "Stash ${PREVIEW_TAG#v} · 自签预览版" --notes-file Docs/PREVIEW.md \
+            "dist/Stash-${PREVIEW_TAG#v}-apple-silicon.dmg" "dist/Stash-${PREVIEW_TAG#v}-intel.dmg" dist/SHA256SUMS-dmg \
             "dist/Stash-${PREVIEW_TAG#v}.zip" dist/SHA256SUMS dist/stash.rb Resources/PreviewSigning.pem

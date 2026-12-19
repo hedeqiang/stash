@@ -10,12 +10,18 @@ Scripts/release.sh preflight "$tag"
 version=${tag#v}
 app=dist/Stash.app
 archive="Stash-$version.zip"
+# Disk images to install by hand, one per chip. The ZIP and SHA256SUMS stay exactly as before:
+# in-app updates since beta.12 and the Homebrew tap read them and expect one line.
+images=("Stash-$version-apple-silicon.dmg:arm64" "Stash-$version-intel.dmg:x86_64")
 pin=Resources/PreviewSigning.pem
 stable_id=com.hedeqiang.stash
 scratch=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stash-preview.XXXXXXXX")
 chain="$scratch/preview.keychain-db"
 cleanup() {
     if [[ -f "$chain" ]]; then security delete-keychain "$chain"; fi
+    for mount in "$scratch/arm64" "$scratch/x86_64"; do
+        if [[ -d "$mount/Stash.app" ]]; then hdiutil detach "$mount" -force -quiet || true; fi
+    done
     rm -rf "$scratch"
 }
 trap cleanup EXIT
@@ -24,6 +30,9 @@ fp=$(shasum -a 256 "$scratch/pin.der" | cut -d ' ' -f 1)
 
 verify() {
     local bundle=$1
+    shift
+    local archs=(arm64 x86_64)
+    if [[ $# -gt 0 ]]; then archs=("$@"); fi
     codesign --verify --deep --strict --verbose=2 "$bundle"
     codesign -d --extract-certificates="$scratch/cert" "$bundle"
     cmp "$scratch/cert0" "$scratch/pin.der" || fail 'Signing certificate mismatch.'
@@ -34,7 +43,8 @@ verify() {
             fail 'Signed preview version does not match its tag.' ;;
     esac
     [[ $(plutil -extract CFBundleIdentifier raw -o - "$bundle/Contents/Info.plist") == "$stable_id" ]] || fail 'Unexpected app identifier'
-    for arch in arm64 x86_64; do lipo "$bundle/Contents/MacOS/Stash" -verify_arch "$arch"; done
+    for arch in "${archs[@]}"; do lipo "$bundle/Contents/MacOS/Stash" -verify_arch "$arch"; done
+    [[ $(lipo -archs "$bundle/Contents/MacOS/Stash" | wc -w | tr -d ' ') == "${#archs[@]}" ]] || fail 'Unexpected architectures'
 }
 
 case "$action" in
@@ -78,6 +88,10 @@ case "$action" in
         ditto -c -k --keepParent "$app" "dist/$archive"
         (cd dist && shasum -a 256 "$archive" > SHA256SUMS)
         Scripts/release.sh cask "$tag" "$(cut -d ' ' -f 1 dist/SHA256SUMS)" > dist/stash.rb
+        for image in "${images[@]}"; do
+            Scripts/dmg.sh "$app" "${image#*:}" "dist/${image%%:*}" "$identity"
+        done
+        (cd dist && shasum -a 256 "${images[@]%%:*}" > SHA256SUMS-dmg)
         ;;
     verify)
         expected=$(shasum -a 256 "dist/$archive" | cut -d ' ' -f 1)
@@ -88,7 +102,16 @@ case "$action" in
         ruby -c dist/stash.rb
         ditto -x -k "dist/$archive" "$scratch/unpacked"
         verify "$scratch/unpacked/Stash.app"
-        echo "Verified archive and preview signing certificate SHA-256 $fp"
+        (cd dist && shasum -a 256 -c SHA256SUMS-dmg)
+        [[ $(wc -l < dist/SHA256SUMS-dmg | tr -d ' ') == "${#images[@]}" ]] || fail 'Unexpected disk image checksums.'
+        for image in "${images[@]}"; do
+            mount="$scratch/${image#*:}"
+            mkdir -p "$mount"
+            hdiutil attach "dist/${image%%:*}" -readonly -nobrowse -noautoopen -mountpoint "$mount" -quiet
+            verify "$mount/Stash.app" "${image#*:}"
+            hdiutil detach "$mount" -quiet
+        done
+        echo "Verified archive, disk images and preview signing certificate SHA-256 $fp"
         ;;
     *) fail 'Usage: Scripts/preview-release.sh {preflight|sign|verify} vX.Y.Z-beta.N' ;;
 esac

@@ -16,7 +16,7 @@ brew tap hedeqiang/tap
 brew install --cask hedeqiang/tap/stash
 ```
 
-也可从 [GitHub Releases](https://github.com/hedeqiang/stash/releases) 下载 ZIP，解压后将 Stash.app 移入「应用程序」。测试版使用项目自签证书，未经 Apple 公证，不支持 iCloud 同步。首次启动可能被 macOS 拦截，请核对来源和校验和后参考 [Apple 的安全说明](https://support.apple.com/zh-cn/102445)。
+也可从 [GitHub Releases](https://github.com/hedeqiang/stash/releases) 下载安装包：Apple 芯片的 Mac 选 `-apple-silicon.dmg`，Intel Mac 选 `-intel.dmg`。双击打开后把 Stash 拖进「应用程序」即可，不用解压。不确定芯片类型时，可在苹果菜单 >「关于本机」中查看。测试版使用项目自签证书，未经 Apple 公证，不支持 iCloud 同步。首次启动可能被 macOS 拦截，请核对来源和校验和后参考 [Apple 的安全说明](https://support.apple.com/zh-cn/102445)。
 
 ## 使用
 
