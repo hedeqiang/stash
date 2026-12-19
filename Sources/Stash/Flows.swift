@@ -17,13 +17,6 @@ extension App {
             guard let self, let action = Action(rawValue: mode.rawValue), !self.shortcuts.conflicts.contains(action) else { return nil }
             return self.shortcuts.bindings[action]?.label
         }
-        translation.onTranslateScreen = { [weak self] in self?.performAction(.translate) }
-        translation.shortcutLabels = { [weak self] in
-            [Action.selection, .translate, .input].map { action in
-                guard let self, !self.shortcuts.conflicts.contains(action) else { return "" }
-                return self.shortcuts.bindings[action]?.label ?? ""
-            }
-        }
         cloud.share.onOpenSettings = { [weak self] in self?.showSettings(.cloud) }
         cloud.share.onCopy = { [weak self] link in
             guard let self else { return }

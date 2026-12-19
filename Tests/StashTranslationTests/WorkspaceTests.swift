@@ -370,18 +370,12 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     #expect(!service.isLocal)
 }
 
-@MainActor @Test func comparisonExpandsWithoutCoveringTheModeBar() {
+@MainActor @Test func comparisonExpandsTheCard() {
     let screen = NSRect(x: -1280, y: -500, width: 1280, height: 700)
     let compact = TranslationController.panelSize(on: screen, comparing: false)
     #expect(compact == NSSize(width: 562, height: 222))
     let expanded = TranslationController.panelSize(on: screen, comparing: true)
     #expect(expanded.height > compact.height)
-    let panel = NSRect(origin: screen.origin, size: expanded)
-    let size = NSSize(width: 269, height: 48)
-    let origin = TranslationController.modeBarOrigin(frame: panel, size: size, on: screen)
-    let bar = NSRect(origin: origin, size: size)
-    #expect(screen.contains(bar))
-    #expect(!panel.intersects(bar))
 }
 
 @MainActor @Test func longTranslationsKeepTheEdgeNearestTheSelectionOnScreen() {
@@ -658,8 +652,6 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     let menu = EngineMenuState(workspace)
     try await capture(TranslationEngineMenu(menu: menu, choose: { _ in }, manage: {}),
                       size: CGSize(width: 314, height: menu.rows.count * 41 + 53), name: "TranslationEngines")
-    let modes = TranslationModeBar(mode: .selection, shortcuts: ["⌥D", "⇧⌘T", "⌥⌘T"], switchMode: { _ in }, manage: {})
-    try await capture(modes, size: NSHostingView(rootView: modes).fittingSize, name: "TranslationModes")
     prefs.options.approvedDestinations = nil
     workspace.choose("sample")
     try #require(workspace.consent != nil)
@@ -716,7 +708,6 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
         try await render(workspace, name: "TranslationCompareZh")
         try await render(shot, name: "TranslationScreenshotZh")
         try await render(fallback, name: "TranslationFallbackZh")
-        try await capture(modes, size: NSHostingView(rootView: modes).fittingSize, name: "TranslationModesZh")
     }
 }
 

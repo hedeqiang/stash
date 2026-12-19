@@ -643,56 +643,6 @@ enum TranslationMode: Int, CaseIterable {
         case .input: localized("Type to translate", "输入翻译")
         }
     }
-    var symbol: String { ["textformat", "viewfinder", "keyboard"][rawValue] }
-}
-
-struct TranslationModeBar: View {
-    let mode: TranslationMode
-    let shortcuts: [String]
-    let switchMode: (TranslationMode) -> Void
-    let manage: (() -> Void)?
-    private typealias Style = TranslationStyle
-
-    var body: some View {
-        HStack(spacing: 3) {
-            ForEach(TranslationMode.allCases, id: \.rawValue) { item in
-                Button { switchMode(item) } label: {
-                    Group {
-                        if item == .selection { Text("T").font(.system(size: 16, weight: .medium)) }
-                        else { Image(systemName: item.symbol).font(.system(size: 13)) }
-                    }
-                    .frame(width: 36, height: 36)
-                    .foregroundStyle(item == mode ? Color.white : Style.label)
-                    .background(item == mode ? Style.prominent : Color.clear, in: RoundedRectangle(cornerRadius: 9))
-                    .contentShape(Rectangle())
-                }.modifier(TranslationHover())
-                    .help(shortcut(item).isEmpty ? item.title : "\(item.title) (\(shortcut(item)))")
-                    .accessibilityLabel(item.title)
-                    .accessibilityAddTraits(item == mode ? .isSelected : [])
-            }
-            HStack(spacing: 5) {
-                Text(mode.title)
-                Text(shortcut(mode)).foregroundStyle(Style.muted)
-            }.lineLimit(1).font(.system(size: 12)).padding(.horizontal, 9)
-            if let manage {
-                Style.border.frame(width: 1, height: 22)
-                Button(action: manage) {
-                    Image(systemName: "slider.horizontal.3").font(.system(size: 13))
-                        .frame(width: 36, height: 36).contentShape(Rectangle())
-                }.modifier(TranslationHover()).help(localized("Manage services…", "管理服务…"))
-                    .accessibilityLabel(localized("Manage services", "管理服务"))
-            }
-        }
-        .padding(6).buttonStyle(.plain).foregroundStyle(Style.label)
-        .background(Style.base, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Style.border))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(localized("Translate from", "翻译来源"))
-    }
-
-    private func shortcut(_ item: TranslationMode) -> String {
-        shortcuts.indices.contains(item.rawValue) ? shortcuts[item.rawValue] : ""
-    }
 }
 
 /// Display unavailable services without adding them to the keyboard shortcut order.

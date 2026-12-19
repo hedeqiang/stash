@@ -43,15 +43,12 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     public var onCopy: (String) -> Void = { _ in }
     public var onManageServices: (() -> Void)?
     public var onRequestAccessibility: (() -> Void)?
-    public var onTranslateScreen: (() -> Void)?
-    public var shortcutLabels: () -> [String] = { ["⌥D", "⇧⌘T", "⌥⌘T"] }
     public func settingsView(editsChanged: @escaping (Bool) -> Void) -> some View {
         TranslationSettings(preferences: preferences, editsChanged: editsChanged)
     }
 
     private let preferences: TranslationPreferences
     private var panel: TranslationPanel?
-    private var modeBar: NSPanel?
     private var enginePopup: NSPanel?
     private var engineMenu: EngineMenuState?
     private var dismissalMonitor: Any?
@@ -174,7 +171,6 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         panel.growsUpwards = panel.frame.minY > pointer.y
         self.panel = panel
         panel.makeKeyAndOrderFront(nil)
-        showModes(workspace.mode, on: frame, target: target)
         watchOutside(ignoring: target)
         if !text.isEmpty { workspace.request() }
     }
@@ -216,7 +212,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     /// The card, its popups and sheets, and the menus it opens all count as inside.
     private func owns(_ window: NSWindow?) -> Bool {
         guard let window, let panel else { return false }
-        if window === panel || window === modeBar || window === enginePopup || window.sheetParent === panel ||
+        if window === panel || window === enginePopup || window.sheetParent === panel ||
             panel.childWindows?.contains(where: { $0 === window }) == true { return true }
         return String(describing: type(of: window)).contains("Menu")
     }
@@ -240,7 +236,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     }
 
     /// Keep the edge closest to the selection fixed as a translation streams in.
-    /// Leave room for the document and the mode bar even on a small display.
+    /// Leave room for the document even on a small display.
     static func resizedFrame(_ frame: NSRect, on screen: NSRect, upwards: Bool,
                              comparing: Bool, idealHeight: CGFloat) -> NSRect {
         var size = panelSize(on: screen, comparing: comparing)
@@ -261,24 +257,6 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         resizing = true
         panel.setFrame(frame, display: true)
         resizing = false
-        placeModeBar()
-    }
-
-    /// The mode bar sits just below the card, or above it when the screen has no room.
-    static func modeBarOrigin(frame: NSRect, size: NSSize, on screen: NSRect) -> NSPoint {
-        let gap: CGFloat = 8
-        let x = min(screen.maxX - size.width, max(screen.minX, frame.midX - size.width / 2))
-        let below = frame.minY - gap - size.height
-        if below >= screen.minY { return NSPoint(x: x, y: below) }
-        let above = frame.maxY + gap
-        if above + size.height <= screen.maxY { return NSPoint(x: x, y: above) }
-        return NSPoint(x: x, y: max(screen.minY, min(screen.maxY - size.height, below)))
-    }
-
-    private func placeModeBar() {
-        guard let panel, let bar = modeBar, let screen = panel.screen?.visibleFrame else { return }
-        let origin = Self.modeBarOrigin(frame: panel.frame, size: bar.frame.size, on: screen)
-        if origin != bar.frame.origin { bar.setFrameOrigin(origin) }
     }
 
     public func windowDidMove(_ notification: Notification) {
@@ -287,38 +265,6 @@ public final class TranslationController: NSObject, NSWindowDelegate {
             // After a drag, let a streamed translation grow toward the side with more room.
             panel.growsUpwards = screen.maxY - panel.frame.maxY > panel.frame.minY - screen.minY
         }
-        placeModeBar()
-    }
-
-    public func windowDidResize(_ notification: Notification) {
-        guard notification.object as? NSWindow === panel else { return }
-        placeModeBar()
-    }
-
-    private func showModes(_ mode: TranslationMode, on screen: NSRect, target: NSRunningApplication?) {
-        let view = TranslationModeBar(mode: mode, shortcuts: shortcutLabels(), switchMode: { [weak self] next in
-            guard let self else { return }
-            guard next != mode else {
-                // Try a failed selection again. Otherwise return to the open card as it is.
-                if mode == .selection, self.workspace?.isSelection == false { self.translateSelection() }
-                else { self.panel?.makeKeyAndOrderFront(nil) }
-                return
-            }
-            switch next {
-            case .selection: self.close(); self.translateSelection()
-            case .screenshot:
-                guard let start = self.onTranslateScreen else { return }
-                self.close()
-                start()
-            case .input: self.open(target: target)
-            }
-        }, manage: manage)
-        let bar = auxiliary(view)
-        bar.setFrameOrigin(Self.modeBarOrigin(frame: panel?.frame ?? .zero, size: bar.frame.size, on: screen))
-        modeBar = bar
-        // A child window follows the card when it is dragged and closes with it.
-        panel?.addChildWindow(bar, ordered: .above)
-        bar.orderFront(nil)
     }
 
     private func auxiliary<Content: View>(_ content: Content, size: NSSize? = nil) -> NSPanel {
@@ -453,11 +399,6 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         requests.invalidate()
         stopWatchingOutside()
         dismissEngines()
-        if let bar = modeBar {
-            current.removeChildWindow(bar)
-            bar.close()
-        }
-        modeBar = nil
         workspace?.reset()
         workspace = nil
         panel = nil
