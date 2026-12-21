@@ -62,6 +62,6 @@ jobs:
         run: |
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           gh release create "$PREVIEW_TAG" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Stash ${PREVIEW_TAG#v} · 自签预览版" --notes-file Docs/PREVIEW.md \
+            --title "Stash ${PREVIEW_TAG#v}" --notes-file Docs/PREVIEW.md \
             "dist/Stash-${PREVIEW_TAG#v}-apple-silicon.dmg" "dist/Stash-${PREVIEW_TAG#v}-intel.dmg" dist/SHA256SUMS-dmg \
             "dist/Stash-${PREVIEW_TAG#v}.zip" dist/SHA256SUMS dist/stash.rb Resources/PreviewSigning.pem
