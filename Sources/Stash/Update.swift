@@ -385,34 +385,39 @@ enum UpdateInstaller {
             // BSD tar's default path protections reject parent traversal and links to outside the directory.
             try run("/usr/bin/tar", ["-xkf", archive.path, "--no-same-owner", "-C", folder.path, "Stash.app"])
             let candidate = folder.appendingPathComponent("Stash.app")
-            guard try candidate.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
-                throw UpdateIssue.invalidApplication
-            }
-            var code: SecStaticCode?
-            let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode)
-            let requirement = try requirement(trust)
-            guard SecStaticCodeCreateWithPath(candidate as CFURL, [], &code) == errSecSuccess, let code,
-                  SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess,
-                  let bundle = Bundle(url: candidate), bundle.bundleIdentifier == identifier
-            else { throw UpdateIssue.invalidApplication }
-            let shortVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-            switch trust {
-            case .developer:
-                guard shortVersion == version else { throw UpdateIssue.invalidApplication }
-                try run("/usr/sbin/spctl", ["--assess", "--type", "execute", candidate.path])
-            case .preview:
-                // Previews are not notarized, so Gatekeeper assessment cannot pass. The pinned
-                // leaf certificate and the sealed marker stand in for it.
-                let marker = try? String(contentsOf: candidate.appendingPathComponent("Contents/Resources/PreviewVersion.txt"),
-                                         encoding: .utf8)
-                guard previewMarker(marker, shortVersion: shortVersion, matches: version) else {
-                    throw UpdateIssue.invalidApplication
-                }
-            }
+            try validate(candidate, version: version, trust: trust)
             return candidate
         } catch {
             try? files.removeItem(at: folder)
             throw error
+        }
+    }
+
+    // Recheck the staged bundle after the user has had time to finish other work.
+    static func validate(_ candidate: URL, version: String, trust: UpdateTrust) throws {
+        guard try candidate.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+            throw UpdateIssue.invalidApplication
+        }
+        var code: SecStaticCode?
+        let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode)
+        let requirement = try requirement(trust)
+        guard SecStaticCodeCreateWithPath(candidate as CFURL, [], &code) == errSecSuccess, let code,
+              SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess,
+              let bundle = Bundle(url: candidate), bundle.bundleIdentifier == identifier
+        else { throw UpdateIssue.invalidApplication }
+        let shortVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        switch trust {
+        case .developer:
+            guard shortVersion == version else { throw UpdateIssue.invalidApplication }
+            try run("/usr/sbin/spctl", ["--assess", "--type", "execute", candidate.path])
+        case .preview:
+            // Previews are not notarized, so Gatekeeper assessment cannot pass. The pinned
+            // leaf certificate and the sealed marker stand in for it.
+            let marker = try? String(contentsOf: candidate.appendingPathComponent("Contents/Resources/PreviewVersion.txt"),
+                                     encoding: .utf8)
+            guard previewMarker(marker, shortVersion: shortVersion, matches: version) else {
+                throw UpdateIssue.invalidApplication
+            }
         }
     }
 
@@ -533,230 +538,207 @@ enum UpdateProgressText {
     }
 }
 
+/// The Settings row and both menus share the same task, even if Settings closes.
 @MainActor
-final class UpdateProgress: ObservableObject {
-    @Published var title = ""
-    @Published var fraction: Double?
-    var downloading = false
+final class Updater: ObservableObject {
+    static let shared = Updater()
 
-    func downloaded(_ received: Int64, of total: Int64) {
-        guard downloading, total > 0 else { return }
-        title = UpdateProgressText.downloading(received, of: total)
-        fraction = Double(min(received, total)) / Double(total)
-    }
-}
+    enum Phase {
+        case idle, checking, current(String), noStable
+        case available(UpdateRelease, UpdateTrust)
+        case manual(UpdateRelease, String)
+        case downloading(Int64, Int64), verifying
+        case ready(UpdateRelease, UpdateTrust, URL), installing
+        case failed(String, URL?), reveal(String, URL)
 
-struct UpdateProgressView: View {
-    @ObservedObject var progress: UpdateProgress
-    let cancel: () -> Void
-
-    var body: some View {
-        // Same card as the update notice, so checking, downloading and installing read as one flow.
-        HStack(alignment: .center, spacing: 12) {
-            StashBadge(size: 40).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 8) {
-                Text(progress.title).font(Ink.bodyFont.weight(.semibold)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                Group {
-                    if let fraction = progress.fraction {
-                        ProgressView(value: fraction)
-                    } else {
-                        ProgressView().progressViewStyle(.linear)
-                    }
-                }.tint(Ink.accent).accessibilityLabel(progress.title)
-            }
-            Button(L("Cancel", "取消"), action: cancel).keyboardShortcut(.cancelAction)
-        }.padding(16).frame(width: 420).background(Ink.card)
-    }
-}
-
-struct UpdateNoticeView: View {
-    let title: String
-    let detail: String
-    let primary: String
-    let install: () -> Void
-    let later: () -> Void
-    let skip: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
-                StashBadge(size: 40).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(Ink.bodyFont.weight(.semibold))
-                    Text(detail).font(Ink.detailFont).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            HStack {
-                Button(L("Skip this version", "跳过此版本"), action: skip)
-                Spacer()
-                Button(L("Later", "稍后"), action: later).keyboardShortcut(.cancelAction)
-                Button(primary, action: install).keyboardShortcut(.defaultAction).buttonStyle(Primary(height: 24))
-            }
-        }.padding(16).frame(width: 420).background(Ink.card)
-            .accessibilityElement(children: .contain).accessibilityLabel(title)
-    }
-}
-
-/// General settings rows: automatic checks, the last successful check and the manual entry.
-struct UpdateSettingsRows: View {
-    @AppStorage(UpdateSettings.automaticKey) private var automatic = true
-    @AppStorage(UpdateSettings.lastCheckedKey) private var lastChecked = 0.0
-
-    var body: some View {
-        Toggle(L("Check for updates automatically", "自动检查更新"), isOn: $automatic)
-            .onChange(of: automatic) { _, enabled in if enabled { Updater.checkAutomatically() } }
-        LabeledContent(L("Last checked", "上次检查")) {
-            HStack(spacing: 12) {
-                Text(lastChecked > 0 ? Date(timeIntervalSince1970: lastChecked).formatted(date: .abbreviated, time: .shortened)
-                                     : L("Never", "从未检查")).foregroundStyle(Ink.muted)
-                Button(L("Check now", "立即检查")) { Updater.check() }
+        var menuTitle: String? {
+            switch self {
+            case .available(let release, _), .manual(let release, _):
+                L("Stash \(release.version) available", "发现新版本 \(release.version)")
+            case .downloading: L("Downloading update…", "正在下载更新…")
+            case .verifying: L("Verifying update…", "正在验证更新…")
+            case .ready: L("Update ready to install", "更新已就绪")
+            case .installing: L("Restarting Stash…", "正在重启 Stash…")
+            case .reveal: L("Finish installing Stash", "完成 Stash 安装")
+            default: nil
             }
         }
     }
-}
 
-/// The automatic update notice. Esc chooses Later even without a focused button.
-final class NoticePanel: FloatingPanel {
-    var onCancel: (() -> Void)?
-    override func cancelOperation(_ sender: Any?) { onCancel?() }
-}
+    @Published private(set) var phase = Phase.idle
+    private(set) var task: Task<Void, Never>?
+    private var backgroundCheck = false
+    private var timer: Timer?
+    // Reject delayed callbacks from a cancelled transfer or superseded daily lookup.
+    private var operationID: UUID?
+    private let settings: UpdateSettings
+    private let makeSession: () -> URLSession
 
-@MainActor
-enum Updater {
-    private static var checkTask: Task<Void, Never>?
-    private static var automaticTask: Task<Void, Never>?
-    private static var automaticGeneration: UUID?
-    private static var progressPanel: NSPanel?
-    private static let progress = UpdateProgress()
-    private static var notice: NSPanel?
-    private static var pendingNotice: UpdatePlan?
-    private static var noticeRetry: Task<Void, Never>?
-    private static var noticeTimeout: Task<Void, Never>?
-    /// An untouched notice hides itself, like "Later". It shows again on a later daily check.
-    static let noticeLifetime: Duration = .seconds(15)
-    private static var timer: Timer?
-    private static let settings = UpdateSettings(defaults: .standard)
+    init(defaults: UserDefaults = .standard, makeSession: @escaping () -> URLSession = { UpdateClient().session() }) {
+        settings = UpdateSettings(defaults: defaults)
+        self.makeSession = makeSession
+    }
 
-    /// Start automatic checks: shortly after launch, then hourly ticks that check at most once a day.
-    static func scheduleAutomaticChecks() {
+    func scheduleAutomaticChecks() {
         guard timer == nil else { return }
-        let timer = Timer(timeInterval: 60 * 60, repeats: true) { _ in
-            Task { @MainActor in Updater.checkAutomatically() }
+        let timer = Timer(timeInterval: 3600, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.check(automatic: true) }
         }
-        timer.tolerance = 10 * 60
+        timer.tolerance = 600
+        timer.fireDate = Date(timeIntervalSinceNow: 30)
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-        Task {
-            try? await Task.sleep(for: .seconds(30))
-            checkAutomatically()
-        }
     }
 
-    /// Quiet when up to date or offline. Only a successful check counts toward the daily limit.
-    static func checkAutomatically() {
-        guard settings.isDue(), checkTask == nil, automaticTask == nil, notice == nil, pendingNotice == nil else { return }
-        let generation = UUID()
-        automaticGeneration = generation
-        automaticTask = Task {
-            let session = UpdateClient().session()
-            defer {
-                session.invalidateAndCancel()
-                if automaticGeneration == generation { automaticTask = nil }
+    func check(automatic: Bool = false) {
+        guard task == nil else {
+            // An explicit check can adopt an in-flight daily lookup without a second request.
+            if !automatic && backgroundCheck {
+                backgroundCheck = false
+                phase = .checking
             }
-            guard let plan = try? await UpdatePlan.resolve(in: session), !Task.isCancelled else { return }
-            settings.lastChecked = .now
-            if settings.shouldAnnounce(plan) {
-                pendingNotice = plan
-                showNoticeWhenIdle()
-            }
-        }
-    }
-
-    static func check() {
-        guard checkTask == nil else { progressPanel?.makeKeyAndOrderFront(nil); return }
-        automaticTask?.cancel()
-        automaticTask = nil
-        automaticGeneration = nil
-        dismissNotice()
-        checkTask = Task {
-            let session = UpdateClient().session()
-            defer {
-                session.invalidateAndCancel()
-                closeProgress()
-                checkTask = nil
-            }
-            showProgress(L("Checking GitHub…", "正在检查 GitHub…"))
-            let plan: UpdatePlan
-            do {
-                plan = try await UpdatePlan.resolve(in: session)
-                try Task.checkCancellation()
-            } catch {
-                hideProgress()
-                if !Task.isCancelled { alert(L("Could not check GitHub. Try again later.", "无法检查 GitHub 更新，请稍后重试。")) }
-                return
-            }
-            settings.lastChecked = .now
-            hideProgress()
-            switch plan {
-            case .current(let installed):
-                alert(L("Stash \(installed) is up to date.", "Stash \(installed) 已是最新版本。"))
-            case .noStable:
-                alert(L("No stable release is available yet.", "目前还没有稳定版。"))
-            case .manual(let release, let reason):
-                if alert(L("Stash \(release.version) is available.", "Stash \(release.version) 已发布。"), detail: reason,
-                         accept: L("Open release page", "打开发布页")) {
-                    NSWorkspace.shared.open(release.page)
-                }
-            case .install(let release, let trust):
-                let installed = UpdateVersion.display
-                let title = L("Update Stash \(installed) to \(release.version)?", "将 Stash \(installed) 更新至 \(release.version)？")
-                guard alert(title, detail: L("Save your work and finish recording first. Stash will verify the download and restart.",
-                                             "请先保存工作并结束录制。Stash 会验证下载的应用并重启。"),
-                            accept: L("Download and restart", "下载并重启")) else { return }
-                await perform(release, trust: trust, in: session)
-            }
-        }
-    }
-
-    private static func perform(_ release: UpdateRelease, trust: UpdateTrust, in session: URLSession) async {
-        do {
-            showProgress(L("Downloading Stash \(release.version)…", "正在下载 Stash \(release.version)…"), fraction: 0)
-            let archive = try await UpdateClient.download(release, preview: trust.isPreview, in: session) { received, total in
-                Task { @MainActor in Updater.progress.downloaded(received, of: total) }
-            }
-            defer { try? FileManager.default.removeItem(at: archive) }
-            try Task.checkCancellation()
-            showProgress(L("Verifying the download…", "正在验证下载内容…"))
-            let candidate = try await Task.detached(priority: .userInitiated) {
-                try UpdateInstaller.prepare(archive: archive, version: release.version, trust: trust)
-            }.value
-            hideProgress()
-            if Task.isCancelled {
-                try? FileManager.default.removeItem(at: candidate.deletingLastPathComponent())
-                return
-            }
-            settings.skipped = nil
-            await install(candidate)
-        } catch {
-            hideProgress()
-            guard !Task.isCancelled else { return }
-            offerRelease(L("The update could not be downloaded or verified. Your installation is unchanged.",
-                           "无法下载或验证更新，已保留当前版本。"), url: release.page)
-        }
-    }
-
-    private static func install(_ candidate: URL) async {
-        // Recheck after the download. A cancelled quit after swapping would
-        // leave two copies running, each monitoring the same pasteboard.
-        guard let app = NSApp.delegate as? App, app.canEndSession(forUpdate: true) else {
-            try? FileManager.default.removeItem(at: candidate.deletingLastPathComponent())
             return
         }
+        switch phase {
+        case .ready, .installing, .reveal: return
+        default: break
+        }
+        if automatic && !settings.isDue() { return }
+        let id = UUID()
+        operationID = id
+        backgroundCheck = automatic
+        if !automatic { phase = .checking }
+        task = Task {
+            let session = makeSession()
+            defer {
+                session.invalidateAndCancel()
+                if operationID == id {
+                    operationID = nil
+                    task = nil
+                    backgroundCheck = false
+                }
+            }
+            do {
+                let plan = try await UpdatePlan.resolve(in: session)
+                try Task.checkCancellation()
+                receive(plan, automatic: backgroundCheck)
+            } catch {
+                if operationID == id && !backgroundCheck {
+                    phase = Task.isCancelled ? .idle : .failed(L("Could not check for updates.", "无法检查更新，请稍后重试。"), nil)
+                }
+            }
+        }
+    }
+
+    func receive(_ plan: UpdatePlan, automatic: Bool) {
+        settings.lastChecked = .now
+        if automatic && (!settings.automatic || !settings.shouldAnnounce(plan)) {
+            phase = .idle
+            return
+        }
+        switch plan {
+        case .current(let installed): phase = .current(installed)
+        case .noStable: phase = .noStable
+        case .manual(let release, let reason): phase = .manual(release, reason)
+        case .install(let release, let trust): phase = .available(release, trust)
+        }
+    }
+
+    func dismiss(skip: Bool) {
+        switch phase {
+        case .available(let release, _), .manual(let release, _):
+            if skip { settings.skipped = release.version }
+            if backgroundCheck { task?.cancel() }
+            phase = .idle
+        default: break
+        }
+    }
+
+    func cancel() {
+        switch phase {
+        case .checking, .downloading, .verifying: task?.cancel()
+        case .ready(_, _, let candidate):
+            try? FileManager.default.removeItem(at: candidate.deletingLastPathComponent())
+            phase = .idle
+        default: break
+        }
+    }
+
+    func download() {
+        guard case .available(let release, let trust) = phase else { return }
+        if backgroundCheck {
+            task?.cancel()
+            backgroundCheck = false
+        } else if task != nil { return }
+        let id = UUID()
+        operationID = id
+        phase = .downloading(0, 0)
+        task = Task {
+            let session = makeSession()
+            defer {
+                session.invalidateAndCancel()
+                task = nil
+                operationID = nil
+            }
+            do {
+                let archive = try await UpdateClient.download(release, preview: trust.isPreview, in: session) { [self] done, total in
+                    Task { @MainActor in
+                        guard self.operationID == id, case .downloading(let previous, _) = self.phase,
+                              done >= previous, total > 0 else { return }
+                        self.phase = .downloading(min(done, total), total)
+                    }
+                }
+                defer { try? FileManager.default.removeItem(at: archive) }
+                try Task.checkCancellation()
+                phase = .verifying
+                let candidate = try await Task.detached(priority: .userInitiated) {
+                    try UpdateInstaller.prepare(archive: archive, version: release.version, trust: trust)
+                }.value
+                if Task.isCancelled {
+                    try? FileManager.default.removeItem(at: candidate.deletingLastPathComponent())
+                    throw CancellationError()
+                }
+                settings.skipped = nil
+                phase = .ready(release, trust, candidate)
+            } catch {
+                phase = Task.isCancelled ? .available(release, trust)
+                    : .failed(L("Download or verification failed. Your installation is unchanged.",
+                                "下载或验证失败，已保留当前版本。"), release.page)
+            }
+        }
+    }
+
+    func install() {
+        guard task == nil, case .ready(let release, let trust, let candidate) = phase else { return }
+        phase = .installing
+        task = Task {
+            defer { task = nil }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try UpdateInstaller.validate(candidate, version: release.version, trust: trust)
+                }.value
+            } catch {
+                try? FileManager.default.removeItem(at: candidate.deletingLastPathComponent())
+                phase = .failed(L("Update verification failed. Download it again.", "更新验证失败，请重新下载。"), release.page)
+                return
+            }
+            // Never replace the running copy while a recording or unsaved edit prevents quitting.
+            guard let app = NSApp.delegate as? App, app.canEndSession(forUpdate: true) else {
+                phase = .ready(release, trust, candidate)
+                return
+            }
+            await restart(with: candidate)
+        }
+    }
+
+    private func restart(with candidate: URL) async {
         let current = Bundle.main.bundleURL
+        let manual = Phase.reveal(L("Quit Stash and drag the verified app into Applications.",
+                                    "请退出 Stash，将已验证的应用拖到“应用程序”中。"), candidate)
         guard current.lastPathComponent == "Stash.app",
               (try? current.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
               UpdateInstaller.swap(current, candidate) else {
-            reveal(candidate)
+            phase = manual
             return
         }
         let options = NSWorkspace.OpenConfiguration()
@@ -768,165 +750,129 @@ enum Updater {
             NSApp.terminate(nil)
         } catch {
             if UpdateInstaller.swap(current, candidate) {
-                reveal(candidate)
+                phase = manual
             } else {
-                alert(L("Could not restart Stash. The previous copy is in the folder shown.",
-                        "无法重启 Stash。原版本已保留在所示目录。"))
-                NSWorkspace.shared.activateFileViewerSelecting([candidate])
+                phase = .reveal(L("Restart failed. Show the previous copy in Finder.", "无法重启，请在访达中查看保留的原版本。"), candidate)
             }
         }
     }
+}
 
-    private static func reveal(_ candidate: URL) {
-        alert(L("Quit Stash, then drag the verified app from Finder into Applications.",
-                "请退出 Stash，然后将访达中已验证的应用拖到“应用程序”中。"))
-        NSWorkspace.shared.activateFileViewerSelecting([candidate])
+struct UpdateSettingsRows: View {
+    @AppStorage(UpdateSettings.automaticKey) private var automatic = true
+    @AppStorage(UpdateSettings.lastCheckedKey) private var lastChecked = 0.0
+    @ObservedObject var updater: Updater = .shared
+
+    var body: some View {
+        Toggle(L("Check for updates automatically", "自动检查更新"), isOn: $automatic)
+            .onChange(of: automatic) { _, enabled in if enabled { updater.check(automatic: true) } }
+        UpdateRow(phase: updater.phase, updater: updater, lastChecked: lastChecked)
     }
+}
 
-    // MARK: - Automatic notice
+struct UpdateRow: View {
+    let phase: Updater.Phase
+    let updater: Updater
+    var lastChecked = 0.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Wait until no capture interface is on screen, so the notice never interrupts or
-    /// appears in a screenshot or recording.
-    private static func showNoticeWhenIdle() {
-        guard let plan = pendingNotice, let release = plan.release, notice == nil else { return }
-        guard checkTask == nil else { pendingNotice = nil; return }
-        if let app = NSApp.delegate as? App, app.capture.isBusy {
-            guard noticeRetry == nil else { return }
-            noticeRetry = Task {
-                try? await Task.sleep(for: .seconds(30))
-                noticeRetry = nil
-                showNoticeWhenIdle()
-            }
-            return
-        }
-        let installed = UpdateVersion.display
-        var detail = L("You have \(installed).", "当前版本为 \(installed)。")
-        let primary: String
-        switch plan {
-        case .install:
-            detail += " " + L("Stash will verify the download and restart.", "Stash 会验证下载的应用并重启。")
-            primary = L("Install and restart", "安装并重启")
-        case .manual(_, let reason):
-            detail += " " + reason
-            primary = L("Open release page", "打开发布页")
-        case .current, .noStable:
-            pendingNotice = nil
-            return
-        }
-        let view = UpdateNoticeView(
-            title: L("Stash \(release.version) is available", "Stash \(release.version) 已发布"),
-            detail: detail, primary: primary,
-            install: { acceptNotice(plan) },
-            later: { dismissNotice() },
-            skip: {
-                settings.skipped = release.version
-                dismissNotice()
-            })
-        let host = NSHostingView(rootView: view)
-        let size = host.fittingSize
-        let panel = NoticePanel(view, size: size, radius: 14)
-        panel.onCancel = { dismissNotice() }
-        panel.sharingType = .none
-        // Stay on the Space where it appeared, above normal windows, instead of following every Space.
-        panel.collectionBehavior = [.fullScreenAuxiliary]
-        let frame = FloatingPanel.screen
-        panel.setFrameOrigin(CGPoint(x: frame.maxX - size.width - 16, y: frame.maxY - size.height - 16))
-        panel.orderFrontRegardless()
-        // Take the keyboard only when Stash is already in front. Otherwise a click makes it key, then Esc means Later.
-        if NSApp.isActive { panel.makeKey() }
-        notice = panel
-        noticeTimeout = Task {
-            // Keep it while the pointer rests on it.
-            repeat {
-                do { try await Task.sleep(for: noticeLifetime) } catch { return }
-            } while panel.frame.contains(NSEvent.mouseLocation)
-            if notice === panel { dismissNotice() }
-        }
-        NSAccessibility.post(element: panel, notification: .announcementRequested,
-                             userInfo: [.announcement: L("Stash \(release.version) is available", "Stash \(release.version) 已发布"),
-                                        .priority: NSAccessibilityPriorityLevel.medium.rawValue])
-    }
-
-    private static func acceptNotice(_ plan: UpdatePlan) {
-        dismissNotice()
-        switch plan {
-        case .install(let release, let trust):
-            guard checkTask == nil else { return }
-            checkTask = Task {
-                let session = UpdateClient().session()
-                defer {
-                    session.invalidateAndCancel()
-                    closeProgress()
-                    checkTask = nil
+    var body: some View {
+        HStack(spacing: 12) {
+            switch phase {
+            case .idle:
+                Text(L("Last checked", "上次检查"))
+                Spacer()
+                Text(lastChecked > 0 ? Date(timeIntervalSince1970: lastChecked).formatted(date: .abbreviated, time: .shortened)
+                                     : L("Never", "从未检查")).foregroundStyle(Ink.muted)
+                check
+            case .checking:
+                busy(L("Checking for updates…", "正在检查更新…"))
+                cancel
+            case .current(let installed):
+                Text(L("Stash \(installed) is up to date.", "Stash \(installed) 已是最新版本"))
+                Spacer()
+                check
+            case .noStable:
+                Text(L("No stable release available.", "目前还没有稳定版"))
+                Spacer()
+                check
+            case .available(let release, _):
+                Text(L("Stash \(release.version) available", "发现新版本 \(release.version)"))
+                Spacer()
+                options
+                Button(L("Download update", "下载更新")) { updater.download() }.buttonStyle(Primary(height: 30))
+            case .manual(let release, let reason):
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Stash \(release.version)")
+                    Text(reason).font(Ink.detailFont).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
                 }
-                await perform(release, trust: trust, in: session)
+                Spacer()
+                options
+                releasePage(release.page)
+            case .downloading(let done, let total):
+                let fraction = total > 0 ? Double(done) / Double(total) : 0
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text(total > 0 ? UpdateProgressText.downloading(done, of: total) : L("Downloading…", "正在下载…"))
+                        Spacer()
+                        Text(fraction, format: .percent.precision(.fractionLength(0))).foregroundStyle(Ink.muted)
+                    }.monospacedDigit()
+                    Capsule().fill(Ink.line)
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(Ink.accent)
+                                .scaleEffect(x: fraction, y: 1, anchor: .leading)
+                                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: fraction)
+                        }
+                        .frame(height: 5).accessibilityHidden(true)
+                }.accessibilityElement(children: .combine)
+                cancel
+            case .verifying:
+                busy(L("Verifying update…", "正在验证更新…"))
+                cancel
+            case .ready(let release, _, _):
+                Label(L("Stash \(release.version) verified", "Stash \(release.version) 已验证"), systemImage: "checkmark.circle")
+                Spacer()
+                Button(L("Discard", "移除下载")) { updater.cancel() }.fixedSize()
+                Button(L("Install and restart", "安装并重启")) { updater.install() }.buttonStyle(Primary(height: 30))
+            case .installing:
+                busy(L("Installing and restarting…", "正在安装并重启…"))
+            case .failed(let message, let url):
+                Text(message).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if let url { releasePage(url) }
+                Button(L("Retry", "重试")) { updater.check() }
+            case .reveal(let message, let url):
+                Text(message).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button(L("Show in Finder", "在访达中显示")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             }
-        case .manual(let release, _):
-            NSWorkspace.shared.open(release.page)
-        case .current, .noStable:
-            break
         }
     }
 
-    private static func dismissNotice() {
-        noticeRetry?.cancel()
-        noticeRetry = nil
-        noticeTimeout?.cancel()
-        noticeTimeout = nil
-        pendingNotice = nil
-        notice?.orderOut(nil)
-        notice = nil
+    private var check: some View {
+        Button(L("Check now", "立即检查")) { updater.check() }
     }
 
-    // MARK: - Progress and alerts
-
-    private static func showProgress(_ title: String, fraction: Double? = nil) {
-        progress.title = title
-        progress.fraction = fraction
-        progress.downloading = fraction != nil
-        if let progressPanel {
-            progressPanel.makeKeyAndOrderFront(nil)
-            return
-        }
-        let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
-        panel.isReleasedWhenClosed = false
-        panel.title = L("Software Update", "软件更新")
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
-        panel.isMovableByWindowBackground = true
-        let host = NSHostingView(rootView: UpdateProgressView(progress: progress) { checkTask?.cancel() })
-        panel.contentView = host
-        panel.setContentSize(host.fittingSize)
-        panel.center()
-        progressPanel = panel
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
+    private var cancel: some View {
+        Button(L("Cancel", "取消")) { updater.cancel() }
     }
 
-    private static func hideProgress() {
-        progress.downloading = false
-        progressPanel?.orderOut(nil)
+    private var options: some View {
+        Menu {
+            Button(L("Later", "稍后提醒")) { updater.dismiss(skip: false) }
+            Button(L("Skip this version", "跳过此版本")) { updater.dismiss(skip: true) }
+        } label: {
+            Label(L("Update options", "更新选项"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
     }
 
-    private static func closeProgress() {
-        progress.downloading = false
-        progressPanel?.close()
-        progressPanel = nil
+    private func releasePage(_ url: URL) -> some View {
+        Button(L("Open release page", "打开发布页")) { NSWorkspace.shared.open(url) }
     }
 
-    private static func offerRelease(_ title: String, url: URL) {
-        if alert(title, accept: L("Open GitHub Releases", "打开 GitHub 发布页")) { NSWorkspace.shared.open(url) }
-    }
-
-    @discardableResult private static func alert(_ title: String, detail: String = "", accept: String? = nil) -> Bool {
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = detail
-        if let accept {
-            alert.addButton(withTitle: accept)
-            alert.addButton(withTitle: L("Cancel", "取消"))
-        }
-        return alert.runModal() == .alertFirstButtonReturn
+    @ViewBuilder private func busy(_ message: String) -> some View {
+        ProgressView().controlSize(.small).accessibilityHidden(true)
+        Text(message)
+        Spacer()
     }
 }

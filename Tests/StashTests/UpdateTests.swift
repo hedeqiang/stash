@@ -572,7 +572,7 @@ private final class SigningFixture {
 }
 
 /// Integration: real certificates in a throwaway keychain, real codesign, real ZIP extraction.
-@Test func previewInstallAcceptsOnlyTheRunningAppsOwnSigner() throws {
+@MainActor @Test func previewInstallAcceptsOnlyTheRunningAppsOwnSigner() async throws {
     let fixture = try SigningFixture()
     let first = try fixture.identity("A")
     let second = try fixture.identity("B")
@@ -586,6 +586,34 @@ private final class SigningFixture {
     #expect(candidate.lastPathComponent == "Stash.app")
     #expect(FileManager.default.fileExists(atPath: candidate.appendingPathComponent("Contents/MacOS/Stash").path))
     try FileManager.default.removeItem(at: candidate.deletingLastPathComponent())
+
+    // The actual download and verification path must stop before replacing or opening anything.
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let updater = Updater(defaults: defaults, makeSession: assetSession)
+    let release = publish("0.1.0-beta.12", archive: try Data(contentsOf: good))
+    updater.receive(.install(release, .preview(leaf: first)), automatic: false)
+    updater.download()
+    await updater.task?.value
+    guard case .ready(_, _, let staged) = updater.phase else {
+        Issue.record("Expected a verified app awaiting explicit confirmation")
+        return
+    }
+    defer { updater.cancel() }
+    #expect(updater.task == nil)
+    #expect(updater.phase.menuTitle != nil)
+    updater.check()
+    updater.download()
+    #expect(updater.task == nil)
+    #expect(FileManager.default.fileExists(atPath: staged.path))
+    // A change while waiting for confirmation invalidates the staged bundle.
+    try Data("changed".utf8).write(to: staged.appendingPathComponent("Contents/Resources/Extra.txt"))
+    #expect(throws: UpdateIssue.invalidApplication) {
+        try UpdateInstaller.validate(staged, version: release.version, trust: .preview(leaf: first))
+    }
+    updater.cancel()
+    #expect(!FileManager.default.fileExists(atPath: staged.deletingLastPathComponent().path))
 
     // Another certificate, even a valid self-signed one, never satisfies the pinned leaf.
     #expect(throws: UpdateIssue.invalidApplication) { try prepare(good, trust: .preview(leaf: second)) }
@@ -630,26 +658,69 @@ private func renderUpdateView<V: View>(_ name: String, _ view: V, appearance: NS
     return size
 }
 
-@MainActor
-@Test func updateNoticeAndProgressRender() async throws {
-    let notice = UpdateNoticeView(title: "Stash 0.1.0-beta.12 is available",
-                                  detail: "You have 0.1.0-beta.11. Stash will verify the download and restart.",
-                                  primary: "Install and restart", install: {}, later: {}, skip: {})
-    for appearance in [NSAppearance.Name.darkAqua, .aqua] {
-        let size = try await renderUpdateView("UpdateNotice-\(appearance == .aqua ? "Light" : "Dark")", notice, appearance: appearance)
-        #expect(size.width == 420 && size.height > 90 && size.height < 220)
+@MainActor @Test func updateActionsStayInline() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let updater = Updater(defaults: defaults, makeSession: assetSession)
+    let settings = UpdateSettings(defaults: defaults)
+    let release = publish("0.9.1-beta.5", archive: Data(repeating: 42, count: 65536), manifest: "invalid")
+    let plan = UpdatePlan.install(release, .preview(leaf: "test"))
+    updater.receive(plan, automatic: true)
+    let title = try #require(updater.phase.menuTitle)
+    #expect(title.contains(release.version))
+    let choices = StatusChoices(recent: [], paused: false, skip: false, history: true, pins: false,
+                                queued: false, updateTitle: title)
+    #expect(choices.footer.contains(.update))
+    #expect(choices.title(.update) == title)
+    updater.dismiss(skip: false)
+    #expect(updater.phase.menuTitle == nil && settings.skipped == nil)
+    updater.receive(plan, automatic: true)
+    updater.dismiss(skip: true)
+    #expect(settings.skipped == release.version)
+    updater.receive(plan, automatic: true)
+    #expect(updater.phase.menuTitle == nil)
+    updater.receive(plan, automatic: false)
+    #expect(updater.phase.menuTitle == title)
+    updater.download()
+    updater.cancel()
+    await updater.task?.value
+    #expect(updater.phase.menuTitle == title)
+    updater.download()
+    await updater.task?.value
+    guard case .failed(_, let page) = updater.phase else {
+        Issue.record("A failed download should offer retry and the release page")
+        return
     }
-    let progress = UpdateProgress()
-    progress.title = "Downloading Stash 0.1.0-beta.12…"
-    progress.fraction = 0
-    progress.downloading = true
-    progress.downloaded(4_200_000, of: 18_600_000)
-    #expect(progress.title == UpdateProgressText.downloading(4_200_000, of: 18_600_000))
-    #expect(abs((progress.fraction ?? 0) - 4.2 / 18.6) < 0.0001)
-    _ = try await renderUpdateView("UpdateProgress", UpdateProgressView(progress: progress) {}, appearance: .aqua)
-    // A late progress callback must not overwrite the verification step.
-    progress.downloading = false
-    progress.title = "Verifying the download…"
-    progress.downloaded(5_000_000, of: 18_600_000)
-    #expect(progress.title == "Verifying the download…")
+    #expect(page == release.page)
+    #expect(updater.task == nil)
+}
+
+@MainActor @Test func inlineUpdateStatesRender() async throws {
+    _ = NSApplication.shared
+    let release = previewCandidate("v0.1.0-beta.17")
+    let trust = UpdateTrust.preview(leaf: "test")
+    func draw(_ language: String) async throws {
+        let states: [(String, Updater.Phase)] = [
+            ("Checking", .checking), ("Available", .available(release, trust)),
+            ("Downloading", .downloading(4_200_000, 18_600_000)), ("Verifying", .verifying),
+            ("Ready", .ready(release, trust, URL(fileURLWithPath: "/sample/Stash.app"))),
+            ("Installing", .installing), ("Current", .current(release.version)),
+            ("Manual", .manual(release, L("Open the release page to install this version.", "请从发布页安装此版本。"))),
+            ("Failed", .failed(L("Download or verification failed. Your installation is unchanged.", "下载或验证失败，已保留当前版本。"), release.page))
+        ]
+        for (index, state) in states.enumerated() {
+            let appearance: NSAppearance.Name = index.isMultiple(of: 2) ? .darkAqua : .aqua
+            let view = SettingsForm {
+                Section(L("Updates", "更新")) {
+                    Toggle(L("Check for updates automatically", "自动检查更新"), isOn: .constant(true))
+                    UpdateRow(phase: state.1, updater: Updater())
+                }
+            }.frame(width: 620, height: 200).background(Stash.Ink.base)
+            let size = try await renderUpdateView("Update-\(language)-\(state.0)", view, appearance: appearance)
+            #expect(size.width == 620 && size.height == 200)
+        }
+    }
+    try await draw("en")
+    try await inChinese { try await draw("zh") }
 }

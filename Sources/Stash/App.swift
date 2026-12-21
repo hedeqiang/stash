@@ -107,7 +107,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.key(event) == true ? nil : event
         }
         Diagnostics.record(.launch)
-        Updater.scheduleAutomaticChecks()
+        Updater.shared.scheduleAutomaticChecks()
         if !defaults.bool(forKey: "welcomed") { welcome() }
         else { begin() }
     }
@@ -170,6 +170,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         pendingPaste?.cancel()
+        if !isolated { Updater.shared.cancel() }
         timer?.invalidate()
         if let localEvents { NSEvent.removeMonitor(localEvents) }
     }
@@ -305,7 +306,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let recent = (try? store.list(limit: 4)) ?? []
         let menu = StatusChoices(recent: recent, paused: clipboard.paused, skip: clipboard.skipNext,
                                  history: !isolated, pins: panels.hasPins, queued: !model.queue.isEmpty,
-                                 transfer: model.transfer, queueHeadDeleted: model.queueHeadDeleted)
+                                 transfer: model.transfer, queueHeadDeleted: model.queueHeadDeleted,
+                                 updateTitle: isolated ? nil : Updater.shared.phase.menuTitle)
         menu.shortcuts = shortcuts.bindings.filter { !shortcuts.conflicts.contains($0.key) }
         menu.choose = { [weak self] command in
             guard let self else { return }
@@ -317,6 +319,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.previous = target?.processIdentifier == self.foreground?.processIdentifier ? target : nil
                 self.handle(.paste, item: item)
             case .restore: self.restorePins()
+            case .update: self.checkUpdates()
             case .quit: self.quit()
             }
         }
@@ -361,12 +364,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else { add(L("Set up Stash…", "设置 Stash…"), #selector(welcome), icon: "gearshape") }
         line(.settings)
         add(L("About Stash", "关于 Stash"), #selector(about), icon: "info.circle")
-        if !isolated { add(L("Check for updates…", "检查更新…"), #selector(checkUpdates), icon: "arrow.triangle.2.circlepath") }
+        if !isolated {
+            add(Updater.shared.phase.menuTitle ?? L("Check for updates…", "检查更新…"),
+                #selector(checkUpdates), icon: "arrow.triangle.2.circlepath")
+        }
         menu.addItem(.separator())
         add(L("Quit Stash", "退出 Stash"), #selector(quit), icon: StatusChoices.Command.quit.icon)
     }
 
-    @objc private func checkUpdates() { Updater.check() }
+    @objc private func checkUpdates() {
+        showSettings(.general)
+        guard (settingsWindow?.delegate as? SettingsSession)?.page == .general else { return }
+        if Updater.shared.phase.menuTitle == nil { Updater.shared.check() }
+    }
     @objc private func about() { showSettings(.about) }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func restorePins() { panels.restorePins() }

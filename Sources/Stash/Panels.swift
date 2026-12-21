@@ -561,12 +561,13 @@ final class StatusChoices: ObservableObject {
     static let translationAndShelf: [Action] = [.selection, .translate, .input, .shelf]
 
     enum Command: Hashable {
-        case action(Action), recent(UUID), restore, quit
+        case action(Action), recent(UUID), restore, update, quit
 
         var icon: String? {
             switch self {
             case .action(let action): action.icon
             case .restore: "cursorarrow.rays"
+            case .update: "arrow.down.circle"
             case .quit: "power"
             case .recent: nil
             }
@@ -579,13 +580,16 @@ final class StatusChoices: ObservableObject {
     let skip: Bool
     let main: [Command]
     let history: [Command]
-    let footer: [Command] = [.action(.library), .action(.settings), .quit]
+    let footer: [Command]
+    let updateTitle: String?
     var shortcuts = [Action: Shortcut]()
     var choose: (Command) -> Void = { _ in }
     @Published var highlight: Command?
 
     init(recent: [Entry], paused: Bool, skip: Bool, history: Bool, pins: Bool, queued: Bool,
-         transfer: TransferMode = .paste, queueHeadDeleted: Bool = false) {
+         transfer: TransferMode = .paste, queueHeadDeleted: Bool = false, updateTitle: String? = nil) {
+        self.updateTitle = updateTitle
+        footer = [.action(.library), .action(.settings)] + (updateTitle == nil ? [] : [.update]) + [.quit]
         self.queueHeadDeleted = queueHeadDeleted
         self.transfer = transfer
         self.recent = Array(recent.prefix(4))
@@ -604,6 +608,7 @@ final class StatusChoices: ObservableObject {
         case .action(.library): Action.library.label + "…"
         case .action(let action): action.label
         case .restore: L("Restore pinned controls", "恢复悬浮窗口操作")
+        case .update: updateTitle ?? L("Check for updates…", "检查更新…")
         case .quit: L("Quit Stash", "退出 Stash")
         case .recent: ""
         }
