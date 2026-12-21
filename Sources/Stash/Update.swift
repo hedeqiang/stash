@@ -555,14 +555,14 @@ struct UpdateProgressView: View {
         HStack(alignment: .center, spacing: 12) {
             StashBadge(size: 40).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 8) {
-                Text(progress.title).font(.headline).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Text(progress.title).font(Ink.bodyFont.weight(.semibold)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 Group {
                     if let fraction = progress.fraction {
                         ProgressView(value: fraction)
                     } else {
                         ProgressView().progressViewStyle(.linear)
                     }
-                }.tint(Ink.orange).accessibilityLabel(progress.title)
+                }.tint(Ink.accent).accessibilityLabel(progress.title)
             }
             Button(L("Cancel", "取消"), action: cancel).keyboardShortcut(.cancelAction)
         }.padding(16).frame(width: 420).background(Ink.card)
@@ -582,8 +582,8 @@ struct UpdateNoticeView: View {
             HStack(alignment: .top, spacing: 12) {
                 StashBadge(size: 40).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.headline)
-                    Text(detail).font(.callout).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+                    Text(title).font(Ink.bodyFont.weight(.semibold))
+                    Text(detail).font(Ink.detailFont).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
                 }
             }
             HStack {

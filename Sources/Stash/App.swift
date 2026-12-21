@@ -350,19 +350,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 menu.addItem(.sectionHeader(title: L("Recent", "最近使用")))
                 for entry in recent {
                     let name = entry.displayTitle
-                    add(String(name.prefix(34)), #selector(clicked), value: entry.id, icon: entry.kind.isPicture ? "photo" : "doc")
+                    add(String(name.prefix(34)), #selector(clicked), value: entry.id, icon: entry.kind.symbol)
                 }
             }
             menu.addItem(.separator())
             if !isolated { line(.pause); line(.skip) }
-            if panels.hasPins { add(L("Restore pinned window controls", "恢复悬浮窗口操作"), #selector(restorePins)) }
+            if panels.hasPins { add(L("Restore pinned window controls", "恢复悬浮窗口操作"), #selector(restorePins), icon: StatusChoices.Command.restore.icon) }
             line(.library)
-        } else { add(L("Set up Stash…", "设置 Stash…"), #selector(welcome)) }
+        } else { add(L("Set up Stash…", "设置 Stash…"), #selector(welcome), icon: "gearshape") }
         line(.settings)
-        add(L("About Stash", "关于 Stash"), #selector(about))
-        if !isolated { add(L("Check for updates…", "检查更新…"), #selector(checkUpdates)) }
+        add(L("About Stash", "关于 Stash"), #selector(about), icon: "info.circle")
+        if !isolated { add(L("Check for updates…", "检查更新…"), #selector(checkUpdates), icon: "arrow.triangle.2.circlepath") }
         menu.addItem(.separator())
-        add(L("Quit Stash", "退出 Stash"), #selector(quit))
+        add(L("Quit Stash", "退出 Stash"), #selector(quit), icon: StatusChoices.Command.quit.icon)
     }
 
     @objc private func checkUpdates() { Updater.check() }
@@ -401,7 +401,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 NSApp.activate(ignoringOtherApps: true)
                 window.makeKeyAndOrderFront(nil)
             } else {
-                libraryWindow = showWindow(libraryWindow, title: L("Stash Library", "Stash 资料库"), size: CGSize(width: 1380, height: 846), unified: true, content: Library(model: libraryModel))
+                libraryWindow = showWindow(libraryWindow, title: L("Stash Library", "Stash 资料库"), size: Library.initialSize, unified: true, content: Library(model: libraryModel))
             }
         case .settings: showSettings()
         case .pause:
@@ -543,15 +543,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if code == 36 || code == 76 {
             guard modifiers.isEmpty || modifiers == .option else { return false }
             guard !event.isARepeat else { return true }
-            // Several items can't paste at once. The inspector offers to queue them instead.
-            if library && model.multi.count > 1 {
-                if modifiers.isEmpty { model.queueSelection() }
-                return true
-            }
-            // The library's inspector always promises to paste its visible selection.
-            if let entry = library ? model.selected : model.nextForTransfer() {
-                handle(flags.contains(.option) ? .plain : .paste, item: entry, from: model)
-            }
+            model.performDefault(plain: modifiers == .option)
             return true
         }
         if editing && modifiers.isEmpty && (code == 125 || code == 126) {

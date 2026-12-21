@@ -712,12 +712,16 @@ struct CapturePreview {
                 defer { screenPanel.contentView = nil; screenPanel.close() }
                 screen.refreshMode(keyboard: true)
                 try snapshot("Display" + suffix, screen)
-                for (mode, name, recording) in [(CaptureMode.scroll, "Scrolling", false), (.text, "GrabText", false),
+                for (mode, name, recording) in [(CaptureMode.region, "Region", false), (.scroll, "Scrolling", false), (.text, "GrabText", false),
                                                 (.region, "Record-Area", true)] {
                     let (view, panel) = overlay(mode, recording: recording)
                     defer { panel.contentView = nil; panel.close() }
                     try press(49, " ", in: view)
                     try snapshot(name + suffix, view)
+                    let bar = try #require(view.subviews.first { $0 is NSHostingView<CaptureTools> })
+                    #expect(abs(bar.frame.minY - view.selection.rect.maxY - 12) < 1)
+                    #expect(bar.frame.height == 48)
+                    #expect(panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
                 }
                 let (guide, guidePanel) = overlay(.region)
                 defer { guidePanel.contentView = nil; guidePanel.close() }
@@ -751,8 +755,20 @@ struct CapturePreview {
         let bounds = CGRect(origin: .zero, size: size)
         let bar = CGSize(width: width, height: 48)
         let bottom = CGRect(x: 510, y: 650, width: 390, height: 212)
-        #expect(CaptureDecoration.toolbarInset(in: bounds, size: bar, avoiding: bottom) == 800)
-        #expect(CaptureDecoration.toolbarInset(in: bounds, size: bar, avoiding: selection) == 52)
+        func barRect(for area: CGRect) -> CGRect {
+            let inset = CaptureDecoration.toolbarInset(in: bounds, size: bar, avoiding: area)
+            return CGRect(x: bounds.midX - bar.width / 2, y: bounds.maxY - inset - bar.height,
+                          width: bar.width, height: bar.height)
+        }
+        #expect(barRect(for: selection).minY == selection.maxY + 12)
+        #expect(barRect(for: bottom).maxY <= bottom.minY - 30 - 7 - 12)
+        let tight = CGRect(x: 100, y: 200, width: 310, height: 632)
+        #expect(barRect(for: tight).maxY == bounds.maxY - 8)
+        #expect(barRect(for: tight.offsetBy(dx: 0, dy: 1)).maxY < tight.minY)
+        #expect(CaptureMode.text.symbol == "text.viewfinder")
+        for mode in picker.modes {
+            #expect(NSImage(systemSymbolName: mode.symbol, accessibilityDescription: nil) != nil)
+        }
         #expect(CaptureDecoration.toolbarInset(in: bounds, size: bar, avoiding: .zero) == 52)
         #expect(CaptureDecoration.toolbarInset(in: bounds, size: bar, avoiding: bounds) == 52)
     }
@@ -796,7 +812,9 @@ struct CapturePreview {
         var box = Selection(size: size, scale: 1)
         box.rect = selection
         let background = try desktop(recording: false)
-        try render(to: root.appendingPathComponent("Capture.png"), background: background, bar: tools, top: 800) {
+        let inset = CaptureDecoration.toolbarInset(in: CGRect(origin: .zero, size: size), size: tools.fittingSize, avoiding: selection)
+        try render(to: root.appendingPathComponent("Capture.png"), background: background, bar: tools,
+                   top: size.height - inset - tools.fittingSize.height) {
             CaptureDecoration.selection(bounds: $0, area: selection, handles: box.handles, image: background,
                                         pointer: .init(x: selection.maxX, y: selection.maxY), action: picker.actionTitle)
         }
@@ -817,12 +835,15 @@ struct CapturePreview {
                 let session = RecordingSession()
                 session.options.microphone = true
                 session.options.shortcuts = true
-                session.paused = true
-                let bar = NSHostingView(rootView: RecordingControls(session: session))
-                try render(to: root.appendingPathComponent("Recording-Paused\(suffix).png"),
-                           background: desktop(recording: true), bar: bar, top: 722) {
-                    CaptureDecoration.recording(bounds: $0, area: target, pixels: CGSize(width: 1840, height: 1120),
-                                                fps: 30, paused: true)
+                for paused in [false, true] {
+                    session.paused = paused
+                    let bar = NSHostingView(rootView: RecordingControls(session: session))
+                    let state = paused ? "Recording-Paused" : "Recording-Active"
+                    try render(to: root.appendingPathComponent(state + suffix + ".png"),
+                               background: desktop(recording: true), bar: bar, top: 722) {
+                        CaptureDecoration.recording(bounds: $0, area: target, pixels: CGSize(width: 1840, height: 1120),
+                                                    fps: 30, paused: paused)
+                    }
                 }
                 let scroll = ScrollCapture()
                 scroll.height = 2140
@@ -889,7 +910,7 @@ struct CapturePreview {
         try png.write(to: file, options: .atomic)
     }
 
-    private func desktop(recording: Bool) throws -> CGImage {
+    func desktop(recording: Bool) throws -> CGImage {
         let canvas = NSImage(size: size, flipped: true) { rect in
             func color(_ value: Int) -> NSColor {
                 NSColor(srgbRed: CGFloat(value >> 16) / 255, green: CGFloat((value >> 8) & 255) / 255,
@@ -1065,12 +1086,25 @@ struct RecordingSetupPreview {
             denied.options.microphone = true
             denied.setupFailed(CapturePermission.microphone)
             try await renderSetup("Setup-Microphone-zh", denied)
+            let recovery = RecordingSession()
+            recovery.warning = "无法读取视频轨道。"
+            try await renderPanel("RecordingRecovery-zh", RecordingRecovery(session: recovery), width: 432)
+            var quality = RecordingQuality()
+            quality.screen.record(.written(composited: false))
+            quality.screen.record(.writerBusy)
+            try await renderPanel("RecordingQuality-zh", RecordingQualityView(quality: quality)
+                .frame(width: 662, height: 362), width: 682)
         }
     }
 
     private func renderSetup(_ name: String, _ session: RecordingSession) async throws {
+        try await renderPanel(name, RecordingSetup(session: session), width: 460, session: session)
+    }
+
+    private func renderPanel<V: View>(_ name: String, _ content: V, width: CGFloat,
+                                      session: RecordingSession? = nil) async throws {
         let panel = CapturePanel()
-        let host = NSHostingView(rootView: RecordingSetup(session: session)
+        let host = NSHostingView(rootView: content
             .padding(10).background(Color.captureSurface, in: RoundedRectangle(cornerRadius: 14))
             .tint(.captureAccent).preferredColorScheme(.dark))
         panel.contentView = host
@@ -1080,7 +1114,7 @@ struct RecordingSetupPreview {
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(40))
         #expect(!panel.isVisible)
-        #expect(size.width == 460)
+        #expect(size.width == width)
         #expect(size.height <= 530)
         if let folder = ProcessInfo.processInfo.environment["STASH_CAPTURE_STATES"] {
             let root = URL(fileURLWithPath: folder, isDirectory: true)
@@ -1090,7 +1124,7 @@ struct RecordingSetupPreview {
             try #require(output.representation(using: .png, properties: [:]))
                 .write(to: root.appendingPathComponent(name + ".png"))
         }
-        if name == "Setup" {
+        if name == "Setup", let session {
             var heights = [Bool: CGFloat]()
             for enabled in [true, false] {
                 session.options.shortcuts = enabled

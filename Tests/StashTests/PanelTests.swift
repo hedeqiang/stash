@@ -14,10 +14,22 @@ private final class PreviewKeyPanel: FloatingPanel {
 @MainActor
 @Suite(.serialized)
 struct PanelTests {
+    @Test func shelfFitsItsHeaderCardsAndActions() {
+        for (width, expectedSearch) in [(600, 156), (730, 180), (900, 222), (1024, 222), (1120, 304), (1440, 304)] {
+            let layout = ShelfLayout(CGSize(width: width, height: 352))
+            #expect(layout.search == CGFloat(expectedSearch))
+            #expect(layout.card == 216 && layout.gap == 16)
+            #expect(layout.header + layout.card + layout.gap + layout.footer == ShelfLayout.height)
+        }
+        let compact = ShelfLayout(CGSize(width: 900, height: 300))
+        #expect(compact.header == 56 && compact.footer == 48)
+        #expect(compact.card == 184 && compact.gap == 12)
+    }
+
     @Test func sleepingDisplaysAndReducedMotionUseTheFinalShelfPosition() {
         let frame = CGRect(x: -1440, y: 65, width: 1440, height: 805)
         for top in [true, false] {
-            let expected = CGRect(x: -1440, y: top ? 430 : 65, width: 1440, height: 440)
+            let expected = CGRect(x: -1440, y: top ? 518 : 65, width: 1440, height: 352)
             for (reduced, asleep) in [(true, false), (false, true), (true, true)] {
                 let layout = Panels.ShelfPlacement(screen: frame, top: top, reduceMotion: reduced, asleep: asleep)
                 #expect(!layout.animate && layout.initial == expected && layout.target == expected)
@@ -52,7 +64,7 @@ struct PanelTests {
         defer { panel.close() }
         try await Task.sleep(for: .milliseconds(100))
         #expect(panel === panels.prepareShelf(browser, width: 1200))
-        #expect(panel.contentView?.bounds.size == CGSize(width: 1200, height: 440))
+        #expect(panel.contentView?.bounds.size == CGSize(width: 1200, height: 352))
         #expect(!panels.key && !panels.showing && !panel.isVisible)
         #expect(browser.selection == entry.id)
         #expect(store.linkPreviews.state(for: entry) == nil)
@@ -217,6 +229,10 @@ struct PanelTests {
         let model = StatusChoices(recent: rows, paused: true, skip: true, history: true, pins: true, queued: true)
         #expect(model.recent.count == 4)
         #expect(model.history.contains(.restore))
+        for command in model.main + model.history + model.footer {
+            let symbol = try #require(command.icon)
+            #expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil)
+        }
         #expect(model.main.contains(.action(.pasteNext)))
         let stale = StatusChoices(recent: [], paused: false, skip: false, history: true, pins: false,
                                   queued: true, transfer: .copy, queueHeadDeleted: true)
@@ -306,7 +322,14 @@ struct PanelTests {
         // Paused history, a queued item and pinned windows add rows. Chinese labels must still fit.
         let busy = StatusChoices(recent: recent, paused: true, skip: true, history: true, pins: true, queued: true)
         for action in Action.allCases { busy.shortcuts[action] = Shortcut.initial(action) }
+        let active = StatusSheet(choices: busy, store: store)
+        try await snapshot("Menu-Active", active, active.size)
         try await inChinese {
+            try await snapshot("Menu-zh-Light", menu, menu.size, appearance: .aqua)
+            let skipping = StatusChoices(recent: recent, paused: false, skip: true, history: true, pins: false, queued: false)
+            skipping.shortcuts = choices.shortcuts
+            let privateCopy = StatusSheet(choices: skipping, store: store)
+            try await snapshot("Menu-Skip-zh", privateCopy, privateCopy.size, appearance: .aqua)
             let sheet = StatusSheet(choices: busy, store: store)
             try await snapshot("Menu-zh", sheet, sheet.size)
         }
@@ -316,6 +339,9 @@ struct PanelTests {
         app.model = model
         let native = NSMenu()
         app.menuNeedsUpdate(native)
+        for command in native.items where command.action != nil && command.target === app {
+            #expect(command.image != nil)
+        }
         let actions = Set(native.items.compactMap { $0.representedObject as? String })
         for action: Action in [.display, .region, .window, .record, .text, .translate, .input, .library, .settings] {
             #expect(actions.contains(action.rawValue))

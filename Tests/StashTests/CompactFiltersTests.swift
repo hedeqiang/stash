@@ -8,7 +8,7 @@ struct CompactFiltersTests {
         try temporaryHistory { store in
             let link = try store.insert(Entry(kind: .link, text: "https://example.org", source: "Browser"))
             let model = Browser(store)
-            let shelf = Shelf(model: model)
+            let shelf = ScopeBar(model: model, layout: ShelfLayout(.init(width: 900, height: 352)), showPausedEmptyState: false)
             #expect(shelf.compactFilters(limit: 3) == [.all, .links])
             #expect(shelf.compactFilters(limit: 2) == [.all, .links])
             #expect(shelf.filters.contains(.captures))
@@ -28,7 +28,7 @@ struct CompactFiltersTests {
             try store.insert(Entry(kind: .link, text: "https://example.org", source: "Browser"))
             try store.insert(Entry(kind: .translation, text: "译文", source: "Stash"))
             let model = Browser(store)
-            let shelf = Shelf(model: model)
+            let shelf = ScopeBar(model: model, layout: ShelfLayout(.init(width: 900, height: 352)), showPausedEmptyState: false)
             #expect(shelf.compactFilters(limit: 4) == [.all, .text, .links, .translations])
             model.filter = .links
             #expect(shelf.compactFilters(limit: 3) == [.all, .text, .links])

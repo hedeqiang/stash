@@ -1,32 +1,26 @@
 import SwiftUI
+import StashUI
 
 private typealias PanelState<Value> = State<Value>
 
 /// Window controls follow AppKit. Document ink and backdrop colors stay fixed.
 enum Palette {
-    private static func color(_ dark: Int, _ light: Int) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            Ink(appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light).color
-        })
-    }
-
-    static let accent = color(0xD45823, 0xC74D19)
-    static let action = Color(nsColor: Ink(0xC74D19).color)
-    static let emphasis = color(0xF08B50, 0xA03D10)
-    static let ink = color(0xF6F6F7, 0x1A1B20)
-    static let secondary = color(0xADB0B9, 0x545966)
-    static let icon = color(0xD9D9D9, 0x383B44)
-    static let windowButton = color(0x393B42, 0xB6BAC4)
-    static let canvas = color(0x0B0C0E, 0xE9ECF1)
-    static let controls = color(0x0F1014, 0xFFFFFF)
-    static let inspector = color(0x131418, 0xF7F8FA)
-    static let card = color(0x1C1D21, 0xFFFFFF)
-    static let outline = color(0x2B2D33, 0xD6D9DF)
-    static let active = color(0x34363D, 0xE1E4EB)
-    static let row = color(0x18191D, 0xFFFFFF)
-    static let line = color(0x222328, 0xDFE1E6)
-    static let track = color(0xF6F6F7, 0xCBD0D9)
-    static let checkboxEdge = color(0xFFFFFF, 0x767B85)
+    static let accent = StashTheme.accent
+    static let onAccent = StashTheme.onAccent
+    static let ink = StashTheme.text
+    static let secondary = StashTheme.muted
+    static let icon = StashTheme.text
+    static let windowButton = StashTheme.muted
+    static let canvas = StashTheme.canvas
+    static let controls = StashTheme.base
+    static let inspector = StashTheme.base
+    static let card = StashTheme.card
+    static let outline = StashTheme.line
+    static let active = StashTheme.selected
+    static let row = StashTheme.card
+    static let line = StashTheme.line
+    static let track = StashTheme.muted
+    static let checkboxEdge = StashTheme.muted
 }
 
 private extension View {
@@ -41,22 +35,16 @@ private struct ToolButton: View {
     let title: String
     var active = false
     var size: CGFloat = 34
-    var fontSize: CGFloat = 13.5
+    var fontSize: CGFloat = 14
     let action: () -> Void
 
     @PanelState private var hover = false
     var body: some View {
         Button(action: action) {
-            Group {
-                if symbol == Tool.text.symbol {
-                    Text("T").font(.system(size: 15))
-                } else {
-                    Image(systemName: symbol).font(.system(size: fontSize))
-                }
-            }
+            Image(systemName: symbol).font(.system(size: fontSize))
                 .frame(width: size, height: size)
-                .foregroundStyle(active ? .white : (hover ? Palette.ink : Palette.icon))
-                .background(active ? Palette.action : (hover ? Palette.ink.opacity(0.12) : .clear),
+                .foregroundStyle(active ? Palette.onAccent : (hover ? Palette.ink : Palette.icon))
+                .background(active ? Palette.accent : (hover ? Palette.ink.opacity(0.12) : .clear),
                             in: RoundedRectangle(cornerRadius: 7))
                 .contentShape(Rectangle())
         }
@@ -121,7 +109,7 @@ struct EditorView: View {
         }
         .background(Palette.controls)
         .foregroundStyle(Palette.ink)
-        .tint(Palette.action)
+        .tint(Palette.accent)
     }
 
     private var separator: some View { Palette.outline.frame(width: 1, height: 20) }
@@ -130,13 +118,13 @@ struct EditorView: View {
         HStack(spacing: 7) {
             WindowButtons(session: session).padding(.trailing, 16)
             HStack(spacing: 9) {
-                Text(session.title).font(.system(size: 14.5, weight: .semibold)).lineLimit(1)
+                Text(session.title).font(StashTheme.headingFont).lineLimit(1)
                     .truncationMode(.middle)
                 Text(verbatim: "·  \(session.image.width) × \(session.image.height)")
-                    .foregroundStyle(Palette.secondary).fixedSize()
+                    .font(StashTheme.detailFont).monospacedDigit().foregroundStyle(Palette.secondary).fixedSize()
                 Spacer()
             }
-            .frame(height: 54).contentShape(Rectangle()).gesture(WindowDragGesture())
+            .frame(height: 52).contentShape(Rectangle()).gesture(WindowDragGesture())
             ToolButton(symbol: "arrow.uturn.backward", title: L("Undo", "撤销") + " ⌘Z", action: session.undo)
                 .keyboardShortcut("z").disabled(!session.canUndo || session.editingText)
             // Always present so the title bar does not shift when redo becomes available.
@@ -165,15 +153,11 @@ struct EditorView: View {
                     Text(L("Save to Shelf", "保存到 Shelf"))
                     Text("⌘S").font(.system(size: 12, weight: .medium))
                 }
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12).frame(minWidth: 134, minHeight: 30)
-                .background(Palette.action, in: RoundedRectangle(cornerRadius: 8))
             }
-            .keyboardShortcut("s").buttonStyle(.plain).padding(.leading, 2)
+            .keyboardShortcut("s").buttonStyle(StashPrimaryButton()).padding(.leading, 2)
         }
-        .font(.system(size: 13))
-        .padding(.leading, 12).padding(.trailing, 16).frame(height: 55)
+        .font(StashTheme.bodyFont)
+        .padding(.leading, 12).padding(.trailing, 16).frame(height: 52)
     }
 
     private var toolbar: some View {
@@ -187,7 +171,7 @@ struct EditorView: View {
                 }
             }
             separator.padding(.horizontal, 14)
-            HStack(spacing: 6) {
+            HStack(spacing: 0) {
                 ForEach(Ink.paints.prefix(5), id: \.self) { ink in
                     swatch(ink)
                 }
@@ -208,15 +192,15 @@ struct EditorView: View {
             }
             .frame(height: 30).card()
             Spacer(minLength: 10)
-            Text(session.tool.name).fontWeight(.medium)
+            Text(session.tool.name).font(StashTheme.controlFont)
             if session.tool == .arrow || session.tool.isStroke {
                 Text(L(" · hold ⇧ to snap", " · 按住 ⇧ 吸附")).foregroundStyle(Palette.secondary)
             } else if session.tool == .select {
                 Text(L(" · ⌘[ / ⌘] layers", " · ⌘[ / ⌘] 切换图层")).foregroundStyle(Palette.secondary)
             }
         }
-        .lineLimit(1).font(.system(size: 12.5))
-        .frame(height: 51).padding(.horizontal, 12)
+        .lineLimit(1).font(StashTheme.detailFont)
+        .frame(height: 48).padding(.horizontal, 12)
     }
 
     private func help(_ tool: Tool) -> String {
@@ -238,7 +222,7 @@ struct EditorView: View {
                 .overlay { if neutral { Circle().strokeBorder(Palette.outline) } }
                 .padding(4)
                 .overlay { Circle().strokeBorder(ring, lineWidth: 1.6) }
-                .frame(width: 22, height: 22).contentShape(Circle())
+                .frame(width: 22, height: 22).frame(width: 28, height: 28).contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityLabel(title).help(title)
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -269,7 +253,7 @@ struct EditorView: View {
                 ), supportsOpacity: false)
             }
         }
-        .font(.system(size: 13)).padding(16).frame(width: 202)
+        .font(StashTheme.bodyFont).padding(16).frame(width: 202)
     }
 
     private var canvas: some View {
@@ -318,7 +302,7 @@ struct EditorView: View {
                             .padding(.horizontal, 9).frame(height: 26).card(radius: 6)
                     }
                 }
-                .font(.system(size: 12)).foregroundStyle(Palette.secondary)
+                .font(StashTheme.detailFont).foregroundStyle(Palette.secondary)
                 .padding(.leading, 16).padding(.bottom, 14)
                 if session.showingShortcuts {
                     shortcuts.padding(.leading, 16).padding(.bottom, 50)
@@ -339,9 +323,9 @@ struct EditorView: View {
     private var shortcuts: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(L("Keyboard shortcuts", "键盘快捷键")).font(.system(size: 14, weight: .semibold))
+                Text(L("Keyboard shortcuts", "键盘快捷键")).font(StashTheme.headingFont)
                 Spacer()
-                ToolButton(symbol: "xmark", title: L("Close shortcuts", "关闭快捷键") + "  Esc", size: 20, fontSize: 10) {
+                ToolButton(symbol: "xmark", title: L("Close shortcuts", "关闭快捷键") + "  Esc", size: 28, fontSize: 12) {
                     session.showingShortcuts = false
                     session.focusCanvas()
                 }
@@ -386,7 +370,7 @@ struct EditorView: View {
             Spacer(minLength: 4)
             Text(verbatim: key).foregroundStyle(Palette.secondary)
         }
-        .font(.system(size: 12.5)).frame(height: 17).lineLimit(1)
+        .font(StashTheme.detailFont).frame(height: 17).lineLimit(1)
         .accessibilityElement(children: .combine)
     }
 }
@@ -425,11 +409,11 @@ private struct Inspector: View {
             }
             exportControls
         }
-        .font(.system(size: 13)).background(Palette.inspector)
+        .font(StashTheme.bodyFont).background(Palette.inspector)
     }
 
     private func heading(_ title: String) -> some View {
-        Text(title).font(.system(size: 15, weight: .semibold)).frame(height: 19)
+        Text(title).font(StashTheme.headingFont).frame(minHeight: 22).accessibilityAddTraits(.isHeader)
     }
 
     private var backdrop: some View {
@@ -484,7 +468,7 @@ private struct Inspector: View {
                 .overlay { shape.strokeBorder(active ? Palette.accent : Palette.outline, lineWidth: 2) }
                 .overlay {
                     if ink == nil {
-                        Text(title).font(.system(size: 10)).foregroundStyle(Palette.secondary)
+                        Text(title).font(StashTheme.metaFont).foregroundStyle(Palette.secondary)
                     }
                 }
                 .frame(width: 36, height: 36).contentShape(Rectangle())
@@ -576,12 +560,12 @@ private struct Inspector: View {
                     Button(action: session.toggleBlur) {
                         HStack(spacing: 10) {
                             RoundedRectangle(cornerRadius: 2)
-                                .fill(session.autoBlurred ? Palette.action : .white)
+                                .fill(session.autoBlurred ? Palette.accent : Palette.card)
                                 .frame(width: 16, height: 16)
                                 .overlay {
                                     if session.autoBlurred {
                                         Image(systemName: "checkmark").font(.system(size: 12, weight: .bold))
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(Palette.onAccent)
                                     } else {
                                         RoundedRectangle(cornerRadius: 2).strokeBorder(Palette.checkboxEdge)
                                     }
@@ -594,7 +578,7 @@ private struct Inspector: View {
                     .accessibilityValue(session.autoBlurred ? L("On", "开启") : L("Off", "关闭"))
                     Spacer()
                     ToolButton(symbol: "text.viewfinder", title: L("Find emails & keys to redact", "查找邮箱和密钥并遮盖") + "  ⇧⌘F",
-                               size: 20) { session.scan() }
+                               size: 28) { session.scan() }
                 }.frame(height: 20)
             }
             HStack(spacing: 10) {
@@ -666,18 +650,18 @@ private struct Inspector: View {
             .buttonStyle(.plain).help(layer.title)
             .accessibilityAddTraits(selected ? .isSelected : [])
             if selected && layer.tool == .text {
-                ToolButton(symbol: "pencil", title: L("Edit text", "编辑文字"), size: 20) { session.askText(layer) }
+                ToolButton(symbol: "pencil", title: L("Edit text", "编辑文字"), size: 28) { session.askText(layer) }
             }
             Button { session.toggleVisibility(layer) } label: {
                 Text(layer.visible ? L("Shown", "显示") : L("Hidden", "隐藏"))
-                    .foregroundStyle(layer.visible ? Palette.secondary : Palette.emphasis)
+                    .foregroundStyle(layer.visible ? Palette.secondary : Palette.accent)
                     .fixedSize().frame(maxHeight: .infinity).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel((layer.visible ? L("Hide", "隐藏") : L("Show", "显示")) + " " + layer.title)
             .help((layer.visible ? L("Hide", "隐藏") : L("Show", "显示")) + (selected ? "  ⇧⌘H" : ""))
         }
-        .font(.system(size: 12)).frame(height: 30)
+        .font(StashTheme.detailFont).frame(height: 30)
         .padding(.horizontal, 11)
         .background(selected ? Palette.active : .clear)
         .overlay(alignment: .bottom) { Palette.line.frame(height: 1) }
@@ -718,6 +702,6 @@ private struct Inspector: View {
                 Text(L("Kept on Shelf", "保留在 Shelf"))
             }.frame(height: 16)
         }
-        .font(.system(size: 12)).padding(.horizontal, 20).padding(.top, 11).padding(.bottom, 22)
+        .font(StashTheme.detailFont).padding(.horizontal, 20).padding(.top, 11).padding(.bottom, 22)
     }
 }

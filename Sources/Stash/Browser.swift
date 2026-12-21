@@ -209,6 +209,15 @@ final class Browser: ObservableObject {
         return queueHeadDeleted ? nil : try store.item(head)
     }
 
+    /// Shared by Return and the window's primary button. Quick Look owns a separate target.
+    func performDefault(plain: Bool = false) {
+        if library && multi.count > 1 {
+            if !plain { queueSelection() }
+        } else if let target = library ? selected : nextForTransfer() {
+            act(plain ? .plain : .paste, target)
+        }
+    }
+
     func nextForTransfer() -> Entry? {
         do {
             let entry = try lookupNext()

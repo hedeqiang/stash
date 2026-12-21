@@ -380,11 +380,13 @@ struct RecordingTests {
     @MainActor @Test func previewFillsItsPanelWithTrimAndExportControls() async throws {
         _ = NSApplication.shared
         let encoder = try await MovieEncoder.prepare(size: .init(width: 320, height: 180), options: .init()) { _ in }
-        let red = try pixelBuffer(red: true)
-        let blue = try pixelBuffer(red: false)
+        // Use the same two synthetic windows as the picker previews for the timeline.
+        let sample = CapturePreview()
+        let first = try previewBuffer(sample.desktop(recording: true))
+        let second = try previewBuffer(sample.desktop(recording: false))
         for index in 0..<30 {
             encoder.queue.sync {
-                encoder.acceptScreen(index < 15 ? red : blue, at: CMTime(value: 900 + Int64(index), timescale: 30))
+                encoder.acceptScreen(index < 15 ? first : second, at: CMTime(value: 900 + Int64(index), timescale: 30))
             }
             try await Task.sleep(for: .milliseconds(33))
         }
@@ -644,12 +646,27 @@ struct RecordingTests {
         return bytes[0] > bytes[2]
     }
 
-    private func pixelBuffer(red: Bool) throws -> CVPixelBuffer {
+    private func previewBuffer(_ frame: CGImage) throws -> CVPixelBuffer {
+        let buffer = try emptyBuffer()
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let context = try #require(CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: 320, height: 180,
+            bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue))
+        context.draw(frame, in: CGRect(x: 0, y: -10, width: 320, height: 200))
+        return buffer
+    }
+
+    private func emptyBuffer() throws -> CVPixelBuffer {
         var created: CVPixelBuffer?
         let status = CVPixelBufferCreate(nil, 320, 180, kCVPixelFormatType_32BGRA,
                                          [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &created)
         #expect(status == kCVReturnSuccess)
-        let buffer = try #require(created)
+        return try #require(created)
+    }
+
+    private func pixelBuffer(red: Bool) throws -> CVPixelBuffer {
+        let buffer = try emptyBuffer()
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         let data = try #require(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt32.self)

@@ -169,7 +169,7 @@ struct DiagnosticsView: View {
             Text(L("Diagnostics", "诊断"))
         } footer: {
             Text(L("Totals only, never uploaded. Turning this off clears them.", "只记汇总次数，不会上传。关闭即清空。"))
-                .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                .font(Ink.detailFont).foregroundStyle(Ink.muted)
         }
         .sheet(isPresented: $preview) {
             DiagnosticPreview(report: report)
@@ -177,7 +177,7 @@ struct DiagnosticsView: View {
     }
 }
 
-private struct DiagnosticPreview: View {
+struct DiagnosticPreview: View {
     let report: DiagnosticTotals
     @Environment(\.dismiss) private var dismiss
     @DiagnosticState private var endpoint = ""
@@ -187,19 +187,19 @@ private struct DiagnosticPreview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(L("Local diagnostic totals", "本机诊断汇总")).font(.title2.bold())
+            Text(L("Local diagnostic totals", "本机诊断汇总")).font(Ink.titleFont)
             Text(L("Counts of launches, captures, recordings, translations, pastes and crashes.",
                    "启动、截图、录屏、翻译、粘贴和崩溃的次数。"))
                 .fixedSize(horizontal: false, vertical: true)
             if let data = try? report.data() {
                 Text(String(decoding: data, as: UTF8.self))
-                    .font(.body.monospaced()).textSelection(.enabled)
+                    .font(Ink.codeFont).textSelection(.enabled)
                     .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                    .background(Ink.card, in: RoundedRectangle(cornerRadius: Ink.controlRadius))
             }
             Text(L("To report a problem, export the counts and attach the file to a GitHub issue.",
                    "如需反馈问题，请导出计数并将文件附加到 GitHub 议题中。"))
-                .font(.callout).foregroundStyle(.secondary)
+                .font(Ink.detailFont).foregroundStyle(Ink.muted)
                 .fixedSize(horizontal: false, vertical: true)
             DisclosureGroup(L("Send to your own server", "发送到自己的服务器")) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -208,7 +208,7 @@ private struct DiagnosticPreview: View {
                         .disabled(sending != nil)
                     Text(L("Only send to a server you trust. The server sees your network address. No credentials, query or fragment are allowed.",
                            "只向可信服务发送，对方可见你的网络地址。网址不能附带凭据、查询参数或片段。"))
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(Ink.detailFont).foregroundStyle(Ink.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Button(L("Send…", "发送…")) { confirmation = true }
@@ -226,7 +226,8 @@ private struct DiagnosticPreview: View {
                 Button(L("Done", "完成")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
-        .frame(width: 475).padding(24)
+        .font(Ink.bodyFont).foregroundStyle(Ink.text)
+        .frame(width: 475).padding(24).background(Ink.base).tint(Ink.accent)
         .alert(L("Send these counts once?", "确认单次发送这些计数？"), isPresented: $confirmation) {
             Button(L("Cancel", "取消"), role: .cancel) {}
             Button(L("Send once", "发送一次"), action: send)

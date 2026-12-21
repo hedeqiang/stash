@@ -224,7 +224,7 @@ struct CloudView: View {
     @Local var confirm = false
     @Local var confirmReset = false
     var body: some View {
-        Form {
+        SettingsForm {
             Section {
                 Toggle(L("Sync with iCloud", "使用 iCloud 同步"), isOn: Binding(get: { link.enabled }, set: { value in
                     if value { if link.needsReset { confirmReset = true } else { confirm = true } } else { link.enable(false) }
@@ -246,10 +246,10 @@ struct CloudView: View {
                 Text(link.supportsSync
                      ? L("History, images and pinboards sync every 5 minutes.", "每 5 分钟同步历史、图片和固定板。")
                      : link.unavailableMessage)
-                    .font(.system(size: 11.5)).foregroundStyle(Ink.muted)
+                    .font(Ink.detailFont).foregroundStyle(Ink.muted)
             }
             link.share.settingsView
-        }.formStyle(.grouped).scrollContentBackground(.hidden)
+        }
         .alert(L("Sync this Mac’s history?", "同步这台 Mac 上的历史？"), isPresented: $confirm) {
             Button(L("Enable sync", "启用同步")) { link.enable(true) }
             Button(L("Cancel", "取消"), role: .cancel) {}

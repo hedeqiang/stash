@@ -767,11 +767,11 @@ private func fieldEditor(_ window: NSWindow) throws -> NSTextView {
             return (max(a, b) + 0.05) / (min(a, b) + 0.05)
         }
         for background in [Palette.controls, Palette.inspector, Palette.card, Palette.row, Palette.active] {
-            for foreground in [Palette.ink, Palette.secondary, Palette.emphasis] {
+            for foreground in [Palette.ink, Palette.secondary, Palette.accent] {
                 #expect(contrast(foreground, background) >= 4.5)
             }
         }
-        #expect(contrast(.white, Palette.action) >= 4.5)
+        #expect(contrast(Palette.onAccent, Palette.accent) >= 4.5)
         #expect(contrast(Palette.checkboxEdge, Palette.inspector) >= 3)
     }
 }
@@ -820,7 +820,7 @@ private func fieldEditor(_ window: NSWindow) throws -> NSTextView {
         let canvas = try #require(canvasIn(host))
         #expect(!window.isVisible)
         #expect(canvas.bounds.width == size.width - 301)
-        #expect(canvas.bounds.height == size.height - 108)
+        #expect(canvas.bounds.height == size.height - (52 + 48 + 2))
         #expect(host.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == appearance)
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -861,7 +861,7 @@ private func fieldEditor(_ window: NSWindow) throws -> NSTextView {
                 let view = try #require(localized.contentView)
                 session.choose(.select)
                 session.select(session.annotations.first { $0.id == box.id })
-                func shoot(_ name: String) async throws {
+                @MainActor func shoot(_ name: String) async throws {
                     view.layoutSubtreeIfNeeded()
                     try await Task.sleep(for: .milliseconds(125))
                     view.layoutSubtreeIfNeeded()

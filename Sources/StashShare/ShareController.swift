@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import StashUI
 
 @MainActor
 public final class ShareController {
@@ -72,17 +73,12 @@ public final class ShareController {
     }
 
     private func beginProgress() {
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 345, height: 88), styleMask: [.titled],
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: ShareProgress.size), styleMask: [.titled],
                             backing: .buffered, defer: false)
         panel.title = shareText("Sharing with a private bucket", "正在分享至私有存储桶")
         panel.isReleasedWhenClosed = false
         panel.level = .floating
-        panel.contentView = NSHostingView(rootView: HStack(spacing: 16) {
-            ProgressView().controlSize(.small)
-            Text(shareText("Uploading…", "正在上传…"))
-            Spacer()
-            Button(shareText("Cancel", "取消")) { [weak self] in self?.transfer?.cancel() }
-        }.padding(18).frame(width: 345))
+        panel.contentView = NSHostingView(rootView: ShareProgress { [weak self] in self?.transfer?.cancel() })
         panel.center()
         progress = panel
         NSApp.activate(ignoringOtherApps: true)
@@ -101,5 +97,22 @@ public final class ShareController {
         }
         NSApp.activate(ignoringOtherApps: true)
         return alert.runModal() == .alertFirstButtonReturn && action != nil
+    }
+}
+
+struct ShareProgress: View {
+    static let size = CGSize(width: 345, height: 88)
+    let cancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 16) {
+            ProgressView().controlSize(.small)
+            Text(shareText("Uploading…", "正在上传…"))
+            Spacer()
+            Button(shareText("Cancel", "取消"), action: cancel)
+        }
+        .font(StashTheme.bodyFont).foregroundStyle(StashTheme.text)
+        .padding(18).frame(width: Self.size.width, height: Self.size.height)
+        .background(StashTheme.base).tint(StashTheme.accent)
     }
 }

@@ -5,7 +5,7 @@ import AVKit
 class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 
-    init<V: View>(_ view: V, size: CGSize, interactive: Bool = true, radius: CGFloat = 16) {
+    init<V: View>(_ view: V, size: CGSize, interactive: Bool = true, radius: CGFloat = Ink.panelRadius) {
         super.init(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isOpaque = false
         backgroundColor = .clear
@@ -37,7 +37,7 @@ final class Panels {
         let animate: Bool
 
         init(screen: CGRect, top: Bool, reduceMotion: Bool, asleep: Bool) {
-            let height = min(screen.height, 440)
+            let height = min(screen.height, ShelfLayout.height)
             target = CGRect(x: screen.minX, y: top ? screen.maxY - height : screen.minY,
                             width: screen.width, height: height)
             // AppKit may suspend the animation indefinitely on a sleeping
@@ -77,7 +77,7 @@ final class Panels {
     @discardableResult
     func prepareShelf(_ model: Browser, width: CGFloat) -> FloatingPanel {
         if let shelf { return shelf }
-        let panel = FloatingPanel(Shelf(model: model), size: CGSize(width: width, height: 440))
+        let panel = FloatingPanel(Shelf(model: model), size: CGSize(width: width, height: ShelfLayout.height))
         shelf = panel
         panel.contentView?.layoutSubtreeIfNeeded()
         return panel
@@ -105,7 +105,7 @@ final class Panels {
         shelf.makeFirstResponder(nil)
         if placement.animate {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.115
+                context.duration = 0.12
                 shelf.animator().setFrame(placement.target, display: true)
                 shelf.animator().alphaValue = 1
             }
@@ -211,17 +211,17 @@ final class Panels {
             }
             if let player = previewPlayer { VideoPlayer(player: player) }
             else if item.kind == .link {
-                EntryPreview(item: item, store: store, full: true)
+                EntryPreview(item: item, store: store, layout: .full)
                 WebActions(item: item, previews: store.linkPreviews, inline: true)
                 Text(item.previewAddress).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
-                    .font(.system(size: 12)).foregroundStyle(Ink.muted)
+                    .font(Ink.detailFont).foregroundStyle(Ink.muted)
             }
-            else if item.kind.isPicture || item.kind == .color { EntryPreview(item: item, store: store, full: true) }
+            else if item.kind.isPicture || item.kind == .color { EntryPreview(item: item, store: store, layout: .full) }
             else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if !item.original.isEmpty { Text(item.original).foregroundStyle(.secondary) }
-                        Text(item.text).font(item.kind == .code ? .body.monospaced() : .body)
+                        Text(item.text).font(item.kind == .code ? Ink.codeFont : Ink.bodyFont).lineSpacing(4)
                     }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                 }
                 if item.kind == .file {
@@ -419,14 +419,14 @@ struct PinView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: state.through ? "cursorarrow.rays" : "pin").foregroundStyle(Ink.orange)
+                Image(systemName: state.through ? "cursorarrow.rays" : "pin").foregroundStyle(Ink.accent)
                 if adjusting && !state.through {
-                    Slider(value: $opacity, in: 0.15...1).controlSize(.small).tint(Ink.orange)
+                    Slider(value: $opacity, in: 0.15...1).controlSize(.small).tint(Ink.accent)
                         .accessibilityLabel(L("Opacity", "透明度"))
                         .onChange(of: opacity) { _, value in update(value, false) }
                 } else if state.through {
                     Text(L("Click-through · restore from the menu bar", "点击穿透 · 可从菜单栏恢复")).lineLimit(1)
-                        .truncationMode(.tail).foregroundStyle(Ink.orange)
+                        .truncationMode(.tail).foregroundStyle(Ink.accent)
                 } else {
                     Text(L("Pinned · ", "已固定 · ") + title).lineLimit(1).truncationMode(.middle)
                 }
@@ -440,7 +440,7 @@ struct PinView: View {
                     .accessibilityValue(opacity.formatted(.percent))
                 Symbol("cursorarrow.rays", L("Click through · restore from menu bar", "点击穿透 · 从菜单栏恢复")) { clickThrough(true) }
                 Symbol("xmark", L("Close", "关闭"), shortcut: "Esc", close)
-            }.font(.system(size: 12)).padding(.leading, 12).padding(.trailing, 6).frame(height: 35)
+            }.font(Ink.detailFont).padding(.leading, 12).padding(.trailing, 6).frame(height: 35)
             Image(nsImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 8))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, 9).padding(.bottom, 9)
@@ -449,7 +449,7 @@ struct PinView: View {
             .overlay {
                 // Clicks pass to the app below. Mark the pin so it does not look stuck.
                 if state.through {
-                    RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.orange, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.accent, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
                 } else {
                     RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line)
                 }
@@ -505,10 +505,10 @@ struct QuickActions: View {
         let active = selected == command
         let done = command == .copy && isCopied
         return Button { perform(command) } label: {
-            Image(systemName: done ? "checkmark" : icon).font(.system(size: 13, weight: done ? .bold : .medium))
-                .foregroundStyle(done ? Ink.success : active ? Ink.orange : Ink.text)
+            Image(systemName: done ? "checkmark" : icon).font(.system(size: 15, weight: done ? .bold : .regular))
+                .foregroundStyle(done ? Ink.success : active ? Ink.accent : Ink.text)
                 .frame(maxWidth: .infinity).frame(height: 32).contentShape(Rectangle())
-                .background(active ? Ink.engaged : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                .background(active ? Ink.selected : Color.clear, in: RoundedRectangle(cornerRadius: 7))
         }.accessibilityLabel(done ? L("Copied", "已复制") : label).help(help(label, command))
             .onHover { inside in
                 if inside { selected = command }
@@ -518,14 +518,14 @@ struct QuickActions: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            EntryPreview(item: item, store: model.store, compact: true)
+            EntryPreview(item: item, store: model.store, layout: .grid)
                 .frame(width: 282, height: 140).clipShape(RoundedRectangle(cornerRadius: 8))
                 .onDrag { model.provider(item) }
                 .overlay(alignment: .topTrailing) {
                     if hovering {
                         Button(action: close) {
                             Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.white).frame(width: 23, height: 23).background(.black.opacity(0.68), in: Circle())
+                                .foregroundStyle(.white).frame(width: 28, height: 28).background(.black.opacity(0.68), in: Circle())
                         }.padding(5).accessibilityLabel(L("Close", "关闭"))
                     }
                 }
@@ -534,8 +534,8 @@ struct QuickActions: View {
                 action("arrow.down.to.line", L("Save", "保存"), .save)
                 action("pencil", Action.edit.label, .edit)
                 action(Action.pin.icon, Action.pin.label, .pin)
-                action("text.alignleft", Action.text.label, .ocr)
-                action("character.bubble", Action.translate.label, .translate)
+                action(Action.text.icon, Action.text.label, .ocr)
+                action(Action.translate.icon, Action.translate.label, .translate)
             }
             HStack(spacing: 7) {
                 if isCopied { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Ink.success) }
@@ -544,7 +544,7 @@ struct QuickActions: View {
                      : L("On your Shelf · drag into any app", "已加入 Shelf · 可直接拖出")).lineLimit(1)
                 Spacer(minLength: 0)
                 if let shortcut { Text(shortcut).foregroundStyle(Ink.muted) }
-            }.font(.system(size: 11.5)).frame(height: 18).padding(.horizontal, 6)
+            }.font(Ink.detailFont).frame(height: 18).padding(.horizontal, 6)
         }.buttonStyle(.plain).foregroundStyle(Ink.text)
             .padding(.horizontal, 9)
             .frame(width: Self.size.width, height: Self.size.height)
@@ -562,6 +562,15 @@ final class StatusChoices: ObservableObject {
 
     enum Command: Hashable {
         case action(Action), recent(UUID), restore, quit
+
+        var icon: String? {
+            switch self {
+            case .action(let action): action.icon
+            case .restore: "cursorarrow.rays"
+            case .quit: "power"
+            case .recent: nil
+            }
+        }
     }
     let recent: [Entry]
     let transfer: TransferMode
@@ -739,27 +748,33 @@ struct StatusSheet: View {
         else if choices.highlight == command { choices.highlight = nil }
     }
 
-    @ViewBuilder private func row(_ command: StatusChoices.Command, icons: Bool = false) -> some View {
+    @ViewBuilder private func row(_ command: StatusChoices.Command) -> some View {
         let action: Action? = { if case .action(let value) = command { return value }; return nil }()
         let selected = choices.highlight == command
         let on = choices.isOn(command)
         Button { choices.choose(command) } label: {
             HStack(spacing: 8) {
-                Group {
-                    if icons, let action {
-                        if action == .text { Text("T").font(.system(size: 15, weight: .medium)) }
-                        else { Image(systemName: action.icon) }
-                    } else if on == true {
-                        Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(Ink.orange)
-                    } else { Color.clear }
-                }.frame(width: 18, height: 18).foregroundStyle(Ink.text.opacity(0.88))
-                Text(choices.title(command)).font(.system(size: 13)).foregroundStyle(Ink.text)
-                Spacer(minLength: 4)
-                if command == .action(.pause) && choices.paused {
-                    Text(L("until resumed", "直到恢复")).font(.system(size: 12)).foregroundStyle(Ink.muted).lineLimit(1)
-                } else if let action, let shortcut = choices.shortcuts[action]?.label ?? (action == .settings ? "⌘," : nil) {
-                    Text(shortcut).font(.system(size: 12)).foregroundStyle(Ink.muted).lineLimit(1)
+                if let icon = command.icon {
+                    Image(systemName: icon).font(.system(size: 14)).frame(width: 18, height: 18)
+                        .foregroundStyle(Ink.text.opacity(0.88)).accessibilityHidden(true)
                 }
+                HStack(spacing: 4) {
+                    Text(choices.title(command)).font(Ink.controlFont).foregroundStyle(Ink.text).lineLimit(1)
+                    if on == true {
+                        Image(systemName: "checkmark").font(Ink.detailFont.bold()).foregroundStyle(Ink.accent)
+                            .accessibilityHidden(true)
+                    }
+                }
+                Spacer(minLength: 0)
+                Group {
+                    if command == .action(.pause) && choices.paused {
+                        Text(L("until resumed", "直到恢复"))
+                    } else if command == .quit {
+                        Text("⌘Q")
+                    } else if let action, let shortcut = choices.shortcuts[action]?.label ?? (action == .settings ? "⌘," : nil) {
+                        Text(shortcut)
+                    }
+                }.font(Ink.detailFont).foregroundStyle(Ink.muted).fixedSize()
             }.padding(.horizontal, 8).frame(height: rowHeight)
                 .background(selected ? Ink.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
@@ -779,7 +794,7 @@ struct StatusSheet: View {
             Group {
                 if let image = images[entry.id] {
                     Image(nsImage: image).resizable().scaledToFit().frame(width: 68, height: 52)
-                        .background(Ink.rgb(0xECEEF1))
+                        .background(Ink.canvas)
                         .overlay {
                             if entry.kind == .recording { Image(systemName: "play.fill").foregroundStyle(.white).shadow(radius: 3) }
                         }
@@ -791,13 +806,13 @@ struct StatusSheet: View {
                     Text(String(entry.displayTitle.prefix(70)))
                         .lineLimit(4).multilineTextAlignment(.leading)
                         .font(.system(size: 9.5, design: entry.kind == .code ? .monospaced : .default))
-                        .foregroundStyle(entry.kind == .code ? entry.kind.tint : Ink.text)
+                        .foregroundStyle(entry.kind == .code ? Ink.muted : Ink.text)
                         .padding(6).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .background(entry.kind == .code ? Ink.center : Ink.fill)
+                        .background(entry.kind == .code ? Ink.canvas : Ink.hover)
                 }
             }.frame(width: 68, height: 52)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? Ink.orange : .clear, lineWidth: 1.5))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? Ink.accent : .clear, lineWidth: Ink.focusWidth))
         }.onHover { hover(command, $0) }
             .help(entry.displayTitle).accessibilityLabel(choices.transfer.title() + " " + entry.displayTitle)
             .stashSelection(selected)
@@ -806,11 +821,11 @@ struct StatusSheet: View {
 
     private var commands: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(choices.main, id: \.self) { row($0, icons: true) }
+            ForEach(choices.main, id: \.self) { row($0) }
             if !choices.recent.isEmpty {
                 divider
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(L("RECENT", "最近使用")).tracking(0.65).font(.system(size: 10.5, weight: .semibold))
+                    Text(L("Recent", "最近使用")).font(Ink.metaFont.weight(.semibold))
                         .foregroundStyle(Ink.muted)
                     HStack(spacing: 6) { ForEach(choices.recent) { tile($0) } }
                 }.padding(.leading, 7).frame(height: 79)
@@ -836,7 +851,7 @@ struct StatusSheet: View {
             } else { commands }
         }.padding(7)
             .frame(width: size.width, height: size.height)
-            .background(Ink.adaptive(0x1A1B1F, 0xFFFFFF), in: RoundedRectangle(cornerRadius: 12))
+            .background(Ink.base, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.overlay.opacity(0.10)))
     }
 }

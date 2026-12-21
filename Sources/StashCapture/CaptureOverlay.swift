@@ -144,7 +144,9 @@ final class CaptureOverlay: NSView {
     private func placeToolbar() {
         guard !dragging, let toolbar, let toolbarBottom else { return }
         let region = picker.mode == .window || picker.mode == .display ? CGRect.zero : selection.rect
-        let inset = CaptureDecoration.toolbarInset(in: bounds, size: toolbar.frame.size, avoiding: region)
+        // Space can create a selection before AppKit has laid out the bar for the first time.
+        let size = toolbar.frame.isEmpty ? toolbar.fittingSize : toolbar.frame.size
+        let inset = CaptureDecoration.toolbarInset(in: bounds, size: size, avoiding: region)
         if toolbarBottom.constant != -inset {
             toolbarBottom.constant = -inset
             layoutSubtreeIfNeeded()
@@ -491,30 +493,36 @@ final class CaptureOverlay: NSView {
 /// Everything here is drawn outside the video pipeline.
 @MainActor
 enum CaptureDecoration {
-    static let surface = NSColor(srgbRed: 0.078, green: 0.082, blue: 0.098, alpha: 1)
-    private static func rgb(_ value: Int, alpha: CGFloat = 1) -> NSColor {
-        NSColor(srgbRed: CGFloat(value >> 16 & 0xFF) / 255, green: CGFloat(value >> 8 & 0xFF) / 255,
-                blue: CGFloat(value & 0xFF) / 255, alpha: alpha)
+    // Resolve against dark Aqua even when AppKit draws over a light desktop.
+    private static func dark(_ value: Color) -> NSColor {
+        var environment = EnvironmentValues()
+        environment.colorScheme = .dark
+        let rgb = value.resolve(in: environment)
+        return NSColor(srgbRed: CGFloat(rgb.red), green: CGFloat(rgb.green), blue: CGFloat(rgb.blue), alpha: 1)
     }
-    /// #F08A5D, the brand accent on dark surfaces.
-    static let highlight = rgb(0xF08A5D)
-    /// #E5544A while recording, #E9B44C while paused.
-    static let red = rgb(0xE5544A)
-    static let paused = rgb(0xE9B44C)
-    private static let recordingHint = rgb(0xF08A80)
-    private static let windowFill = rgb(0x5B8DEF, alpha: 0.28)
-    private static let windowOutline = rgb(0x6E95F0)
+    static let surface = dark(.captureSurface)
+    static let highlight = dark(.captureAccent)
+    static let red = dark(.captureRecording)
+    static let paused = dark(.capturePaused)
+    private static let recordingHint = red
+    private static let windowFill = highlight.withAlphaComponent(0.28)
+    private static let windowOutline = highlight
 
-    /// Prefer the bottom edge, but keep handles reachable after selecting near that edge.
+    // Flipped view coordinates. The size label sits above the selection.
+    private static let labelHeight: CGFloat = 30
+    private static let labelGap: CGFloat = 7
+
     static func toolbarInset(in bounds: CGRect, size: CGSize, avoiding area: CGRect) -> CGFloat {
-        let inset: CGFloat = 52
-        guard !area.isEmpty else { return inset }
-        let bottom = CGRect(x: bounds.midX - size.width / 2, y: bounds.maxY - size.height - inset,
-                            width: size.width, height: size.height)
-        let top = CGRect(x: bottom.minX, y: bounds.minY + inset, width: size.width, height: size.height)
-        let handles = area.insetBy(dx: -10, dy: -10)
-        if bottom.intersects(handles), !top.intersects(handles) { return bounds.height - size.height - inset }
-        return inset
+        let gap: CGFloat = 12
+        let edge: CGFloat = 8
+        let rest = max(edge, min(52, bounds.height - size.height - edge))
+        guard !area.isEmpty, size.height > 0 else { return rest }
+        let below = bounds.maxY - area.maxY - gap - size.height
+        if below >= edge { return below }
+        let above = area.minY - labelHeight - labelGap - gap
+        if above - size.height >= bounds.minY + edge { return bounds.maxY - above }
+        // A nearly full-height selection has no clear strip. Preserve access to the toolbar.
+        return rest
     }
 
     private static func shade(_ bounds: CGRect, outside area: CGRect) {
@@ -614,18 +622,18 @@ enum CaptureDecoration {
 
     static func label(_ text: String, hint: String = "", relativeTo area: CGRect, in bounds: CGRect,
                       centered: Bool = false, middle: Bool = false, dot: NSColor? = nil, tint: NSColor? = nil) {
-        let font = NSFont.monospacedSystemFont(ofSize: dot == nil ? 12.5 : 11.75, weight: .regular)
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         let title = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.white])
         if !hint.isEmpty {
             title.append(NSAttributedString(string: "  " + hint, attributes: [.font: font, .foregroundColor: tint ?? highlight]))
         }
         let size = title.size()
         let width = ceil(size.width) + (dot == nil ? 20 : 36)
-        let height: CGFloat = dot == nil ? 30 : 26
+        let height: CGFloat = dot == nil ? labelHeight : 26
         let ideal = centered ? area.midX - width / 2 : area.minX
         let x = max(6, min(bounds.maxX - width - 6, ideal))
         let preferred = middle ? area.midY - height / 2
-            : area.minY < height + 12 ? area.minY + 9 : area.minY - height - 7
+            : area.minY < height + 12 ? area.minY + 9 : area.minY - height - labelGap
         let y = max(6, min(bounds.maxY - height - 6, preferred))
         let rect = CGRect(x: x, y: y, width: width, height: height)
         surface.setFill()
@@ -683,7 +691,7 @@ enum CaptureDecoration {
         circle.stroke()
         let coordinate = "x \(Int(px)) · y \(Int(py))"
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular), .foregroundColor: NSColor.white
+            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: NSColor.white
         ]
         let size = coordinate.size(withAttributes: attrs)
         let width = ceil(size.width) + 16

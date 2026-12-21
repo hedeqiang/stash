@@ -163,6 +163,8 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
 
 @Test func switchingServicesProtectsPendingEdits() {
     var selection = ServiceSelection()
+    #expect(selection.current.id == ServiceSelection.overview.id)
+    selection.select(.init(id: "openai"))
     selection.hasEdits = true
     selection.select(.init(id: "openai"))
     #expect(selection.pending == nil)
@@ -170,6 +172,10 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     #expect(selection.current.id == "openai")
     #expect(selection.pending?.id == "apple")
     selection.pending = nil // Keep editing
+    selection.select(ServiceSelection.overview)
+    #expect(selection.pending?.id == ServiceSelection.overview.id)
+    #expect(selection.current.id == "openai")
+    selection.pending = nil
     #expect(selection.hasEdits)
     let custom = ModelService(name: "Draft", format: .openAI, baseURL: "")
     selection.select(.init(id: custom.id, draft: custom))
@@ -507,7 +513,7 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
                 #expect(contrast(foreground, background) >= 4.5)
             }
         }
-        #expect(contrast(.white, Style.prominent) >= 4.5)
+        #expect(contrast(Style.onAccent, Style.accent) >= 4.5)
         #expect(contrast(Style.ready, Style.control) >= 3)
     }
 }
@@ -661,6 +667,10 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     // The whole page, so the Advanced card below the services is checked too.
     try await capture(TranslationSettings(preferences: prefs),
                       size: CGSize(width: 1024, height: 1000), name: "TranslationSettingsFull")
+    prefs.requestedService = "openai"
+    try await capture(TranslationSettings(preferences: prefs),
+                      size: CGSize(width: 605, height: 500), name: "TranslationService")
+    #expect(prefs.requestedService == nil)
     let candidates = ["sample/text-fast", "sample/text-balanced", "sample/text-large", "sample/text-long-context"]
     try await capture(ModelChoices(models: candidates, selected: candidates[1], select: { _ in }, dismiss: {}),
                       size: CGSize(width: 350, height: 177), name: "ModelChoices")
@@ -698,18 +708,39 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     try #require(fallback.result.fallback && fallback.result.complete)
     try await render(shot, name: "TranslationScreenshot")
     try await render(fallback, name: "TranslationFallback")
+    let compact = TranslationCard(workspace: fallback, copy: { _ in }, paste: { _ in }, manage: {}, close: {},
+                                  showEngines: {})
+    let compactSize = CGSize(width: 480, height: 222)
+    let fitted = NSHostingController(rootView: compact).sizeThatFits(in: compactSize)
+    #expect(fitted.width <= compactSize.width)
+    try await capture(compact, size: compactSize, name: "TranslationFallbackCompact")
     // The same cards in Simplified Chinese, so clipped or crowded labels show up.
     try await inPreviewLanguage("zh-Hans") {
+        try await render(workspace, name: "TranslationConsentZh")
         workspace.compareWith = nil
         workspace.choose("apple")
         for _ in 0..<40 where workspace.pending { await Task.yield() }
         try await render(workspace, name: "TranslationZh")
+        let reference = TranslationWorkspace(preferences: prefs, text: "In the morning, mist rises along the river.",
+            isSelection: true, local: PreviewEngine("清晨，薄雾沿着河流升起。"), onSave: { _, _ in })
+        reference.request()
+        for _ in 0..<40 where reference.pending { await Task.yield() }
+        try #require(reference.result.complete)
+        try await render(reference, name: "TranslationReferenceZh")
+        prefs.requestedService = "openai"
+        try await capture(TranslationSettings(preferences: prefs),
+                          size: CGSize(width: 605, height: 500), name: "TranslationServiceZh")
         workspace.compareWith = "sample"
         workspace.refreshTranslation()
         if let consent = workspace.consent { workspace.allow(consent) }
         for _ in 0..<40 where workspace.pending { await Task.yield() }
         try await render(workspace, name: "TranslationCompareZh")
         try await render(shot, name: "TranslationScreenshotZh")
+        // Errors are localized when the request fails, before SwiftUI renders the status.
+        fallback.request()
+        for _ in 0..<40 where fallback.pending { await Task.yield() }
+        try #require(fallback.result.fallback && fallback.result.complete)
+        #expect(fallback.result.fallbackReason == TranslationFailure.http(503).localizedDescription)
         try await render(fallback, name: "TranslationFallbackZh")
     }
 }

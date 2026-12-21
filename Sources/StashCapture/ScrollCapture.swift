@@ -345,7 +345,7 @@ struct ScrollControls: View {
             // A warning replaces the "keep scrolling" arrow, so the bar never asks for both.
             Image(systemName: session.warning == nil ? "arrow.down" : "exclamationmark.triangle")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(session.warning == nil ? Color.captureAccentLight : Color.capturePaused)
+                .foregroundStyle(session.warning == nil ? Color.captureAccent : Color.capturePaused)
                 .frame(width: 16).accessibilityHidden(true)
             // A fixed width keeps the panel from clipping a warning or the Retry button.
             HStack(spacing: 8) {

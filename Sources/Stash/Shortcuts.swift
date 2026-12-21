@@ -278,14 +278,14 @@ struct ShortcutSettings: View {
     }
 
     var body: some View {
-        Form {
+        SettingsForm {
             Section {
                 Text(L("Click a shortcut, then press a combination with ⌘, ⌥ or ⌃. Esc cancels.", "点击快捷键后按下含 ⌘、⌥ 或 ⌃ 的组合，Esc 取消。"))
-                    .font(.system(size: 12)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+                    .font(Ink.detailFont).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
             }
             if let warning = shortcuts.warning {
                 Section {
-                    Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(Ink.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -294,7 +294,7 @@ struct ShortcutSettings: View {
                     ForEach(section.actions, id: \.self) { action in row(action) }
                 }
             }
-        }.formStyle(.grouped)
+        }
             .onAppear { shortcuts.refreshSystemKeys() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 shortcuts.refreshSystemKeys()
@@ -312,14 +312,14 @@ struct ShortcutSettings: View {
             }
             Spacer()
             if shortcuts.usedByMacOS(action) {
-                Text(L("Used by macOS", "已被 macOS 使用")).foregroundStyle(.orange)
+                Text(L("Used by macOS", "已被 macOS 使用")).foregroundStyle(Ink.warning)
                     .help(L("macOS handles it first. Choose another, or turn it off in System Settings → Keyboard.",
                             "macOS 会优先响应。请换一个，或在系统设置 → 键盘中关闭它。"))
             } else if shortcuts.conflicts.contains(action) {
                 if let shortcut = shortcuts.bindings[action], let other = shortcuts.duplicate(of: shortcut, except: action) {
-                    Text(L("Same as “\(other.label)”", "与「\(other.label)」相同")).foregroundStyle(.orange)
+                    Text(L("Same as “\(other.label)”", "与「\(other.label)」相同")).foregroundStyle(Ink.warning)
                 } else {
-                    Text(L("In use", "已被占用")).foregroundStyle(.orange)
+                    Text(L("In use", "已被占用")).foregroundStyle(Ink.warning)
                 }
             }
             Button(shortcuts.label(for: action)) {

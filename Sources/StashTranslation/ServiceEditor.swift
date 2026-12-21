@@ -1,3 +1,4 @@
+import StashUI
 import CryptoKit
 import SwiftUI
 
@@ -88,7 +89,7 @@ struct ServiceEditor: View {
                                 Button(eraseKey ? localized("Undo", "撤销") : localized("Erase", "清除")) {
                                     eraseKey.toggle()
                                     editSecret("")
-                                }.buttonStyle(.plain).foregroundStyle(Style.muted).font(.system(size: 11))
+                                }.buttonStyle(.plain).foregroundStyle(Style.muted).font(StashTheme.metaFont)
                             }
                         }
                     } accessory: {
@@ -117,7 +118,7 @@ struct ServiceEditor: View {
                         .frame(width: 7, height: 7)
                 }
                 Text(status.isEmpty ? idleStatus : status)
-                    .font(.system(size: 12)).foregroundStyle(failed ? Style.warning : Style.muted)
+                    .font(StashTheme.detailFont).foregroundStyle(failed ? Style.warning : Style.muted)
                     .lineLimit(2).help(status.isEmpty ? testHelp : status)
                 Spacer(minLength: 0)
                 if draft.preset == nil {
@@ -182,7 +183,7 @@ struct ServiceEditor: View {
                 if draft.preset == nil {
                     let hint = localized("Name", "名称")
                     TextField(hint, text: $draft.name, prompt: Style.placeholder(hint))
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(StashTheme.headingFont)
                     if isNew {
                         Picker(localized("Format", "格式"), selection: $draft.format) {
                             ForEach(ModelService.Format.allCases, id: \.self) {
@@ -191,16 +192,16 @@ struct ServiceEditor: View {
                         }.pickerStyle(.segmented).labelsHidden().fixedSize()
                     } else {
                         Text(localized("\(draft.format.rawValue)-compatible · added by you", "兼容 \(draft.format.rawValue) · 手动添加"))
-                            .font(.system(size: 12)).foregroundStyle(Style.muted)
+                            .font(StashTheme.detailFont).foregroundStyle(Style.muted)
                     }
                 } else {
-                    Text(draft.name).font(.system(size: 16, weight: .semibold))
+                    Text(draft.name).font(StashTheme.headingFont)
                     Text(localized("\(draft.format.rawValue) format · preset", "\(draft.format.rawValue) 格式 · 预设"))
-                        .font(.system(size: 12)).foregroundStyle(Style.muted)
+                        .font(StashTheme.detailFont).foregroundStyle(Style.muted)
                 }
             }.lineLimit(1)
             Spacer(minLength: 0)
-            Text(localized("Enabled", "启用")).font(.system(size: 12)).foregroundStyle(Style.muted)
+            Text(localized("Enabled", "启用")).font(StashTheme.detailFont).foregroundStyle(Style.muted)
                 .accessibilityHidden(true)
             let show = localized("Show \(draft.name) in the translate window", "在翻译窗口中显示 \(draft.name)")
             Toggle(isOn: Binding(get: { draft.enabled }, set: { enabled in
@@ -226,13 +227,13 @@ struct ServiceEditor: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     content().accessibilityLabel(label)
-                        .font(.system(size: 12, design: .monospaced))
+                        .font(StashTheme.codeFont)
                         .padding(.horizontal, 11).frame(maxWidth: .infinity, alignment: .leading).frame(height: 30)
                         .background(Style.control, in: RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(readOnly ? .clear : Style.border))
                     if !readOnly { accessory().frame(width: 28, height: 30) }
                 }
-                Text(hint).font(.system(size: 11.5)).foregroundStyle(warning ? Style.warning : Style.muted)
+                Text(hint).font(StashTheme.detailFont).foregroundStyle(warning ? Style.warning : Style.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }.disabled(operation != nil)
@@ -240,8 +241,8 @@ struct ServiceEditor: View {
 
     private func icon(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 12))
-                .foregroundStyle(Style.muted).frame(width: 26, height: 26).contentShape(Rectangle())
+            Image(systemName: symbol).font(StashTheme.detailFont)
+                .foregroundStyle(Style.muted).frame(width: 28, height: 28).contentShape(Rectangle())
         }.buttonStyle(.plain).help(title).accessibilityLabel(title)
     }
 
@@ -639,7 +640,7 @@ struct ModelChoices: View {
                     }
                     .onKeyPress(.upArrow) { move(-1, in: matches); return .handled }
                     .onKeyPress(.downArrow) { move(1, in: matches); return .handled }
-                Text(String(matches.count)).font(.caption.monospacedDigit()).foregroundStyle(Style.muted)
+                Text(String(matches.count)).font(StashTheme.metaFont.monospacedDigit()).foregroundStyle(Style.muted)
             }.padding(.horizontal, 14).frame(height: 40)
             Style.divider.frame(height: 1)
             if matches.isEmpty {
@@ -674,7 +675,7 @@ struct ModelChoices: View {
                 }
             }
         }.frame(width: 350).background(Style.panel)
-            .foregroundStyle(Style.label).font(.system(size: 13))
+            .foregroundStyle(Style.label).font(StashTheme.bodyFont)
             .onExitCommand(perform: dismiss)
             .onAppear {
                 highlight = models.contains(selected) ? selected : models.first

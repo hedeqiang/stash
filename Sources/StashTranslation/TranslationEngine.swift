@@ -80,7 +80,9 @@ enum TranslationFailure: LocalizedError, Equatable {
         case .interrupted: localized("Response was cut short. Try again.", "译文不完整，请重试。")
         case .empty: localized("The service returned no text.", "服务未返回译文。")
         case .invalidResponse: localized("Check the service format and model.", "请检查服务格式和模型。")
-        case let .http(code): localized("Service returned HTTP \(code). Check the model and key.", "服务返回 HTTP \(code)，请检查模型和密钥。")
+        case let .http(code) where (500...599).contains(code):
+            localized("HTTP \(code). Try again later.", "服务返回 HTTP \(code)，请稍后重试。")
+        case let .http(code): localized("HTTP \(code). Check the model and key.", "服务返回 HTTP \(code)，请检查模型和密钥。")
         }
     }
 }

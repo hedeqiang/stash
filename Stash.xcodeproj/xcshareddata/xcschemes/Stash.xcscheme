@@ -14,7 +14,7 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "2A31329D34DDA4D9DB3DA864000AEC5C"
+               BlueprintIdentifier = "792E7C38F2585FB1A94CC050E5CB2DD4"
                BuildableName = "Stash.app"
                BlueprintName = "Stash"
                ReferencedContainer = "container:Stash.xcodeproj">
@@ -30,7 +30,7 @@
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "2A31329D34DDA4D9DB3DA864000AEC5C"
+            BlueprintIdentifier = "792E7C38F2585FB1A94CC050E5CB2DD4"
             BuildableName = "Stash.app"
             BlueprintName = "Stash"
             ReferencedContainer = "container:Stash.xcodeproj">
@@ -53,7 +53,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "2A31329D34DDA4D9DB3DA864000AEC5C"
+            BlueprintIdentifier = "792E7C38F2585FB1A94CC050E5CB2DD4"
             BuildableName = "Stash.app"
             BlueprintName = "Stash"
             ReferencedContainer = "container:Stash.xcodeproj">
@@ -70,7 +70,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "2A31329D34DDA4D9DB3DA864000AEC5C"
+            BlueprintIdentifier = "792E7C38F2585FB1A94CC050E5CB2DD4"
             BuildableName = "Stash.app"
             BlueprintName = "Stash"
             ReferencedContainer = "container:Stash.xcodeproj">

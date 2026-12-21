@@ -32,7 +32,7 @@ public enum CaptureMode: String, CaseIterable {
         case .region: "viewfinder"
         case .window: "macwindow"
         case .display: "display"
-        case .text: "textformat"
+        case .text: "text.viewfinder"
         case .translate: "character.bubble"
         case .scroll: "arrow.up.and.down.square"
         case .record: "record.circle"

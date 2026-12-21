@@ -328,6 +328,10 @@ import Testing
         #expect(shelf.selection == second.id)
         shelf.queuing = true
         shelf.choose(first)
+        let head = Card(model: shelf, item: first, index: 1)
+        let focused = Card(model: shelf, item: second, index: 0)
+        #expect(head.position == 0 && !head.selected && !head.cursor)
+        #expect(focused.position == nil && focused.selected && focused.cursor)
         shelf.choose(second)
         #expect(shelf.queue == [first.id, second.id] && shelf.selection == second.id)
         shelf.choose(first)

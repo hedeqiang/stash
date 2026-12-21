@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftUI
 @testable import StashShare
 
 private let configuration = ShareConfiguration(enabled: true, endpoint: "https://storage.example.invalid", bucket: "demo")
@@ -139,4 +140,26 @@ private final class StubStorage: URLProtocol, @unchecked Sendable {
     #expect(SharePreferences(defaults: defaults).saved == configuration)
     try preferences.setEnabled(false)
     #expect(!SharePreferences(defaults: defaults).saved.enabled)
+}
+
+@MainActor @Test func shareProgressPreview() async throws {
+    _ = NSApplication.shared
+    let host = NSHostingView(rootView: ShareProgress { Issue.record("Unexpected cancellation") })
+    #expect(host.fittingSize == ShareProgress.size)
+    guard let folder = ProcessInfo.processInfo.environment["STASH_SNAPSHOTS"], !folder.isEmpty else { return }
+    let panel = NSPanel(contentRect: CGRect(origin: .zero, size: ShareProgress.size), styleMask: .borderless,
+                        backing: .buffered, defer: false)
+    panel.isReleasedWhenClosed = false
+    defer { panel.contentView = nil; panel.close() }
+    panel.contentView = host
+    panel.appearance = NSAppearance(named: .darkAqua)
+    try await Task.sleep(for: .milliseconds(60))
+    host.layoutSubtreeIfNeeded()
+    #expect(!panel.isVisible)
+    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let directory = URL(fileURLWithPath: folder, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try #require(bitmap.representation(using: .png, properties: [:]))
+        .write(to: directory.appendingPathComponent("ShareProgress.png"))
 }

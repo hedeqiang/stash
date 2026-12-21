@@ -1,5 +1,6 @@
 import ScreenCaptureKit
 import SwiftUI
+import StashUI
 
 @MainActor
 final class CapturePicker: ObservableObject {
@@ -222,21 +223,21 @@ struct CaptureKeyGuide: View {
 
     private func row(_ keys: String, _ description: String) -> some View {
         HStack {
-            Text(description).foregroundStyle(.white)
+            Text(description).foregroundStyle(StashTheme.text)
             Spacer(minLength: 12)
-            Text(keys).font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(.white).padding(.horizontal, 7).frame(height: 23)
-                .background(.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 5))
+            Text(keys).font(StashTheme.codeFont.weight(.medium))
+                .foregroundStyle(StashTheme.text).padding(.horizontal, 7).frame(height: 23)
+                .background(StashTheme.hover, in: RoundedRectangle(cornerRadius: 5))
         }.accessibilityElement(children: .combine)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Label(local("Keyboard shortcuts", "键盘快捷键"), systemImage: "keyboard").font(.headline)
+                Label(local("Keyboard shortcuts", "键盘快捷键"), systemImage: "keyboard").font(StashTheme.headingFont)
                 Spacer()
                 Button(action: dismiss) {
-                    Text(local("Esc  Close", "Esc  关闭")).foregroundStyle(Color.captureSecondary)
+                    Text(local("Esc  Close", "Esc  关闭")).foregroundStyle(Color.captureSecondary).frame(minHeight: 28)
                 }.buttonStyle(.plain)
             }.padding(.bottom, 5)
             row(local("Space", "空格"), local("Create a centered area", "创建居中选区"))
@@ -259,10 +260,10 @@ struct CaptureKeyGuide: View {
             row("↩", picker.actionTitle)
             row("Esc", local("Cancel selection", "取消选择"))
         }
-        .font(.system(size: 13)).foregroundStyle(.white)
+        .font(StashTheme.bodyFont).foregroundStyle(StashTheme.text)
         .padding(18).frame(width: 376)
         .background(Color.captureSurface, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.15)))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(StashTheme.line))
         .preferredColorScheme(.dark)
     }
 }
@@ -272,12 +273,12 @@ struct CaptureTools: View {
     var capture: () -> Void
     var compact = false
 
-    private static let idle = Color(red: 201 / 255, green: 203 / 255, blue: 209 / 255)
+    private static let idle = Color.captureSecondary
     /// Below this display width the bar drops its captions.
     static let compactWidth: CGFloat = 900
 
     private var separator: some View {
-        Rectangle().fill(.white.opacity(0.14)).frame(width: 1, height: 22).padding(.horizontal, 5)
+        Rectangle().fill(StashTheme.line).frame(width: 1, height: 22).padding(.horizontal, 5)
     }
 
     private func tip(_ mode: CaptureMode) -> String {
@@ -311,14 +312,11 @@ struct CaptureTools: View {
             ForEach(picker.modes, id: \.self) { mode in
                 let selected = picker.mode == mode
                 Button { picker.choose(mode) } label: {
-                    Group {
-                        if mode == .text { Text("T").font(.system(size: 16, weight: .medium)) }
-                        else { Image(systemName: mode.symbol).font(.system(size: 14)) }
-                    }
-                    .foregroundStyle(selected ? .white : Self.idle)
+                    Image(systemName: mode.symbol).font(.system(size: 14))
+                    .foregroundStyle(selected ? Color.captureForeground : Self.idle)
                     .frame(width: selected ? 36 : 33, height: 36)
                     .contentShape(Rectangle())
-                    .background(selected ? (mode == .record ? Color.captureRed : Color.captureAccent) : .clear,
+                    .background(selected ? (mode == .record ? Color.captureRecording : Color.captureAccent) : .clear,
                                 in: RoundedRectangle(cornerRadius: 9))
                 }
                 .accessibilityLabel(mode.label)
@@ -327,7 +325,7 @@ struct CaptureTools: View {
             }
             if !compact {
                 reserving(picker.modes.filter { $0 != .record }, { caption($0) }, current: picker.mode)
-                    .font(.system(size: 12)).foregroundStyle(Self.idle).padding(.horizontal, 6)
+                    .font(StashTheme.detailFont).foregroundStyle(Self.idle).padding(.horizontal, 6)
             }
             separator
             Button { picker.cycleDelay() } label: {
@@ -337,8 +335,8 @@ struct CaptureTools: View {
                     reserving([local("Off", "关闭")] + CapturePicker.delays.filter { $0 > 0 }.map { "\($0) s" },
                               { Text($0) }, current: picker.delayLabel)
                 }
-                .font(.system(size: 12)).monospacedDigit()
-                .foregroundStyle(picker.delay > 0 ? Color.captureAccentLight : Self.idle)
+                .font(StashTheme.detailFont).monospacedDigit()
+                .foregroundStyle(picker.delay > 0 ? Color.captureAccent : Self.idle)
                 .padding(.horizontal, 8).frame(minHeight: 36).contentShape(Rectangle())
             }
             .accessibilityLabel(local("Delay", "延时")).accessibilityValue(picker.delayLabel)
@@ -346,7 +344,7 @@ struct CaptureTools: View {
             Button { picker.cursor.toggle() } label: {
                 Image(systemName: picker.cursor ? "cursorarrow.rays" : "cursorarrow")
                     .frame(width: 34, height: 36).contentShape(Rectangle())
-                    .foregroundStyle(picker.cursor && picker.mode != .scroll ? Color.captureAccentLight : Color.captureSecondary)
+                    .foregroundStyle(picker.cursor && picker.mode != .scroll ? Color.captureAccent : Color.captureSecondary)
             }
             .disabled(picker.mode == .scroll)
             .help(local("Include pointer (C)", "包含光标 (C)")).accessibilityLabel(local("Include pointer", "包含光标"))
@@ -356,10 +354,10 @@ struct CaptureTools: View {
                 Button { picker.shadow.toggle() } label: {
                     Group {
                         if compact { Image(systemName: "square.on.square") }
-                        else { Text(local("Shadow", "阴影")).font(.system(size: 12)) }
+                        else { Text(local("Shadow", "阴影")).font(StashTheme.detailFont) }
                     }.padding(.horizontal, 6).frame(minWidth: 32, minHeight: 32)
-                        .foregroundStyle(picker.shadow && available ? Color.captureAccentLight : .captureSecondary)
-                        .background(.white.opacity(picker.shadow && available ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 7))
+                        .foregroundStyle(picker.shadow && available ? Color.captureAccent : .captureSecondary)
+                        .background(StashTheme.overlay.opacity(picker.shadow && available ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 7))
                 }
                 .disabled(!available)
                 .accessibilityLabel(local("Shadow", "阴影"))
@@ -375,17 +373,17 @@ struct CaptureTools: View {
                                   current: picker.actionTitle).fontWeight(.semibold)
                     }
                     Image(systemName: "return").font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color(white: 0.36))
+                        .foregroundStyle(Color.captureForeground)
                 }
                 .padding(.horizontal, 10).frame(minWidth: compact ? 36 : 90, minHeight: 32)
-                .foregroundStyle(Color.captureSurface).background(Color(white: 0.95), in: RoundedRectangle(cornerRadius: 8))
+                .foregroundStyle(Color.captureForeground).background(Color.captureAccent, in: RoundedRectangle(cornerRadius: 8))
             }.accessibilityLabel(picker.actionTitle).help(picker.actionTitle + " (↩)")
             Button { picker.cancel() } label: {
                 HStack(spacing: 4) {
                     Text("Esc").fontWeight(.semibold).foregroundStyle(Self.idle)
                     if !compact { Text(local("cancel", "取消")).foregroundStyle(Color.captureSecondary) }
                 }
-                .font(.system(size: 12)).padding(.horizontal, 8).frame(height: 36).contentShape(Rectangle())
+                .font(StashTheme.detailFont).padding(.horizontal, 8).frame(height: 36).contentShape(Rectangle())
             }.accessibilityLabel(local("Cancel", "取消")).help(local("Cancel (Esc)", "取消 (Esc)"))
         }.captureBar()
     }

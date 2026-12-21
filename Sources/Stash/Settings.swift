@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 import ServiceManagement
 import StashEditor
+import StashUI
 import StashTranslation
 
 enum Page: Int, CaseIterable {
@@ -68,7 +69,7 @@ private struct IgnoredAppRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(app?.name ?? id).lineLimit(1)
                 if app != nil {
-                    Text(id).font(.system(size: 11)).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
+                    Text(id).font(Ink.metaFont).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
                 }
             }
             Spacer()
@@ -476,10 +477,10 @@ struct AppDragChip: View {
         HStack(spacing: 7) {
             Image(nsImage: PermissionDragSource.icon(for: url)).resizable().frame(width: 23, height: 23)
             Text(url.lastPathComponent).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-            Image(systemName: "hand.draw").font(.system(size: 13)).foregroundStyle(Ink.orange)
+            Image(systemName: "hand.draw").font(.system(size: 13)).foregroundStyle(Ink.accent)
         }.padding(.horizontal, 9).frame(minWidth: 128, maxWidth: 175).frame(height: 36)
-            .background(Ink.orange.opacity(hovered ? 0.19 : 0.07), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.orange.opacity(hovered ? 1 : 0.65),
+            .background(Ink.accent.opacity(hovered ? 0.19 : 0.07), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Ink.accent.opacity(hovered ? 1 : 0.65),
                      style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
             .overlay(PermissionDragArea(appURL: url, completed: completed))
             .onHover { hovered = $0 }
@@ -503,35 +504,35 @@ struct PermissionGuide: View {
         let feedback = state.dropFeedback(kind)
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Image(systemName: kind.icon).foregroundStyle(Ink.orange)
-                Text(kind.title).font(.system(size: 13, weight: .semibold)).lineLimit(2)
+                Image(systemName: kind.icon).foregroundStyle(Ink.accent)
+                Text(kind.title).font(Ink.headingFont).lineLimit(2)
                 Spacer(minLength: 0)
                 Symbol("xmark", L("Close", "关闭"), close)
             }
             Text(feedback ?? L("Turn on Stash in the list. If it’s missing, drag it in.",
                                "打开列表中 Stash 的开关；没有的话把它拖进去。"))
-                .font(.system(size: 13)).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(feedback == nil ? Ink.text : Ink.orange)
+                .font(Ink.bodyFont).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(feedback == nil ? Ink.text : Ink.accent)
             HStack(spacing: 9) {
                 AppDragChip(url: appURL) { state.finishedDrop(kind, accepted: $0) }
-                Image(systemName: "arrow.right").foregroundStyle(Ink.orange)
+                Image(systemName: "arrow.right").foregroundStyle(Ink.accent)
             }.frame(maxWidth: .infinity)
             Spacer(minLength: 0)
             HStack {
                 if kind == .screen {
                     Button(L("Relaunch Stash", "重新启动 Stash")) { PermissionState.relaunch() }
-                        .buttonStyle(.plain).foregroundStyle(Ink.orange)
+                        .buttonStyle(.plain).foregroundStyle(Ink.accent)
                         .help(L("Already turned on? macOS applies Screen Recording after Stash relaunches.",
                                 "已打开开关？macOS 需要重新启动 Stash 才能生效。"))
                 } else {
                     Button(L("Check again", "重新检查")) { state.recheck(kind) }
-                        .buttonStyle(.plain).foregroundStyle(Ink.orange)
+                        .buttonStyle(.plain).foregroundStyle(Ink.accent)
                 }
                 Spacer(minLength: 2)
                 Button(L("Show in Finder", "在访达中显示")) {
                     NSWorkspace.shared.activateFileViewerSelecting([appURL])
-                }.buttonStyle(.plain).foregroundStyle(Ink.orange)
-            }.font(.system(size: 11.5)).foregroundStyle(Ink.muted)
+                }.buttonStyle(.plain).foregroundStyle(Ink.accent)
+            }.font(Ink.detailFont).foregroundStyle(Ink.muted)
             Button(action: request) {
                 Text(L("Request access…", "请求系统授权…")).frame(maxWidth: .infinity)
             }.buttonStyle(Primary())
@@ -554,11 +555,11 @@ struct PermissionRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: kind.icon).font(.system(size: 16)).foregroundStyle(Ink.orange)
-                    .frame(width: 30, height: 30).background(Ink.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                Image(systemName: kind.icon).font(.system(size: 16)).foregroundStyle(Ink.accent)
+                    .frame(width: 30, height: 30).background(Ink.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(kind.title).font(.system(size: 13, weight: .semibold))
-                    Text(detail).font(.system(size: 12)).lineSpacing(2).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+                    Text(kind.title).font(Ink.bodyFont.weight(.semibold))
+                    Text(detail).font(Ink.detailFont).lineSpacing(2).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 2)
                 if granted {
@@ -573,10 +574,10 @@ struct PermissionRow: View {
             if !granted && kind.supportsAppDrop && state.requested.contains(kind) {
                 HStack(spacing: 10) {
                     Button(L("Open System Settings", "打开系统设置")) { state.open(kind) }
-                        .buttonStyle(.plain).foregroundStyle(Ink.orange)
+                        .buttonStyle(.plain).foregroundStyle(Ink.accent)
                     if kind == .screen && state.mayNeedRelaunch {
                         Button(L("Relaunch Stash", "重新启动 Stash")) { PermissionState.relaunch() }
-                            .buttonStyle(.plain).foregroundStyle(Ink.orange)
+                            .buttonStyle(.plain).foregroundStyle(Ink.accent)
                             .help(L("Already turned on? macOS applies Screen Recording after Stash relaunches.",
                                     "已打开开关？macOS 需要重新启动 Stash 才能生效。"))
                     }
@@ -585,7 +586,7 @@ struct PermissionRow: View {
                         Text(L("Drag to list", "拖入列表")).foregroundStyle(Ink.muted)
                         AppDragChip(url: url) { state.finishedDrop(kind, accepted: $0) }
                     }
-                }.font(.system(size: 12)).padding(.leading, 42)
+                }.font(Ink.detailFont).padding(.leading, 42)
             }
         }.padding(.vertical, 9)
     }
@@ -608,7 +609,7 @@ struct Welcome: View {
     private var progress: some View {
         HStack(spacing: 5) {
             ForEach(0..<3, id: \.self) { index in
-                Capsule().fill(index <= stage ? Ink.orange : Ink.line).frame(width: 22, height: 4)
+                Capsule().fill(index <= stage ? Ink.accent : Ink.line).frame(width: 22, height: 4)
             }
             Text("\(stage + 1) / 3").monospacedDigit().foregroundStyle(Ink.muted)
                 .font(.system(size: 12, weight: .medium)).padding(.leading, 4)
@@ -621,12 +622,12 @@ struct Welcome: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(L("What you copy stays on this Mac for 30 days. Pause anytime from the menu bar.",
                    "复制的内容保留 30 天，只存在本机。可随时从菜单栏暂停。"))
-                .font(.system(size: 14)).lineSpacing(4)
+                .font(Ink.bodyFont).lineSpacing(4)
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "lock.shield").font(.system(size: 16)).foregroundStyle(Ink.orange)
+                Image(systemName: "lock.shield").font(.system(size: 16)).foregroundStyle(Ink.accent)
                 Text(L("Password managers’ copies are skipped. Other sensitive text may still be saved.",
                        "会跳过密码管理器标记的内容，其他敏感文字仍可能被记录。"))
-                    .font(.system(size: 12.5)).lineSpacing(3).foregroundStyle(Ink.muted)
+                    .font(Ink.bodyFont).lineSpacing(4).foregroundStyle(Ink.muted)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
                 .background(Ink.card, in: RoundedRectangle(cornerRadius: 11))
         }.fixedSize(horizontal: false, vertical: true)
@@ -640,7 +641,7 @@ struct Welcome: View {
                 Spacer()
                 progress
             }.padding(.bottom, 7)
-            Text(heading).font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Text(heading).font(Ink.titleFont).accessibilityAddTraits(.isHeader)
             if stage == 0 {
                 history
             } else {
@@ -655,9 +656,9 @@ struct Welcome: View {
                     if stage == 0 { keepHistory = false; stage = 1 } else { stage -= 1 }
                 } label: {
                     Text(stage == 0 ? L("Keep history off", "暂不记录") : L("Back", "上一步"))
-                        .font(.system(size: 13, weight: .medium))
+                        .font(Ink.controlFont)
                         .padding(.horizontal, 13).frame(height: 32)
-                        .background(Ink.fill, in: RoundedRectangle(cornerRadius: 7))
+                        .background(Ink.hover, in: RoundedRectangle(cornerRadius: 7))
                 }.buttonStyle(HoverButton())
                 Spacer(minLength: 0)
                 Button(stage == 0 ? L("Enable history", "启用历史") : stage == 1 ? L("Continue", "继续") : L("Open Shelf", "打开 Shelf")) {
@@ -703,6 +704,53 @@ final class SettingsSession: NSObject, ObservableObject, NSWindowDelegate {
     }
 }
 
+/// Keep standard controls and Section semantics without the variable insets
+/// and width cap that macOS adds to a grouped Form.
+struct SettingsForm<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                ForEach(sections: content) { section in
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !section.header.isEmpty {
+                            section.header.font(Ink.headingFont).accessibilityAddTraits(.isHeader)
+                        }
+                        VStack(spacing: 0) {
+                            ForEach(section.content) { row in
+                                row.padding(.vertical, 6)
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                if row.id != section.content.last?.id { Ink.line.frame(height: 1) }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .background(Ink.card, in: RoundedRectangle(cornerRadius: Ink.cardRadius))
+                        if !section.footer.isEmpty {
+                            section.footer.font(Ink.detailFont).foregroundStyle(Ink.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 32).padding(.bottom, 24)
+        }
+        .font(Ink.bodyFont).foregroundStyle(Ink.text).toggleStyle(StashSwitch())
+        .labeledContentStyle(SettingsRow())
+    }
+}
+
+private struct SettingsRow: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 16) {
+            configuration.label
+            Spacer(minLength: 0)
+            HStack(spacing: 8) { configuration.content }
+                .labelsHidden()
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var session: SettingsSession
     private var page: Page { session.page }
@@ -730,44 +778,52 @@ struct SettingsView: View {
     @Local var diskUsage = ""
     /// A shorter retention waiting for confirmation, with the number of items it deletes now.
     @Local var shorterRetention: (days: Int, count: Int)?
-    @Environment(\.colorScheme) private var scheme
-    private var dark: Bool { scheme == .dark }
-    private var tabs: some View {
-        VStack(spacing: 0) {
-            Text(page.title).font(.system(size: 13, weight: .semibold)).frame(height: 36)
-            HStack(spacing: 6) {
-                ForEach(Page.allCases, id: \.self) { tab in
-                    Button { session.select(tab) } label: {
-                        VStack(spacing: 6) {
-                            // Symbols differ in height. A fixed box keeps every label on one baseline.
-                            Image(systemName: tab.icon).font(.system(size: 14)).frame(width: 22, height: 18)
-                            Text(tab.title).font(.system(size: 12)).lineLimit(1)
-                        }.frame(width: 92, height: 56).contentShape(Rectangle())
-                            .foregroundStyle(page == tab ? Ink.text : Ink.muted)
-                            .background(page == tab ? Ink.selected : .clear,
-                                        in: RoundedRectangle(cornerRadius: 9))
-                    }.buttonStyle(.plain).stashSelection(page == tab)
-                }
+    private var sidebar: some View {
+        VStack(spacing: 4) {
+            ForEach(Page.allCases, id: \.self) { tab in
+                let active = page == tab
+                Button { session.select(tab) } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: tab.icon).frame(width: 18)
+                        Text(tab.title).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if active { Image(systemName: "checkmark").font(Ink.metaFont) }
+                    }
+                    .font(Ink.controlFont)
+                    .foregroundStyle(active ? Ink.accent : Ink.text)
+                    .padding(.horizontal, 10).frame(height: 32)
+                    .background(active ? Ink.selected : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+                }.buttonStyle(HoverButton()).stashSelection(active)
             }
-        }.padding(.bottom, 11).frame(maxWidth: .infinity)
-            .background(dark ? Ink.rgb(0x17181C) : Color(nsColor: .windowBackgroundColor))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12).padding(.top, 52)
+        .frame(width: 184).background(Ink.canvas)
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            tabs
-            (dark ? Ink.rgb(0x24252A) : Color(nsColor: .separatorColor)).frame(height: 1)
-            Group {
-                switch page {
-                case .translate: translation.settingsView { session.hasServiceEdits = $0 }
-                case .cloud: CloudView(link: cloud)
-                case .shortcuts: ShortcutSettings(shortcuts: shortcuts)
-                default: Form { form }.formStyle(.grouped).scrollContentBackground(.hidden)
+        HStack(spacing: 0) {
+            sidebar
+            Ink.line.frame(width: 1)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(page.title).font(Ink.titleFont).foregroundStyle(Ink.text)
+                    .padding(.horizontal, 32).frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                Group {
+                    switch page {
+                    case .translate: translation.settingsView { session.hasServiceEdits = $0 }
+                    case .cloud: CloudView(link: cloud)
+                    case .shortcuts: ShortcutSettings(shortcuts: shortcuts)
+                    default: SettingsForm { form }
+                    }
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }.frame(minWidth: 790, minHeight: 560).tint(Ink.action)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }.frame(maxWidth: 924)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.frame(minWidth: 790, minHeight: 560).tint(Ink.accent)
+            .background(Ink.base)
             .onChange(of: page) { permissions.dismiss(); if page == .privacy { permissions.check() } }
-            .background(dark ? Ink.rgb(0x131418) : Color(nsColor: .windowBackgroundColor))
             .alert(L("Open Privacy & Security in System Settings", "请在系统设置中打开隐私与安全"),
                    isPresented: $permissions.failedToOpen) { Button(L("OK", "好")) {} }
             .alert(L("Delete older items now?", "现在删除较早的条目？"), isPresented: Binding(
@@ -824,7 +880,7 @@ struct SettingsView: View {
                     HStack {
                         Text(L("macOS needs your approval in System Settings → General → Login Items before Stash can open at login.",
                                "需要在系统设置 → 通用 → 登录项中允许 Stash，才能在登录时启动。"))
-                            .font(.system(size: 12)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+                            .font(Ink.detailFont).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button(L("Open Login Items…", "打开登录项…")) { SMAppService.openSystemSettingsLoginItems() }
                     }
@@ -848,14 +904,18 @@ struct SettingsView: View {
                 HStack(spacing: 14) {
                     StashBadge(size: 52)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Stash").font(.system(size: 20, weight: .bold))
+                        Text("Stash").font(Ink.titleFont)
                         Text(L("Version \(UpdateVersion.display)", "版本 \(UpdateVersion.display)"))
                             .foregroundStyle(Ink.muted).textSelection(.enabled)
-                        Text(AboutText.copyright).font(.system(size: 12)).foregroundStyle(Ink.muted)
+                        Text(AboutText.copyright).font(Ink.detailFont).foregroundStyle(Ink.muted)
                     }
                 }.padding(.vertical, 4).accessibilityElement(children: .combine)
-                Link(L("Source code", "源代码"), destination: URL(string: "https://github.com/hedeqiang/stash")!)
-                Link(L("Report a problem", "反馈问题"), destination: URL(string: "https://github.com/hedeqiang/stash/issues/new/choose")!)
+                Link(destination: URL(string: "https://github.com/hedeqiang/stash")!) {
+                    Label(L("Source code", "源代码"), systemImage: "chevron.left.forwardslash.chevron.right")
+                }.foregroundStyle(Ink.link)
+                Link(destination: URL(string: "https://github.com/hedeqiang/stash/issues/new/choose")!) {
+                    Label(L("Report a problem", "反馈问题"), systemImage: "bubble.left")
+                }.foregroundStyle(Ink.link)
             }
         case .capture:
             Section {
@@ -899,7 +959,7 @@ struct SettingsView: View {
                 }.pickerStyle(.segmented)
             } footer: {
                 Text(L("Pinboards and favorites are always kept.", "固定板和收藏不会被清理。"))
-                    .font(.system(size: 11.5)).foregroundStyle(Ink.muted)
+                    .font(Ink.detailFont).foregroundStyle(Ink.muted)
             }
             WebPreviewSettings(previews: store.linkPreviews)
             Section {
@@ -932,14 +992,14 @@ struct SettingsView: View {
                     }
                 }
                 DisclosureGroup(L("Edit bundle identifiers", "编辑 App 标识符")) {
-                    TextEditor(text: $ignored).font(.body.monospaced()).frame(minHeight: 105)
+                    TextEditor(text: $ignored).font(Ink.codeFont).frame(minHeight: 105)
                         .accessibilityLabel(L("Ignored bundle identifiers, one per line", "忽略的 App 标识符，每行一个"))
                 }
             } header: {
                 Text(L("Ignored apps", "忽略的应用"))
             } footer: {
                 Text(L("Not recorded, and selected text there isn’t read.", "这些应用的复制不记录，选中文字也不读取。"))
-                    .font(.system(size: 11.5)).foregroundStyle(Ink.muted)
+                    .font(Ink.detailFont).foregroundStyle(Ink.muted)
             }
         default: EmptyView()
         }

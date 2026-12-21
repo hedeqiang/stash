@@ -1,9 +1,5 @@
 import SwiftUI
 
-enum LinkCardLayout: Equatable {
-    case shelf, grid, thumbnail, full
-}
-
 extension LinkCaption {
     func summary(from metadata: LinkMetadata?) -> String? {
         guard let text = Entry.safeLabel(metadata?.summary),
@@ -22,7 +18,7 @@ struct WebDescription: View {
         let caption = LinkCaption(item: item, metadata: metadata)
         VStack(alignment: .leading, spacing: 6) {
             if let title = caption.title {
-                Text(verbatim: title).font(.system(size: 15, weight: .semibold)).lineLimit(3).help(title)
+                Text(verbatim: title).font(Ink.headingFont).lineLimit(3).help(title)
             }
             if let summary = caption.summary(from: metadata) {
                 Text(verbatim: summary).lineSpacing(2).lineLimit(3).foregroundStyle(Ink.muted).help(summary)
@@ -36,7 +32,7 @@ struct WebDescription: View {
 struct LinkCard: View, Equatable {
     let item: Entry
     let metadata: LinkMetadata?
-    let layout: LinkCardLayout
+    let layout: EntryPreviewLayout
     let loading: Bool
 
     var body: some View {
@@ -45,17 +41,25 @@ struct LinkCard: View, Equatable {
             let size = bounds.size
             if layout == .thumbnail || size.height < 58 || size.width < 96 {
                 thumbnail(page, size: size)
-            } else if layout == .grid || size.height < 100 {
+            } else if (layout == .grid && page.image != nil) || size.height < 100 {
                 VStack(spacing: 0) {
                     cover(page)
                     source(page).padding(.horizontal, 8).frame(height: 26)
                 }
             } else {
                 let large = layout == .full && size.height >= 285 && size.width >= 320
-                let inset: CGFloat = large ? 18 : 8
+                let inset: CGFloat = large ? 18 : layout == .full ? 8 : 0
                 VStack(alignment: .leading, spacing: large ? 11 : 6) {
-                    cover(page)
-                        .clipShape(RoundedRectangle(cornerRadius: large ? 10 : 6))
+                    if layout == .grid || layout == .shelf, page.image == nil {
+                        HStack {
+                            siteIcon(page, side: 36)
+                            Spacer()
+                            if layout == .grid { Image(systemName: "link").foregroundStyle(Ink.muted) }
+                        }
+                        if layout == .shelf { Spacer(minLength: 0) }
+                    } else {
+                        cover(page).clipShape(RoundedRectangle(cornerRadius: large ? 10 : 6))
+                    }
                     if let title = page.title {
                         Text(verbatim: title)
                             .font(.system(size: large ? 22 : 13, weight: .semibold))
@@ -64,16 +68,17 @@ struct LinkCard: View, Equatable {
                     }
                     if large, let summary = page.summary {
                         Text(verbatim: summary)
-                            .font(.system(size: 14)).lineSpacing(3).lineLimit(size.height < 360 ? 2 : 4)
+                            .font(Ink.bodyFont).lineSpacing(4).lineLimit(size.height < 360 ? 2 : 4)
                             .foregroundStyle(Ink.muted)
                     }
                     source(page, expanded: large)
+                    if layout == .grid { Spacer(minLength: 0) }
                 }
                 .multilineTextAlignment(.leading)
                 .padding(inset)
             }
         }
-        .background(Ink.fill)
+        .background(layout == .shelf || (layout == .grid && page.image == nil) ? Color.clear : Ink.hover)
         .clipShape(RoundedRectangle(cornerRadius: layout == .full ? 14 : 8))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: [page.title, page.host, layout == .full ? page.summary : nil]
@@ -95,7 +100,7 @@ struct LinkCard: View, Equatable {
                     }
                     Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
                         .frame(width: size.width, height: size.height)
-                }.background(Ink.center).clipped()
+                }.background(Ink.canvas).clipped()
             } else {
                 DomainCover(page: page, size: bounds.size)
             }
@@ -108,11 +113,11 @@ struct LinkCard: View, Equatable {
             if loading {
                 ProgressView().controlSize(.mini).tint(Ink.muted)
                     .frame(width: expanded ? 20 : 14).allowsHitTesting(false)
-            } else {
+            } else if layout == .full || page.image != nil {
                 siteIcon(page, side: expanded ? 20 : 14)
             }
             Text(verbatim: page.host)
-                .font(.system(size: expanded ? 14 : 11.5, weight: .medium))
+                .font(expanded ? Ink.controlFont : Ink.detailFont.weight(.medium))
                 .foregroundStyle(Ink.link)
                 .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.92)
             Spacer(minLength: 0)
@@ -224,10 +229,10 @@ private struct DomainIdentity {
     init(_ domain: String) {
         let hash = domain.utf8.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
         let colors = [
-            (0x263A40, 0x93D7C3), (0x273653, 0xA1C4FB),
-            (0x413047, 0xE4A8D0), (0x463539, 0xF9BC92),
-            (0x352F53, 0xBCADEB), (0x273C4A, 0x98DBEA),
-            (0x3D3934, 0xECCC8A), (0x2D3D3B, 0xB4D7AD)
+            (0x303D3C, 0xB5CCC7), (0x303942, 0xB6CBE0),
+            (0x42383D, 0xD1BBC5), (0x433934, 0xD7BEB0),
+            (0x393745, 0xC7C1D8), (0x303D43, 0xB5CBD2),
+            (0x423F35, 0xD7CCAD), (0x343F39, 0xB7CBBB)
         ]
         let pair = colors[Int(hash % UInt64(colors.count))]
         base = Ink.rgb(pair.0)

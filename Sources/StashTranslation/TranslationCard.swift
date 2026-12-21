@@ -1,4 +1,5 @@
 import SwiftUI
+import StashUI
 
 private struct TranslationHover: ViewModifier {
     @ViewState private var hovering = false
@@ -28,7 +29,7 @@ private struct TextHeights: Equatable, PreferenceKey {
 
     var preferredSource: CGFloat { min(132, max(38, ceil(source))) }
     func panelHeight(comparing: Bool) -> CGFloat {
-        let label: CGFloat = comparing ? 24 : 0
+        let label: CGFloat = comparing ? 32 : 0
         return 222 + (preferredSource - 38) + (max(53, ceil(result)) - 53) + label
     }
 }
@@ -89,18 +90,20 @@ struct TranslationCard: View {
                     if workspace.isScreenshot && workspace.compareWith == nil {
                         captureBody
                     } else {
-                        VStack(alignment: .leading, spacing: 15.5) {
+                        VStack(alignment: .leading, spacing: 16) {
                             // Reserve space for the result if the screen constrains growth.
-                            let label: CGFloat = workspace.compareWith == nil ? 0 : 24
-                            let room = max(38, geometry.size.height - 15.5 - 53 - label)
-                            source.frame(height: min(heights.preferredSource, room))
+                            let label: CGFloat = workspace.compareWith == nil ? 0 : 32
+                            let room = max(38, geometry.size.height - 16 - 53 - label)
+                            original().frame(height: min(heights.preferredSource, room))
                             lanes
                         }
                     }
-                }.padding(.horizontal, 17).padding(.top, 14.5).padding(.bottom, 9)
+                }.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 9)
             }
-            Style.divider.frame(height: 1)
-            footer.padding(.leading, 17).padding(.trailing, 9).frame(height: 43)
+            if workspace.consent == nil {
+                Style.divider.frame(height: 1)
+                footer.padding(.horizontal, 12).frame(height: 43)
+            }
         }
         .background(Style.base)
         .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -121,30 +124,25 @@ struct TranslationCard: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Menu {
                 actions
             } label: {
-                HStack(spacing: 9) {
-                    ZStack {
-                        Text("文").font(.system(size: 8, weight: .semibold)).offset(x: -3, y: -2)
-                        Text("A").font(.system(size: 9, weight: .semibold)).offset(x: 3, y: 3)
-                    }.frame(width: 14, height: 14).foregroundStyle(Style.emphasis).accessibilityHidden(true)
-                    Text(title).font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 6) {
+                    Image(systemName: "character.bubble").font(.system(size: 14))
+                        .foregroundStyle(Style.emphasis).accessibilityHidden(true)
+                    Text(title).font(StashTheme.bodyFont.weight(.semibold)).frame(minHeight: 28)
                 }
             }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 .modifier(TranslationHover())
                 .help(localized("Edit, read aloud or compare translations", "编辑、朗读或对比译文"))
-            HStack(spacing: 7.5) {
-                languageMenu(input: true)
-                Image(systemName: "arrow.right").font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(Style.muted)
-                languageMenu(input: false)
+            ViewThatFits(in: .horizontal) {
+                languagePair(compact: false).fixedSize()
+                languagePair(compact: true)
             }
-            .padding(.horizontal, 11).frame(height: 28)
+            .padding(.horizontal, 8).frame(height: 28)
             .background(Style.control, in: RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Style.border))
-            .layoutPriority(1)
             Spacer(minLength: 0)
             Group {
                 if let showEngines {
@@ -173,27 +171,27 @@ struct TranslationCard: View {
     private func headerIcon(_ symbol: String, _ title: String, active: Bool = false,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .medium))
+            Image(systemName: symbol).font(.system(size: 14))
                 .foregroundStyle(active ? Style.accent : Style.muted)
-                .frame(width: 24, height: 26).contentShape(Rectangle())
+                .frame(width: 28, height: 28).contentShape(Rectangle())
         }.buttonStyle(.plain).modifier(TranslationHover()).help(title).accessibilityLabel(title)
     }
 
     private var engineName: String {
-        if workspace.result.fallback { return localized("Apple Translation (fallback)", "系统翻译（备用）") }
-        return workspace.provider == "apple" ? "Apple" : name(workspace.provider)
+        if workspace.result.fallback { return localized("Apple (fallback)", "系统翻译（备用）") }
+        return workspace.provider == "apple" ? localized("Apple", "系统翻译") : name(workspace.provider)
     }
 
     private var engineLabel: some View {
         HStack(spacing: 7) {
             Circle().fill(engineIndicator).frame(width: 7, height: 7)
             Text(engineName)
-                .font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
+                .font(StashTheme.controlFont).lineLimit(1).truncationMode(.tail)
             Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(Style.muted)
         }
-        .padding(.horizontal, 11)
-        .frame(minWidth: 86, maxWidth: workspace.result.fallback ? 220 : 138).fixedSize(horizontal: true, vertical: false)
-        .frame(height: 26)
+        .padding(.horizontal, 8)
+        .frame(minWidth: 76, maxWidth: 160).fixedSize(horizontal: true, vertical: false)
+        .frame(height: 28)
         .background(Style.control, in: RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Style.border))
         .contentShape(Rectangle())
@@ -247,7 +245,16 @@ struct TranslationCard: View {
         Button(localized("Close", "关闭")) { close() }.keyboardShortcut(.cancelAction)
     }
 
-    private func languageMenu(input: Bool) -> some View {
+    private func languagePair(compact: Bool) -> some View {
+        HStack(spacing: 6) {
+            languageMenu(input: true, compact: compact)
+            Image(systemName: "arrow.right").font(.system(size: 9, weight: .medium))
+                .foregroundStyle(Style.muted)
+            languageMenu(input: false, compact: compact)
+        }
+    }
+
+    private func languageMenu(input: Bool, compact: Bool) -> some View {
         let current = input ? workspace.source : workspace.target
         let actual = input ? workspace.detected : workspace.destination
         let shown = input && current.isEmpty && workspace.sourceText.isEmpty ?
@@ -259,9 +266,10 @@ struct TranslationCard: View {
                 languageOption(tag, label: TranslationPreferences.name(tag), current: current, input: input)
             }
         } label: {
-            Text(shown).font(.system(size: 12))
+            Text(compact && !actual.isEmpty ? actual.uppercased() : shown)
+                .font(StashTheme.bodyFont).frame(minHeight: 28)
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .modifier(TranslationHover())
         .accessibilityLabel(input ? localized("Source language", "原文语言") : localized("Target language", "目标语言"))
         .accessibilityValue(current.isEmpty ? shown + localized(", automatic", "，自动") : shown)
@@ -282,7 +290,7 @@ struct TranslationCard: View {
     private var editorField: some View {
         let hint = localized("Enter or paste text", "输入或粘贴文字")
         return TextField(hint, text: $workspace.sourceText, prompt: Style.placeholder(hint), axis: .vertical)
-            .lineLimit(3...4).textFieldStyle(.plain).font(.system(size: 15))
+            .lineLimit(3...4).textFieldStyle(.plain).font(StashTheme.bodyFont)
             .foregroundStyle(Style.label).tint(Style.emphasis)
             .padding(9).background(Style.control, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? Style.emphasis : Style.border))
@@ -293,7 +301,7 @@ struct TranslationCard: View {
     private var editorHint: some View {
         Text(localized("Return to translate · Return again to paste · Shift-Return for a new line",
                        "回车翻译 · 再按回车粘贴译文 · Shift-回车换行"))
-            .font(.system(size: 12)).foregroundStyle(Style.muted)
+            .font(StashTheme.detailFont).foregroundStyle(Style.muted)
     }
 
     private var editor: some View {
@@ -349,17 +357,16 @@ struct TranslationCard: View {
         if lane.complete, let pairs = Self.linePairs(source: workspace.sourceText, result: lane.text) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .top, spacing: 18) {
+                    HStack(alignment: .top, spacing: 32) {
                         Text(localized("Text in the capture", "截图中的文字")).frame(maxWidth: .infinity, alignment: .leading)
                         Text(localized("Translation", "译文")).frame(maxWidth: .infinity, alignment: .leading)
-                    }.font(.system(size: 11, weight: .semibold)).textCase(.uppercase).foregroundStyle(Style.muted)
+                    }.font(StashTheme.metaFont.weight(.semibold)).foregroundStyle(Style.muted)
                         .padding(.bottom, 6).accessibilityHidden(true)
                     ForEach(pairs.indices, id: \.self) { index in
-                        Style.divider.frame(height: 1)
-                        HStack(alignment: .top, spacing: 18) {
-                            Text(pairs[index].0).font(.system(size: 13)).foregroundStyle(Style.muted)
+                        HStack(alignment: .top, spacing: 32) {
+                            Text(pairs[index].0).font(StashTheme.bodyFont).foregroundStyle(Style.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(pairs[index].1).font(.system(size: 14))
+                            Text(pairs[index].1).font(StashTheme.headingFont)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }.lineSpacing(3).fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
                             .textSelection(.enabled)
@@ -370,84 +377,69 @@ struct TranslationCard: View {
                         Color.clear.preference(key: TextHeights.self, value: TextHeights(result: proxy.size.height))
                     }
                 }
-            }
+            }.overlay { Style.divider.frame(width: 1).allowsHitTesting(false) }
         } else {
-            HStack(alignment: .top, spacing: 18) {
-                HStack(spacing: 10) {
-                    Rectangle().fill(Style.muted.opacity(0.3)).frame(width: 2)
-                    ScrollView {
-                        Text(workspace.sourceText)
-                            .font(.system(size: 12.55)).tracking(0.035).lineSpacing(4.5)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .background {
-                                GeometryReader { proxy in
-                                    Color.clear.preference(key: TextHeights.self, value: TextHeights(result: proxy.size.height))
-                                }
-                            }
-                    }
-                }.foregroundStyle(Style.muted)
+            HStack(alignment: .top, spacing: 16) {
+                original(inColumns: true)
+                Style.divider.frame(width: 1)
                 column(lane, provider: workspace.provider)
             }
         }
     }
 
-    private var source: some View {
-        HStack(spacing: 10) {
-            Rectangle().fill(Style.muted.opacity(0.3)).frame(width: 2)
-            ScrollView {
-                Text(workspace.sourceText)
-                    .font(.system(size: 12.55)).tracking(0.035).lineSpacing(4.5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .background {
-                        GeometryReader { proxy in
-                            Color.clear.preference(key: TextHeights.self, value: TextHeights(source: proxy.size.height))
-                        }
+    private func original(inColumns: Bool = false) -> some View {
+        ScrollView {
+            Text(workspace.sourceText)
+                .font(StashTheme.bodyFont).lineSpacing(4).foregroundStyle(Style.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .background {
+                    GeometryReader { proxy in
+                        let height = proxy.size.height
+                        Color.clear.preference(key: TextHeights.self, value: inColumns
+                            ? TextHeights(result: height) : TextHeights(source: height))
                     }
-            }
-        }.foregroundStyle(Style.muted)
+                }
+        }
     }
 
     private func column(_ lane: TranslationResult, provider: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if workspace.compareWith != nil {
                 HStack {
-                    Text(name(provider)).font(.caption.weight(.semibold)).foregroundStyle(Style.muted).lineLimit(1)
+                    Text(name(provider)).font(StashTheme.detailFont.weight(.semibold)).foregroundStyle(Style.muted).lineLimit(1)
                     Spacer(minLength: 0)
                     if lane.complete {
-                        icon("speaker.wave.2", localized("Read translation or stop", "朗读译文或停止"), size: 20) {
+                        icon("speaker.wave.2", localized("Read translation or stop", "朗读译文或停止"), size: 28) {
                             workspace.speak(lane.text, language: workspace.destination)
                         }
                         if lane === workspace.comparison {
-                            saveIcon(lane, size: 20)
-                            icon("square.on.square", localized("Copy translation", "复制译文"), size: 20) { copyResult(lane) }
+                            saveIcon(lane, size: 28)
+                            icon("square.on.square", localized("Copy translation", "复制译文"), size: 28) { copyResult(lane) }
                             // A screenshot has nowhere to paste. Copy already covers this lane.
                             if !workspace.isScreenshot {
                                 icon(workspace.isSelection ? "arrow.left.arrow.right" : "doc.on.clipboard",
-                                     secondaryPasteTitle, size: 20) {
+                                     secondaryPasteTitle, size: 28) {
                                     guard workspace.checkSource(), lane.complete else { return }
                                     paste(lane.text)
                                 }
                             }
                         }
                     }
-                }.frame(height: 20)
+                }.frame(height: 28)
             }
             if let language = lane.alreadyIn, lane.complete {
                 Text(localized("Already in \(language)", "原文已是\(language)"))
-                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Style.muted)
+                    .font(StashTheme.detailFont.weight(.medium)).foregroundStyle(Style.muted)
             }
             ScrollView {
                 if let failure = lane.failure {
-                    Text(failure).font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(failure).font(StashTheme.bodyFont).frame(maxWidth: .infinity, alignment: .leading)
                 } else if lane.pending, let system = lane.system, let job = system.job, job.phase == .needsDownload {
                     HStack(spacing: 10) {
                         Text(localized("Download language packs to translate on this Mac.",
                                        "需要先下载语言包，才能在本机翻译。"))
-                            .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                            .font(StashTheme.bodyFont).fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Button(localized("Download…", "下载语言包…")) {
                             if workspace.checkSource() { system.requestDownload(job.id) }
@@ -458,11 +450,11 @@ struct TranslationCard: View {
                     HStack {
                         ProgressView().controlSize(.small)
                         Text(lane.system?.job?.phase == .preparing ? localized("Preparing language packs…", "正在准备语言包…") :
-                                localized("Translating…", "正在翻译…")).font(.system(size: 13)).foregroundStyle(Style.muted)
+                                localized("Translating…", "正在翻译…")).font(StashTheme.bodyFont).foregroundStyle(Style.muted)
                         Spacer()
                     }
                 } else {
-                    Text(lane.text).font(.system(size: 16)).tracking(0.09).lineSpacing(7.5)
+                    Text(lane.text).font(StashTheme.headingFont).lineSpacing(4)
                         .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                         .background {
@@ -479,7 +471,7 @@ struct TranslationCard: View {
     private func privacyPrompt(_ choice: TranslationPreferences.Choice) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(localized("Send text to \(choice.name)?", "允许向 \(choice.name) 发送原文？"))
-                .font(.headline).lineLimit(1)
+                .font(StashTheme.headingFont).lineLimit(2)
             ScrollView {
                 Text(localized("The service receives your text, language pair and instruction. Destination: ",
                                "服务会收到原文、语言对和提示词。发送至 ") + (choice.destination ?? ""))
@@ -493,7 +485,7 @@ struct TranslationCard: View {
                 Button(localized("Allow this service", "允许此服务")) { workspace.allow(choice) }
                     .buttonStyle(ServiceButton(prominent: true))
             }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12)
+        }.font(StashTheme.bodyFont).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(16)
     }
 
     func requestSelectionAccess() {
@@ -511,22 +503,56 @@ struct TranslationCard: View {
 
     /// Name the primary action by what Return does in this mode.
     var primaryTitle: String {
-        if workspace.isSelection { return localized("Replace selection (⏎)", "替换选中文字 (⏎)") }
-        if workspace.isScreenshot { return localized("Copy translation (⏎)", "复制译文 (⏎)") }
-        if let targetName { return localized("Paste into \(targetName) (⏎)", "粘贴到 \(targetName) (⏎)") }
-        return localized("Paste (⏎)", "粘贴 (⏎)")
+        if workspace.isSelection { return localized("Replace selection", "替换选中文字") }
+        if workspace.isScreenshot { return localized("Copy translation", "复制译文") }
+        if let targetName { return localized("Paste into \(targetName)", "粘贴到 \(targetName)") }
+        return localized("Paste", "粘贴")
+    }
+
+    private var copyTranslation: some View {
+        let both = workspace.isScreenshot
+        let shortcut = both ? "⇧⌘C" : "⌘C"
+        let title = both ? localized("Copy original and translation", "复制原文和译文") : localized("Copy translation", "复制译文")
+        return Button {
+            if both { copyBoth() } else { copyResult(workspace.result) }
+        } label: {
+            HStack(spacing: 6) {
+                Text(shortcut).font(StashTheme.metaFont)
+                    .padding(.horizontal, 5).frame(height: 18)
+                    .background(Style.control, in: RoundedRectangle(cornerRadius: 4))
+                Text(title).font(StashTheme.controlFont)
+            }.fixedSize().padding(.horizontal, 6).frame(height: 30).contentShape(Rectangle())
+        }.buttonStyle(.plain).modifier(TranslationHover()).accessibilityLabel(title).help("\(title) (\(shortcut))")
     }
 
     private var footer: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 4) {
+            let ready = workspace.result.complete && !workspace.editing && !pending
+            if ready && workspace.footerStatus == nil {
+                if workspace.compareWith == nil {
+                    icon("speaker.wave.2", localized("Read translation or stop", "朗读译文或停止")) {
+                        workspace.speak(workspace.result.text, language: workspace.destination)
+                    }
+                }
+                copyTranslation
+            }
             if let status = workspace.footerStatus {
                 if let statusIndicator {
                     Circle().fill(statusIndicator)
                         .frame(width: 7, height: 7).padding(.trailing, 8)
                         .accessibilityHidden(true)
                 }
-                Text(status).font(.system(size: 11.6)).foregroundStyle(Style.muted).lineLimit(2)
-                    .truncationMode(.middle).help(status)
+                // The service button identifies the fallback. Keep the error itself legible here.
+                let reason = workspace.notice == nil ? workspace.result.fallbackReason : nil
+                ViewThatFits(in: .vertical) {
+                    if let reason {
+                        Text(name(workspace.provider) + " · " + reason)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Text(reason ?? status).lineLimit(2)
+                }
+                .font(StashTheme.detailFont).foregroundStyle(Style.muted)
+                .accessibilityLabel(status).help(status)
             }
             Spacer(minLength: 0)
             if pending {
@@ -534,19 +560,24 @@ struct TranslationCard: View {
                     workspace.reset()
                     workspace.notice = localized("Cancelled. Press Return to retry.", "已取消，按回车可重试。")
                 }.buttonStyle(ServiceButton())
-            } else if workspace.result.complete && !workspace.editing {
-                icon(workspace.isScreenshot ? "square.on.square" : workspace.isSelection ? "arrow.left.arrow.right" : "doc.on.clipboard",
-                     primaryTitle, highlighted: true) { workspace.submit(paste: paste) }
-                if workspace.isScreenshot {
-                    icon("doc.on.doc", localized("Copy original and translation (⇧⌘C)", "复制原文和译文 (⇧⌘C)")) {
-                        copyBoth()
+            } else if ready {
+                if workspace.footerStatus != nil {
+                    if workspace.isScreenshot {
+                        icon("doc.on.doc", localized("Copy original and translation (⇧⌘C)", "复制原文和译文 (⇧⌘C)"), action: copyBoth)
+                    } else {
+                        icon("square.on.square", localized("Copy (⌘C)", "复制 (⌘C)")) { copyResult(workspace.result) }
                     }
-                } else {
-                    icon("square.on.square", localized("Copy (⌘C)", "复制 (⌘C)")) { copyResult(workspace.result) }
                 }
                 saveIcon(workspace.result)
                 icon("pencil", localized("Edit text", "编辑原文"), action: edit)
                 more
+                Button { workspace.submit(paste: paste) } label: {
+                    HStack(spacing: 6) {
+                        Text(primaryTitle).lineLimit(1).truncationMode(.middle)
+                        Image(systemName: "return").font(StashTheme.metaFont.weight(.semibold))
+                    }.frame(minWidth: 80, maxWidth: 202)
+                }
+                .buttonStyle(StashPrimaryButton()).fixedSize().help(primaryTitle).accessibilityLabel(primaryTitle)
             } else if workspace.requestAccessibility != nil {
                 Button(localized("Allow Accessibility…", "允许辅助功能…"), action: requestSelectionAccess)
                     .buttonStyle(ServiceButton(prominent: true)).fixedSize()
@@ -560,7 +591,7 @@ struct TranslationCard: View {
 
     private var more: some View {
         Menu { actions } label: {
-            Image(systemName: "ellipsis").font(.system(size: 12, weight: .medium))
+            Image(systemName: "ellipsis").font(.system(size: 14, weight: .medium))
                 .foregroundStyle(Style.muted).frame(width: 30, height: 30).contentShape(Rectangle())
         }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             .modifier(TranslationHover())
@@ -573,7 +604,7 @@ struct TranslationCard: View {
         return Button { workspace.save(lane) } label: {
             Group {
                 if saved {
-                    Image(systemName: "checkmark").font(.system(size: size == 30 ? 12 : 11, weight: .semibold))
+                    Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold))
                 } else {
                     Path { path in
                         path.addRoundedRect(in: CGRect(x: 0.5, y: 7.5, width: 12, height: 4), cornerSize: CGSize(width: 1, height: 1))
@@ -623,7 +654,7 @@ struct TranslationCard: View {
                     }.stroke(style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
                         .frame(width: 13, height: 13)
                 } else {
-                    Image(systemName: symbol).font(.system(size: size == 30 ? 12 : 11, weight: .medium))
+                    Image(systemName: symbol).font(.system(size: 14, weight: .medium))
                 }
             }
                 .foregroundStyle(highlighted ? Style.emphasis : Style.muted)
@@ -712,9 +743,9 @@ struct TranslationEngineMenu: View {
                                 HStack(spacing: 10) {
                                     ServiceIcon(id: row.id, name: row.name, size: 22)
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(row.name).font(.system(size: 13))
+                                        Text(row.name).font(StashTheme.bodyFont)
                                             .foregroundStyle(row.enabled ? Style.label : Style.muted)
-                                        Text(row.detail).font(.system(size: 11))
+                                        Text(row.detail).font(StashTheme.metaFont)
                                             .foregroundStyle(row.enabled ? Style.muted : Style.warning)
                                     }.lineLimit(1)
                                     Spacer(minLength: 0)
@@ -723,7 +754,7 @@ struct TranslationEngineMenu: View {
                                             .foregroundStyle(Style.emphasis)
                                     }
                                     if row.enabled && index < 9 {
-                                        Text("⌘\(index + 1)").font(.system(size: 11)).foregroundStyle(Style.dim)
+                                        Text("⌘\(index + 1)").font(StashTheme.metaFont).foregroundStyle(Style.dim)
                                             .frame(width: 24)
                                     }
                                 }.padding(.horizontal, 8).frame(height: 41)
@@ -749,7 +780,7 @@ struct TranslationEngineMenu: View {
                         Image(systemName: "slider.horizontal.3").foregroundStyle(Style.muted)
                         Text(localized("Manage services…", "管理服务…"))
                         Spacer()
-                    }.font(.system(size: 13)).padding(.horizontal, 9).frame(height: 32).contentShape(Rectangle())
+                    }.font(StashTheme.bodyFont).padding(.horizontal, 9).frame(height: 32).contentShape(Rectangle())
                 }
             }
         }.padding(6).buttonStyle(.plain).foregroundStyle(Style.label)

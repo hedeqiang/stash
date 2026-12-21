@@ -37,11 +37,11 @@ struct InterfaceTests {
             let appearance = try #require(NSAppearance(named: name))
             appearance.performAsCurrentDrawingAppearance {
                 #expect((luminance(Ink.base) > 0.5) == (name == .aqua))
-                let labels = [Ink.text, Ink.muted, Ink.link, Ink.orange, Ink.success] + Kind.allCases.map(\.tint)
-                for surface in [Ink.base, Ink.center, Ink.card, Ink.fill, Ink.selected, Ink.segment] {
+                let labels = [Ink.text, Ink.muted, Ink.link, Ink.accent, Ink.warning, Ink.danger, Ink.success]
+                for surface in [Ink.base, Ink.canvas, Ink.card, Ink.hover, Ink.selected] {
                     for label in labels { #expect(contrast(label, surface) >= 4.5) }
                 }
-                for action in [Ink.action, Ink.pressed] { #expect(contrast(.white, action) >= 4.5) }
+                for action in [Ink.accent, Ink.pressed] { #expect(contrast(Ink.onAccent, action) >= 4.5) }
             }
         }
     }
@@ -59,49 +59,71 @@ struct InterfaceTests {
         defaults.set(true, forKey: "grid")
         let store = try History(root: root)
         let empty = Browser(store)
-        try await render("Shelf-FirstCopy", 900, 440, Shelf(model: empty), defaults)
+        try await render("Shelf-FirstCopy", 900, 352, Shelf(model: empty), defaults)
         empty.historyPaused = true
-        try await render("Shelf-Paused", 900, 440, Shelf(model: empty), defaults)
-        try await render("Shelf-Paused-Light", 900, 440, Shelf(model: empty), defaults, appearance: .aqua)
+        try await render("Shelf-Paused", 900, 352, Shelf(model: empty), defaults)
+        try await render("Shelf-Paused-Light", 900, 352, Shelf(model: empty), defaults, appearance: .aqua)
         try seed(store)
         let browser = Browser(store)
         #expect(browser.selected?.kind == .screenshot)
-        try await render("Shelf", 1440, 440, Shelf(model: browser), defaults)
+        try await render("Shelf", 1440, 352, Shelf(model: browser), defaults)
+        try await render("Shelf-Compact", 900, 300, Shelf(model: browser), defaults)
+        try await inChinese {
+            let localized = try History(root: root.appendingPathComponent("Shelf-zh"))
+            try seed(localized)
+            let chinese = Browser(localized)
+            try await render("Shelf-zh", 1440, 352, Shelf(model: chinese), defaults)
+            try await render("Shelf-zh-Light", 1440, 352, Shelf(model: chinese), defaults, appearance: .aqua)
+            chinese.queuing = true
+            chinese.choose(chinese.items[2])
+            chinese.choose(chinese.items[0])
+            try await render("Shelf-Queue-zh", 1440, 352, Shelf(model: chinese), defaults)
+        }
         browser.queuing = true
         browser.choose(browser.items[2])
         browser.choose(browser.items[0])
         #expect(browser.next?.kind == .translation)
-        try await render("Shelf-Queue", 1024, 440, Shelf(model: browser), defaults)
-        try await render("Shelf-Queue-Light", 1024, 440, Shelf(model: browser), defaults, appearance: .aqua)
+        try await render("Shelf-Queue", 1024, 352, Shelf(model: browser), defaults)
+        try await render("Shelf-Queue-Light", 1024, 352, Shelf(model: browser), defaults, appearance: .aqua)
         browser.transfer = .copy
-        try await render("Shelf-CopyQueue", 730, 440, Shelf(model: browser), defaults)
+        try await render("Shelf-CopyQueue", 730, 352, Shelf(model: browser), defaults)
         browser.historyPaused = true
-        try await render("Shelf-PausedQueue", 730, 440, Shelf(model: browser), defaults)
+        try await render("Shelf-PausedQueue", 730, 352, Shelf(model: browser), defaults)
+        try await render("Shelf-Narrow", 600, 300, Shelf(model: browser), defaults)
+        browser.itemsDeletedFromQueue([browser.items[2].id])
+        try await render("Shelf-Deleted", 730, 352, Shelf(model: browser), defaults)
         browser.historyPaused = false
         browser.queue.removeAll()
         browser.queuing = false
-        try await render("Shelf-CopyOnly", 1024, 440, Shelf(model: browser), defaults)
+        try await render("Shelf-CopyOnly", 1024, 352, Shelf(model: browser), defaults)
         // A pinboard scopes the type strip and its counts.
         let snippets = try #require(browser.boards.first { $0.color == 2 })
         browser.pinboard = snippets.id
         browser.filter = .text
         #expect(!browser.items.isEmpty && browser.items.allSatisfy { $0.boards.contains(snippets.id) && $0.kind.isText })
         #expect(browser.scopedCounts[.all] == browser.counts[.board(snippets.id)])
-        try await render("Shelf-Pinboard", 1440, 440, Shelf(model: browser), defaults)
-        try await render("Shelf-Pinboard-Light", 1024, 440, Shelf(model: browser), defaults, appearance: .aqua)
+        try await render("Shelf-Pinboard", 1440, 352, Shelf(model: browser), defaults)
+        try await render("Shelf-Pinboard-Light", 1024, 352, Shelf(model: browser), defaults, appearance: .aqua)
         try await inChinese {
-            try await render("Shelf-Pinboard-zh", 1024, 440, Shelf(model: browser), defaults)
+            try await render("Shelf-Pinboard-zh", 1024, 352, Shelf(model: browser), defaults)
         }
+        let long = Board(name: "Work — mobile and desktop design references", color: 3)
+        try store.save(long)
+        browser.reload()
+        browser.pinboard = long.id
+        browser.filter = .translations
+        try await render("Shelf-LongName", 730, 352, Shelf(model: browser), defaults)
+        try await render("Shelf-Combined", 600, 300, Shelf(model: browser), defaults)
         browser.openShelf()
         browser.query = "no-matching-item"
         #expect(browser.items.isEmpty)
-        try await render("Shelf-Empty", 1024, 440, Shelf(model: browser), defaults)
+        try await render("Shelf-Empty", 1024, 352, Shelf(model: browser), defaults)
 
         let translucent = Entry(kind: .color, text: "#5B8DEF80", source: "Picker")
         try await render("Color-Alpha", 270, 180, EntryPreview(item: translucent, store: store), defaults)
 
         let libraryStore = try History(root: root.appendingPathComponent("Library"))
-        try seed(libraryStore, library: true)
+        try seed(libraryStore, scene: .library)
         defaults.set("Safari", forKey: "smartSources")
         try libraryStore.importSourceFilters(defaults)
         let library = Browser(libraryStore)
@@ -113,7 +135,7 @@ struct InterfaceTests {
         #expect(library.boards.allSatisfy { library.counts[.board($0.id)] == 4 })
         try await render("Library", 1380, 846, Library(model: library), defaults)
         try await render("Library-Light", 1380, 846, Library(model: library), defaults, appearance: .aqua)
-        #expect(library.libraryColumns == Library.columns(for: 1380 - 224 - 300 - 2 - 44))
+        #expect(library.libraryColumns == Library.columns(for: 1380 - 224 - 300 - 2 - 2 * Library.contentInset))
         // Every kind gets its own inspector content. The narrow inspector must fit its toolbar.
         for kind in Kind.allCases {
             guard let item = library.items.first(where: { $0.kind == kind }) else { continue }
@@ -122,15 +144,31 @@ struct InterfaceTests {
         }
         library.chooseInLibrary(library.items[0], extending: false, range: false)
         try await render("Library-Compact", 1100, 700, Library(model: library), defaults)
+        try await render("Library-Minimum", 920, 530, Library(model: library), defaults)
+        #expect(library.libraryColumns == 2)
         try await inChinese {
-            try await render("Library-zh", 1100, 700, Library(model: library), defaults)
+            // Same window size, language, dates and media types as page 7 of the UI specification.
+            let reference = try History(root: root.appendingPathComponent("Library-zh"))
+            try seed(reference, scene: .reference)
+            let localized = Browser(reference, library: true)
+            #expect(Library.sections(localized.items).map { $0.items.count } == [8, 1])
+            #expect(Library.initialSize == CGSize(width: 1380, height: 700))
+            try await render("Library-zh-Light", 1380, 700, Library(model: localized), defaults, appearance: .aqua)
+            #expect(localized.libraryColumns == 4)
+            try await render("Library-zh", 1380, 700, Library(model: localized), defaults)
+            try await render("Library-Compact-zh", 1100, 700, Library(model: localized), defaults)
+            #expect(localized.libraryColumns == 3)
+            localized.chooseInLibrary(localized.items[3], extending: false, range: true)
+            try await render("Library-Multi-zh", 1100, 700, Library(model: localized), defaults, appearance: .aqua)
+            try await render("Library-Multi-Wide-zh", 1380, 700, Library(model: localized), defaults, appearance: .aqua)
+            localized.chooseInLibrary(localized.items[0], extending: false, range: false)
+            defaults.set(false, forKey: "grid")
+            try await render("Library-List-zh", 960, 630, Library(model: localized), defaults)
+            defaults.set(true, forKey: "grid")
         }
         library.chooseInLibrary(library.items[3], extending: false, range: true)
         #expect(library.chosenItems.map(\.id) == library.items.prefix(4).map(\.id))
         try await render("Library-Multi", 1380, 846, Library(model: library), defaults)
-        try await inChinese {
-            try await render("Library-Multi-zh", 1100, 700, Library(model: library), defaults, appearance: .aqua)
-        }
         library.chooseInLibrary(library.items[0], extending: false, range: false)
         defaults.set(false, forKey: "grid")
         try await render("Library-List", 960, 630, Library(model: library), defaults)
@@ -177,6 +215,17 @@ struct InterfaceTests {
             let welcome = Welcome(permissions: asked, stage: stage, done: { _ in })
             try await render("Permission-\(stage)", 570, 382, welcome, defaults)
         }
+        try await inChinese {
+            try await render("Welcome-zh", 570, 382, initial, defaults, appearance: .aqua)
+            try await render("Permission-zh", 570, 382, Welcome(permissions: asked, stage: 1, done: { _ in }), defaults)
+            try await render("PermissionGuide-zh", Int(PermissionGuide.size.width), Int(PermissionGuide.size.height), guide, defaults)
+            let board = BoardEdit(model: library, board: Board(name: "设计参考", color: 1))
+            let filter = SmartFilterEditor(model: library, draft: SmartFilter(name: "稍后阅读", source: "Safari", kind: .link))
+            let report = DiagnosticPreview(report: DiagnosticTotals(launches: 8, captures: 20, recordings: 4, translations: 9, pastes: 21))
+            try await render("BoardEdit-zh", 336, Int(NSHostingView(rootView: board).fittingSize.height.rounded(.up)), board, defaults)
+            try await render("Filter-Editor-zh", 440, 324, filter, defaults, appearance: .aqua)
+            try await render("Diagnostic-zh", 523, Int(NSHostingView(rootView: report).fittingSize.height.rounded(.up)), report, defaults)
+        }
         // Bind the factory shortcuts without registering hot keys. macOS owns ⇧⌘4 here.
         let shortcuts = Shortcuts(defaults: defaults, register: { _, _ in {} },
                                   system: { [SystemHotKey(code: 21, modifiers: 768)] })
@@ -188,11 +237,12 @@ struct InterfaceTests {
                                     cleanup: { _ in Issue.record("Unexpected cleanup") },
                                     notify: { _ in Issue.record("Unexpected notification") }, permissions: permissions)
             try await render("Settings-\(page)", 1024, 782, view, defaults)
-            if page == .general || page == .privacy || page == .cloud || page == .shortcuts {
-                try await render("Settings-\(page)-Light", 1024, 782, view, defaults, appearance: .aqua)
-            }
+            try await render("Settings-\(page)-Minimum", 790, 560, view, defaults)
+            try await render("Settings-\(page)-Light", 1024, 782, view, defaults, appearance: .aqua)
             try await inChinese {
                 try await render("Settings-\(page)-zh", 1024, 782, view, defaults)
+                let height = page == .shortcuts ? 1200 : page == .privacy ? 1060 : page == .translate ? 870 : 782
+                try await render("Settings-\(page)-zh-Light", 1024, height, view, defaults, appearance: .aqua)
             }
         }
     }
@@ -278,22 +328,22 @@ struct InterfaceTests {
             return metadata
         }
         previews.setAutomatic(true)
-        try await render("Link-Fallback", 720, 400, EntryPreview(item: item, store: store, full: true), defaults)
+        try await render("Link-Fallback", 720, 400, EntryPreview(item: item, store: store, layout: .full), defaults)
         #expect(requests.isEmpty)
         previews.setAutomatic(false)
         browser.transfer = .copy
-        try await render("Link-Compact", 760, 440, Shelf(model: browser), defaults)
-        try await render("Link-Compact-Light", 760, 440, Shelf(model: browser), defaults, appearance: .aqua)
-        try await render("Link-Copy", 900, 440, Shelf(model: browser), defaults)
+        try await render("Link-Compact", 760, 352, Shelf(model: browser), defaults)
+        try await render("Link-Compact-Light", 760, 352, Shelf(model: browser), defaults, appearance: .aqua)
+        try await render("Link-Copy", 900, 352, Shelf(model: browser), defaults)
         #expect(requests.isEmpty)
         browser.transfer = .paste
         previews.request(item, manual: true)
         for _ in 0..<100 where previews.metadata(for: item) == nil { try await Task.sleep(for: .milliseconds(10)) }
         #expect(previews.metadata(for: item) == metadata)
-        try await render("Link-Shelf", 1140, 440, Shelf(model: browser), defaults)
-        try await render("Link-Shelf-Light", 1140, 440, Shelf(model: browser), defaults, appearance: .aqua)
-        try await render("Link-QuickLook", 720, 400, EntryPreview(item: item, store: store, full: true), defaults)
-        try await render("Link-QuickLook-Light", 720, 400, EntryPreview(item: item, store: store, full: true), defaults, appearance: .aqua)
+        try await render("Link-Shelf", 1140, 352, Shelf(model: browser), defaults)
+        try await render("Link-Shelf-Light", 1140, 352, Shelf(model: browser), defaults, appearance: .aqua)
+        try await render("Link-QuickLook", 720, 400, EntryPreview(item: item, store: store, layout: .full), defaults)
+        try await render("Link-QuickLook-Light", 720, 400, EntryPreview(item: item, store: store, layout: .full), defaults, appearance: .aqua)
         browser.library = true
         defaults.set(true, forKey: "grid")
         try await render("Link-Library", 1160, 710, Library(model: browser), defaults)
@@ -321,7 +371,7 @@ struct InterfaceTests {
         }
         browser.library = false
         browser.query = "github.com"
-        try await render("Link-Related", 760, 440, Shelf(model: browser), defaults)
+        try await render("Link-Related", 760, 352, Shelf(model: browser), defaults)
         #expect(requests == [item.webURL, item.webURL])
     }
 
@@ -532,8 +582,10 @@ struct InterfaceTests {
         }
     }
 
-    private func seed(_ store: History, library: Bool = false) throws {
-        let work = Board(name: L("Bug reports", "问题反馈"), color: 0)
+    private enum Scene { case shelf, library, reference }
+
+    private func seed(_ store: History, scene: Scene = .shelf) throws {
+        let work = Board(name: scene == .reference ? "印刷打样" : L("Bug reports", "问题反馈"), color: 0)
         let design = Board(name: L("Design refs", "设计参考"), color: 1)
         let snippets = Board(name: L("Snippets", "代码片段"), color: 2)
         for board in [work, design, snippets] { try store.save(board) }
@@ -553,45 +605,99 @@ struct InterfaceTests {
             Entry(kind: .link, text: "https://figma.com/file", source: "Figma"),
             Entry(kind: .recording, text: L("Checkout bug repro", "复现结账问题"), source: "Safari", detail: "1:12 · MP4", boards: [work.id])
         ]
-        if !library {
+        if scene != .library {
             entries.remove(at: 6)
             entries = Array(entries.prefix(8))
-            entries.insert(Entry(kind: .translation, text: "重新联网后，离线编辑会自动合并。",
-                                 source: "Docs", original: "Offline edits now merge automatically when you reconnect.", detail: "EN → 中文"), at: 2)
+            entries[0].detail = "1440 × 1152"
+            entries[1].text = L("Please confirm the cover color and title before Friday.\n\nLeave 3 mm of bleed for print. Export a PDF for digital.",
+                                "周五交付前，确认封面的色值和英文标题。\n\n印刷版保留 3 mm 出血，电子版导出为 PDF。")
+            entries[2].text = "https://print.example.com/guide"
+            entries[2].detail = L("Paper and binding guide", "印刷样张与装订说明")
+            entries[3].source = "QuickTime"
+            entries[5].text = "#586E65"
+            entries.insert(entries.remove(at: 5), at: 2)
+            entries.insert(Entry(kind: .translation, text: "清晨，薄雾沿着河流升起。",
+                                 source: "Stash", original: "In the morning, mist rises along the river.", detail: "EN → 中文"), at: 2)
+        }
+        if scene == .reference {
+            entries[0].text = "山谷手记 · 封面"
+            entries[0].ocr = "FIELD NOTES    /    01\nAlpine    山谷手记"
+            entries[0].detail = "1440 × 1152 · PNG"
+            entries[0].boards = [design.id]
+            entries[1].text = "周五付印前，确认封面的色值和英文标题。"
+            entries[4].favorite = true
+            entries[4].boards = [work.id]
+            entries[5].text = "翻页效果预览"
+            entries[6].text = "git switch -c cover\ngit add cover.svg\ngit commit -m\n  \"revise proofs\""
+            entries[7].text = "装帧打样清单.pdf"
+            entries[7].boards = []
+            entries[8].text = "北岸来信 · 封面"
+            entries[8].favorite = true
+            entries[8].boards = []
         }
         let minutes = [0, 2, 4, 6, 11, 18, 25, 32, 48, 55, 65, 72]
         let cal = Calendar.current
         let now = Date()
         for (index, var entry) in entries.enumerated() {
-            if library {
+            if scene != .shelf {
                 let date = cal.date(byAdding: .day, value: index < 8 ? 0 : -1, to: now)!
-                let time = [872, 870, 866, 861, 854, 847, 840, 792, 1068, 602, 581, 555][index]
+                let time = [872, 870, 868, 866, 863, 861, 858, 852, 1100, 602, 581, 555][index]
                 entry.date = cal.date(bySettingHour: time/60, minute: time%60, second: 0, of: date)!
             } else {
                 entry.date = now.addingTimeInterval(-Double(minutes[index] * 60))
             }
-            let png = entry.kind.isPicture ? try sample(blue: index == 8, square: !library) : nil
-            try store.insert(entry, payload: png, thumbnail: png)
+            let cover = entry.kind == .recording ? Cover.dunes : scene == .reference && index == 8 ? .atlantic : .alpine
+            let png = entry.kind.isPicture || entry.kind == .recording ? try sample(cover) : nil
+            try store.insert(entry, payload: entry.kind.isPicture ? png : nil, thumbnail: png)
         }
     }
 
-    private func sample(blue: Bool, square: Bool) throws -> Data {
-        let width = square ? 860 : 1140
-        let context = try #require(CGContext(data: nil, width: width, height: 720, bitsPerComponent: 8, bytesPerRow: 0,
-                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        func rect(_ color: Int, _ x: Int, _ y: Int, _ w: Int, _ h: Int) {
-            context.setFillColor(red: CGFloat(color >> 16) / 255, green: CGFloat(color >> 8 & 255) / 255,
-                                 blue: CGFloat(color & 255) / 255, alpha: 1)
-            context.fill(CGRect(x: x, y: 720-y-h, width: w, height: h))
+    /// Small, reproducible artwork for screenshot and recording thumbnails. No external assets.
+    private enum Cover: String { case alpine = "Alpine", dunes = "Dunes", atlantic = "Atlantic" }
+
+    private func sample(_ cover: Cover) throws -> Data {
+        let canvas = try #require(CGContext(data: nil, width: 720, height: 576, bitsPerComponent: 8, bytesPerRow: 0,
+                                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        func paint(_ hex: Int) {
+            canvas.setFillColor(red: CGFloat(hex >> 16) / 255, green: CGFloat(hex >> 8 & 255) / 255,
+                                blue: CGFloat(hex & 255) / 255, alpha: 1)
         }
-        rect(0xEDEEF1, 0, 0, width, 720)
-        rect(0x202431, 68, 62, width/2, 55)
-        rect(0xD4D7DF, 68, 160, width/4, 490)
-        let x = width/4 + 107
-        rect(0xD4D7DF, x, 160, width-x-68, 27)
-        rect(0xD4D7DF, x, 212, (width-x-68)*7/10, 27)
-        rect(blue ? 0x5B8DEF : 0xEA6D39, x, 570, width*29/100, 80)
-        let image = try #require(context.makeImage())
+        let (paper, sun, hills) = switch cover {
+        case .alpine: (0xECE9DD, 0xCB9277, [0xCDBDAD, 0xAEB9AB, 0x85998D, 0x586E65, 0x334B43])
+        case .dunes: (0xF3E9DB, 0xD8B993, [0xD5B291, 0xB58E74, 0x936E60, 0x75554D, 0x523F3B])
+        case .atlantic: (0xE3E8E8, 0xFFFBEA, [0xB9C7CE, 0x98ADB7, 0x7A909F, 0x596F7D, 0x384A58])
+        }
+        paint(paper)
+        canvas.fill(CGRect(x: 0, y: 0, width: 720, height: 576))
+        paint(sun)
+        canvas.fillEllipse(in: CGRect(x: 445, y: 305, width: 168, height: 168))
+        for (i, heights) in [[320, 338, 322, 350, 315, 364, 298, 314, 260, 256, 280, 302, 350],
+                             [379, 349, 303, 288, 271, 261, 241, 267, 270, 300, 328, 356, 389],
+                             [312, 298, 265, 249, 222, 211, 203, 212, 247, 253, 268, 292, 328],
+                             [247, 233, 213, 185, 164, 153, 146, 155, 170, 197, 219, 239, 274],
+                             [151, 167, 156, 134, 117, 102, 109, 112, 123, 150, 164, 188, 208]].enumerated() {
+            paint(hills[i])
+            canvas.move(to: .zero)
+            for (x, y) in heights.enumerated() { canvas.addLine(to: CGPoint(x: x * 60, y: y)) }
+            canvas.addLine(to: CGPoint(x: 720, y: 0))
+            canvas.fillPath()
+        }
+        paint(paper)
+        canvas.move(to: CGPoint(x: 376, y: 220))
+        canvas.addCurve(to: CGPoint(x: 382, y: 167), control1: CGPoint(x: 261, y: 197), control2: CGPoint(x: 510, y: 187))
+        canvas.addCurve(to: CGPoint(x: 303, y: 0), control1: CGPoint(x: 111, y: 126), control2: CGPoint(x: 183, y: 67))
+        canvas.addLine(to: CGPoint(x: 544, y: 0))
+        canvas.addCurve(to: CGPoint(x: 411, y: 157), control1: CGPoint(x: 359, y: 51), control2: CGPoint(x: 128, y: 115))
+        canvas.addCurve(to: CGPoint(x: 376, y: 220), control1: CGPoint(x: 579, y: 185), control2: CGPoint(x: 289, y: 202))
+        canvas.fillPath()
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: canvas, flipped: false)
+        let label = cover.rawValue
+        let ink = NSColor(white: 0.2, alpha: 1)
+        label.draw(at: CGPoint(x: 34, y: 402), withAttributes: [.font: NSFont(name: "Georgia", size: 86) ?? .systemFont(ofSize: 86), .foregroundColor: ink])
+        "F I E L D   N O T E S    /    0 1".draw(at: CGPoint(x: 40, y: 520), withAttributes: [.font: NSFont.systemFont(ofSize: 16), .foregroundColor: ink])
+        NSGraphicsContext.restoreGraphicsState()
+        let image = try #require(canvas.makeImage())
         return try #require(Bitmap.png(image))
     }
 }

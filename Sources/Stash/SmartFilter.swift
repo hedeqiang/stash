@@ -108,9 +108,9 @@ struct SmartFilterEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 9) {
-                Image(systemName: "line.3.horizontal.decrease.circle").foregroundStyle(Ink.orange)
+                Image(systemName: "line.3.horizontal.decrease.circle").foregroundStyle(Ink.accent)
                 Text(existing ? L("Edit smart filter", "编辑智能筛选") : L("New smart filter", "新建智能筛选"))
-            }.font(.system(size: 17, weight: .semibold))
+            }.font(Ink.headingFont)
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 13) {
                 GridRow {
                     Text(L("Name", "名称")).foregroundStyle(Ink.muted)
@@ -147,22 +147,22 @@ struct SmartFilterEditor: View {
                 }
             }.padding(16).background(Ink.card, in: RoundedRectangle(cornerRadius: 10))
             Text(error ?? L("Items must match all conditions. Saved on this Mac.", "条目须符合所有条件。筛选仅保存在本机。"))
-                .foregroundStyle(error == nil ? Ink.muted : Ink.orange).font(.system(size: 12))
+                .foregroundStyle(error == nil ? Ink.muted : Ink.danger).font(Ink.detailFont)
                 .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isStaticText)
             HStack(spacing: 12) {
                 if existing {
                     Button(L("Remove…", "移除…"), role: .destructive) { confirmingRemoval = true }
-                        .buttonStyle(.plain).foregroundStyle(Ink.adaptive(0xF18D7E, 0xA62E2A))
+                        .buttonStyle(.plain).foregroundStyle(Ink.danger)
                 }
                 Spacer()
                 Button(L("Cancel", "取消")) { model.editingFilter = nil }.keyboardShortcut(.cancelAction)
                 Button(L("Save", "保存")) {
                     do { try model.saveFilter(draft) }
                     catch { self.error = error.localizedDescription }
-                }.keyboardShortcut(.defaultAction).buttonStyle(Primary()).disabled(!canSave).opacity(canSave ? 1 : 0.45)
+                }.keyboardShortcut(.defaultAction).buttonStyle(Primary()).disabled(!canSave)
             }
         }.padding(24).frame(width: 440).frame(minHeight: 324, alignment: .leading)
-            .foregroundStyle(Ink.text).background(Ink.base).tint(Ink.action)
+            .foregroundStyle(Ink.text).background(Ink.base).tint(Ink.accent)
             .onAppear { focusName = true }
             .onChange(of: draft) { error = nil }
             .alert(L("Remove this filter?", "移除此筛选？"), isPresented: $confirmingRemoval) {

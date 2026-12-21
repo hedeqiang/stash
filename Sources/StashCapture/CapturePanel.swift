@@ -1,18 +1,14 @@
 import SwiftUI
+import StashUI
 
+// The HUD always uses the dark appearance, independent of the selected screen.
 extension Color {
-    /// #D35A2B, the brand accent for selected controls and primary actions.
-    static let captureAccent = Color(red: 211 / 255, green: 90 / 255, blue: 43 / 255)
-    /// #F08A5D, the lighter accent for active toggles and hints on dark surfaces.
-    static let captureAccentLight = Color(red: 240 / 255, green: 138 / 255, blue: 93 / 255)
-    static let captureSurface = Color(red: 0.078, green: 0.082, blue: 0.098)
-    static let captureSecondary = Color(red: 0.68, green: 0.69, blue: 0.73)
-    /// #C2352B, the stop button and the selected Record mode.
-    static let captureRed = Color(red: 194 / 255, green: 53 / 255, blue: 43 / 255)
-    /// #E5544A, the live recording dot and outline.
-    static let captureRecording = Color(red: 229 / 255, green: 84 / 255, blue: 74 / 255)
-    /// #E9B44C, paused recordings and the trim range.
-    static let capturePaused = Color(red: 233 / 255, green: 180 / 255, blue: 76 / 255)
+    static let captureAccent = StashTheme.accent
+    static let captureForeground = StashTheme.onAccent
+    static let captureSurface = StashTheme.base
+    static let captureSecondary = StashTheme.muted
+    static let captureRecording = StashTheme.danger
+    static let capturePaused = StashTheme.warning
 }
 
 /// Keep unavailable icons distinguishable on a dark, nonactivating panel.
@@ -31,9 +27,9 @@ struct CaptureActionButton: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 13, weight: primary ? .semibold : .medium))
-            .foregroundStyle(primary ? Color.captureSurface : Color.white)
+            .foregroundStyle(primary ? Color.captureForeground : StashTheme.text)
             .padding(.horizontal, 13).frame(minHeight: 32)
-            .background(primary ? Color(white: 0.95) : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            .background(primary ? Color.captureAccent : StashTheme.hover, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
             .opacity(!enabled ? 0.65 : configuration.isPressed ? 0.78 : 1)
     }
@@ -41,8 +37,8 @@ struct CaptureActionButton: ButtonStyle {
 
 extension View {
     func captureBar() -> some View {
-        self.font(.system(size: 13, weight: .medium))
-            .foregroundStyle(.white)
+        self.font(StashTheme.controlFont)
+            .foregroundStyle(StashTheme.text)
             .padding(.horizontal, 6)
             .frame(height: 48)
             .background(Color.captureSurface, in: RoundedRectangle(cornerRadius: 14))
@@ -67,6 +63,7 @@ final class CapturePanel: NSPanel {
         isReleasedWhenClosed = false
         backgroundColor = .clear
         isOpaque = false
+        if !document { appearance = NSAppearance(named: .darkAqua) }
         isFloatingPanel = !document
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = !document

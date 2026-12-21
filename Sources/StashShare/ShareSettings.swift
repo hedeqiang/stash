@@ -1,5 +1,6 @@
 import Security
 import SwiftUI
+import StashUI
 
 /// The public settings never contain a credential. A changed endpoint, bucket
 /// or region gets a new Keychain account and requires explicit credential entry.
@@ -107,6 +108,18 @@ struct ShareSettings: View {
     @FormState private var feedback = ""
     @FormState private var confirmRemove = false
 
+    private func field(_ title: String, _ value: Binding<String>, _ hint: String, secure: Bool = false) -> some View {
+        LabeledContent(title) {
+            Group {
+                if secure { SecureField(title, text: value, prompt: Text(hint)) }
+                else { TextField(title, text: value, prompt: Text(hint)) }
+            }
+            .font(StashTheme.codeFont).textFieldStyle(.plain)
+            .padding(.horizontal, 10).frame(maxWidth: 360, minHeight: 30)
+            .background(StashTheme.hover, in: RoundedRectangle(cornerRadius: StashTheme.controlRadius))
+        }
+    }
+
     private var hasSavedKeys: Bool { !store.saved.bucket.isEmpty && store.saved.account == draft.account }
 
     var body: some View {
@@ -122,36 +135,33 @@ struct ShareSettings: View {
                         }
                     } catch { feedback = error.localizedDescription }
                 }))
-            TextField(shareText("Endpoint", "接口地址"), text: $draft.endpoint,
-                      prompt: Text("https://<account>.r2.cloudflarestorage.com"))
-            TextField(shareText("Bucket", "存储桶"), text: $draft.bucket, prompt: Text("my-private-bucket"))
-            TextField(shareText("Region", "区域"), text: $draft.region, prompt: Text("auto"))
-            SecureField(shareText("Access key ID", "访问密钥 ID"), text: $access,
-                        prompt: Text(hasSavedKeys ? shareText("Saved · leave blank to keep", "已保存 · 留空保持不变")
-                                                  : shareText("Bucket-scoped key", "仅限此桶的密钥")))
-            SecureField(shareText("Secret key", "私有密钥"), text: $secret,
-                        prompt: Text(hasSavedKeys ? shareText("Saved · leave blank to keep", "已保存 · 留空保持不变")
-                                                  : shareText("Stored in Keychain", "保存到钥匙串")))
-            TextField(shareText("Short links", "短链接"), text: $draft.worker,
-                      prompt: Text(shareText("Optional R2 Worker origin", "可选，R2 Worker 地址")))
+            field(shareText("Endpoint", "接口地址"), $draft.endpoint, "https://<account>.r2.cloudflarestorage.com")
+            field(shareText("Bucket", "存储桶"), $draft.bucket, "my-private-bucket")
+            field(shareText("Region", "区域"), $draft.region, "auto")
+            let saved = shareText("Saved · leave blank to keep", "已保存 · 留空保持不变")
+            field(shareText("Access key ID", "访问密钥 ID"), $access,
+                  hasSavedKeys ? saved : shareText("Bucket-scoped key", "仅限此桶的密钥"), secure: true)
+            field(shareText("Secret key", "私有密钥"), $secret,
+                  hasSavedKeys ? saved : shareText("Stored in Keychain", "保存到钥匙串"), secure: true)
+            field(shareText("Short links", "短链接"), $draft.worker, shareText("Optional R2 Worker origin", "可选，R2 Worker 地址"))
             HStack {
                 if feedback.isEmpty && hasChanges {
-                    Text(shareText("Unsaved changes", "有未保存的修改")).foregroundStyle(.orange)
+                    Text(shareText("Unsaved changes", "有未保存的修改")).foregroundStyle(StashTheme.warning)
                 } else {
-                    Text(feedback).foregroundStyle(.secondary)
+                    Text(feedback).foregroundStyle(StashTheme.muted)
                 }
                 Spacer()
                 if !store.saved.bucket.isEmpty {
                     Button(shareText("Remove…", "移除…"), role: .destructive) { confirmRemove = true }
                 }
-                Button(shareText("Save", "保存")) { save() }.buttonStyle(.borderedProminent).disabled(!hasChanges)
+                Button(shareText("Save", "保存")) { save() }.buttonStyle(StashPrimaryButton()).disabled(!hasChanges)
             }
         } header: {
             Text(shareText("Link sharing", "链接分享"))
         } footer: {
             Text(shareText("Uploads only files you confirm, to your own S3 or R2 bucket. Keep the bucket private.",
                            "只上传你确认的文件，存到你自己的 S3 或 R2 存储桶。请保持存储桶私有。"))
-                .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                .font(StashTheme.detailFont).foregroundStyle(StashTheme.muted)
         }
         .onChange(of: draft.account) { access = ""; secret = ""; feedback = "" }
         .onChange(of: [draft.worker, access, secret]) { feedback = "" }

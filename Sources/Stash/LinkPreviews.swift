@@ -257,7 +257,7 @@ final class LinkPreviews: ObservableObject {
 
 struct WebPreview: View {
     let item: Entry
-    let layout: LinkCardLayout
+    let layout: EntryPreviewLayout
     @ObservedObject var previews: LinkPreviews
 
     var body: some View {
@@ -423,7 +423,7 @@ struct WebPreviewButton: View {
             Button { previews.request(item, manual: true) } label: {
                 if inShelf {
                     HStack(spacing: 4) {
-                        Text("⌘ R").fontWeight(.semibold).foregroundStyle(Ink.text)
+                        KeyCap("⌘R")
                         Text(title).foregroundStyle(Ink.link)
                     }.fixedSize()
                 } else { Text(title) }
@@ -473,7 +473,7 @@ struct WebPreviewSettings: View {
             Text(L("Link previews", "链接预览"))
         } footer: {
             Text(L("Fetches each page’s cover and icon. Kept in memory only.", "获取网页封面和图标，只保存在内存中。"))
-                .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                .font(Ink.detailFont).foregroundStyle(Ink.muted)
         }
     }
 }

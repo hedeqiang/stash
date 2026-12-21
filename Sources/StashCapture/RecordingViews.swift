@@ -1,26 +1,6 @@
 import AVKit
 import SwiftUI
-
-/// In an inactive NSPanel native switch tracks are gray in both states. Keep the
-/// indicator and the full label tappable even when the target application stays active.
-private struct RecordingSwitch: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Button { configuration.isOn.toggle() } label: {
-            HStack(spacing: 8) {
-                configuration.label.font(.system(size: 12.5))
-                Spacer(minLength: 0)
-                Capsule().fill(configuration.isOn ? Color.captureAccent : .white.opacity(0.18))
-                    .frame(width: 35, height: 21)
-                    .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-                        Circle().fill(.white).frame(width: 17, height: 17).padding(2)
-                    }
-            }.frame(minHeight: 28).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(.isToggle)
-        .accessibilityValue(configuration.isOn ? local("On", "开启") : local("Off", "关闭"))
-    }
-}
+import StashUI
 
 struct RecordingSetup: View {
     @ObservedObject var session: RecordingSession
@@ -28,7 +8,7 @@ struct RecordingSetup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label(local("Record screen", "录制屏幕"), systemImage: "record.circle")
-                .font(.system(size: 15, weight: .semibold))
+                .font(StashTheme.headingFont)
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
                 GridRow {
                     Text(local("Source", "来源"))
@@ -69,20 +49,20 @@ struct RecordingSetup: View {
                     Toggle(local("Show shortcuts", "显示快捷键"), isOn: $session.options.shortcuts)
                     Toggle(local("Camera overlay", "摄像头画中画"), isOn: $session.options.camera)
                 }
-            }.toggleStyle(RecordingSwitch())
+            }.toggleStyle(StashSwitch())
             // Explain the permission only when it matters. The session refits the panel on toggle.
             if session.options.shortcuts && session.permission != .accessibility
                 && CaptureAuthorization.system.status(.accessibility) != .authorized {
                 Text(local("Shortcut overlays require Accessibility. Only key combinations appear.",
                            "「显示快捷键」需要辅助功能权限，录制时仅显示组合按键。"))
-                    .font(.callout).foregroundStyle(Color.captureSecondary).fixedSize(horizontal: false, vertical: true)
+                    .font(StashTheme.detailFont).foregroundStyle(Color.captureSecondary).fixedSize(horizontal: false, vertical: true)
             }
             if let warning = session.warning {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.captureAccentLight)
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.captureAccent)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 9) {
-                        Text(warning).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        Text(warning).font(StashTheme.detailFont).fixedSize(horizontal: false, vertical: true)
                         if let permission = session.permission {
                             Button(permission.settingsLabel) { session.openPermissionSettings() }
                                 .buttonStyle(CaptureActionButton())
@@ -130,9 +110,9 @@ private extension RecordingControl {
 struct RecordingControls: View {
     @ObservedObject var session: RecordingSession
 
-    private static let on = Color(red: 243 / 255, green: 243 / 255, blue: 244 / 255)
-    private static let off = Color(red: 110 / 255, green: 113 / 255, blue: 122 / 255)
-    private static let strike = Color(red: 142 / 255, green: 145 / 255, blue: 153 / 255)
+    private static let on = StashTheme.text
+    private static let off = StashTheme.muted
+    private static let strike = StashTheme.muted
 
     private func control(_ feature: RecordingControl) -> some View {
         let enabled = session.options[keyPath: feature.option]
@@ -145,7 +125,7 @@ struct RecordingControls: View {
             }
             .font(.system(size: 14, weight: .medium))
             .foregroundStyle(enabled ? Self.on : Self.off)
-            .frame(width: 36, height: 36)
+            .frame(width: 30, height: 32)
             // Every control reads the same way when off: a struck-through icon.
             .overlay {
                 if !enabled && session.changing != feature {
@@ -171,14 +151,17 @@ struct RecordingControls: View {
         let tint = session.paused ? Color.capturePaused : Color.captureRecording
         HStack(spacing: 2) {
             Button { session.stop() } label: {
-                RoundedRectangle(cornerRadius: 2).fill(.white).frame(width: 11, height: 11)
-                    .frame(width: 36, height: 36)
-                    .background(Color.captureRed, in: RoundedRectangle(cornerRadius: 9))
+                RoundedRectangle(cornerRadius: 3).fill(Color.captureRecording).frame(width: 16, height: 16)
+                    .frame(width: 30, height: 32)
+                    .background(StashTheme.card, in: RoundedRectangle(cornerRadius: 9))
             }.help(titled(local("Stop recording", "停止录制"), session.stopShortcut))
                 .accessibilityLabel(local("Stop recording", "停止录制"))
             Circle().fill(tint)
-                .frame(width: 8, height: 8).padding(.leading, 8).padding(.trailing, 5)
+                .frame(width: 8, height: 8).padding(.leading, 4)
                 .accessibilityHidden(true)
+            Text(session.paused ? local("Paused", "已暂停") : local("Recording", "录制中"))
+                .font(StashTheme.detailFont).foregroundStyle(tint)
+                .frame(width: 64).accessibilityHidden(true)
             TimelineView(.periodic(from: Date(), by: 0.5)) { _ in
                 Text(session.elapsed).font(.system(size: 13, weight: .semibold, design: .monospaced))
                     .foregroundStyle(session.paused ? Color.capturePaused : Self.on)
@@ -186,16 +169,16 @@ struct RecordingControls: View {
             }
             .accessibilityLabel(session.paused ? local("Paused", "已暂停") : local("Recording", "正在录制"))
             if session.busy {
-                ProgressView().controlSize(.small).frame(width: 36)
+                ProgressView().controlSize(.small).frame(width: 30)
             } else {
                 Button { session.togglePause() } label: {
                     Image(systemName: session.paused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 11)).frame(width: 36, height: 36).contentShape(Rectangle())
+                        .font(.system(size: 11)).frame(width: 30, height: 32).contentShape(Rectangle())
                 }.disabled(session.changing != nil)
                 .accessibilityLabel(session.paused ? local("Resume", "继续") : local("Pause", "暂停"))
                 .help(session.paused ? local("Resume recording", "继续录制") : local("Pause recording", "暂停录制"))
             }
-            Rectangle().fill(.white.opacity(0.14)).frame(width: 1, height: 22).padding(.horizontal, 5)
+            Rectangle().fill(.white.opacity(0.14)).frame(width: 1, height: 22).padding(.horizontal, 3)
             ForEach(RecordingControl.allCases, id: \.self) { feature in
                 if feature != .sound || session.supports(.sound) { control(feature) }
             }
@@ -272,10 +255,10 @@ struct RecordingRecovery: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(local("Unable to preview recording", "无法预览录屏")).font(.headline)
+            Text(local("Unable to preview recording", "无法预览录屏")).font(StashTheme.headingFont)
             Text(local("Save the original MP4 to try opening it in another player.",
                        "可保存原始 MP4，尝试使用其他播放器打开。"))
-            Text(session.warning ?? " ").lineLimit(2, reservesSpace: true).foregroundStyle(Color.captureAccentLight)
+            Text(session.warning ?? " ").lineLimit(2, reservesSpace: true).foregroundStyle(StashTheme.warning)
                 .help(session.warning ?? "")
             HStack {
                 Button(local("Discard", "丢弃"), role: .destructive) { settings.confirmDiscard = true }
@@ -285,13 +268,13 @@ struct RecordingRecovery: View {
                 Spacer()
                 if session.busy { ProgressView().controlSize(.small) }
                 Button(local("Save original…", "保存原片…")) { session.saveOriginal() }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .buttonStyle(StashPrimaryButton()).keyboardShortcut(.defaultAction)
             }.disabled(session.busy)
-        }.frame(width: 388).padding(12)
+        }.font(StashTheme.bodyFont).foregroundStyle(StashTheme.text).frame(width: 388).padding(12)
     }
 }
 
-private struct RecordingQualityView: View {
+struct RecordingQualityView: View {
     let quality: RecordingQuality
 
     private func milliseconds(_ value: Double?) -> String {
@@ -303,7 +286,7 @@ private struct RecordingQualityView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(local("Original recording · \(quality.screen.rejected) of \(quality.screen.received) input frames not written",
-                           "原始录制 · \(quality.screen.received) 帧输入中有 \(quality.screen.rejected) 帧未写入")).font(.headline)
+                           "原始录制 · \(quality.screen.received) 帧输入中有 \(quality.screen.rejected) 帧未写入")).font(StashTheme.headingFont)
                 HStack(alignment: .top, spacing: 22) {
                     VStack(spacing: 7) {
                         LabeledContent(local("Complete screen frames", "完整屏幕输入"), value: quality.screen.received.formatted())
@@ -326,25 +309,25 @@ private struct RecordingQualityView: View {
                            "共写入 \(quality.outputFrames) 帧，其中额外刷新叠层 \(quality.refresh.written) 帧。含叠层画面共 \(quality.compositedFrames) 帧。"))
                 Text(local("A gap can mean a still screen or a missed frame.",
                            "输入间隔可能是画面静止，也可能是漏帧。"))
-                    .foregroundStyle(.secondary)
-            }.font(.callout).padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        }.background(.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
+                    .foregroundStyle(StashTheme.muted)
+            }.font(StashTheme.detailFont).foregroundStyle(StashTheme.text).padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        }.background(StashTheme.base, in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
 private enum PreviewStyle {
-    static let background = Color(red: 15 / 255, green: 16 / 255, blue: 19 / 255)
-    static let sidebar = Color(red: 19 / 255, green: 20 / 255, blue: 23 / 255)
-    static let line = Color(red: 35 / 255, green: 37 / 255, blue: 42 / 255)
-    static let border = Color(red: 42 / 255, green: 44 / 255, blue: 49 / 255)
-    static let well = Color(red: 28 / 255, green: 29 / 255, blue: 33 / 255)
-    static let wellBorder = Color(red: 44 / 255, green: 46 / 255, blue: 52 / 255)
-    static let pill = Color(red: 52 / 255, green: 54 / 255, blue: 61 / 255)
-    static let strip = Color(red: 38 / 255, green: 40 / 255, blue: 45 / 255)
-    static let empty = Color(red: 58 / 255, green: 60 / 255, blue: 67 / 255)
-    static let text = Color(red: 243 / 255, green: 243 / 255, blue: 244 / 255)
-    static let secondary = Color(red: 161 / 255, green: 163 / 255, blue: 170 / 255)
-    static let icon = Color(red: 201 / 255, green: 203 / 255, blue: 209 / 255)
+    static let background = StashTheme.canvas
+    static let sidebar = StashTheme.base
+    static let line = StashTheme.line
+    static let border = StashTheme.line
+    static let well = StashTheme.card
+    static let wellBorder = StashTheme.line
+    static let pill = StashTheme.selected
+    static let strip = StashTheme.hover
+    static let empty = StashTheme.hover
+    static let text = StashTheme.text
+    static let secondary = StashTheme.muted
+    static let icon = StashTheme.text
 
     static func clock(_ seconds: Double, fraction: Bool = false) -> String {
         let value = max(0, seconds)
@@ -368,7 +351,7 @@ private struct PillPicker<Value: Hashable>: View {
             ForEach(options, id: \.0) { value, label in
                 let on = selection == value
                 Button { selection = value } label: {
-                    Text(label).font(.system(size: 12)).lineLimit(1)
+                    Text(label).font(StashTheme.detailFont).lineLimit(1)
                         .foregroundStyle(on ? .white : PreviewStyle.secondary)
                         .frame(maxWidth: .infinity, minHeight: 24).contentShape(Rectangle())
                         .background(on ? PreviewStyle.pill : .clear, in: RoundedRectangle(cornerRadius: 6))
@@ -401,11 +384,11 @@ private struct PreviewCheckbox: ToggleStyle {
                         .strokeBorder(configuration.isOn ? Color.captureAccent : PreviewStyle.secondary, lineWidth: 1))
                     .overlay {
                         if configuration.isOn {
-                            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(StashTheme.onAccent)
                         }
                     }
                     .frame(width: 16, height: 16)
-                configuration.label.font(.system(size: 13)).foregroundStyle(PreviewStyle.text)
+                configuration.label.font(StashTheme.bodyFont).foregroundStyle(PreviewStyle.text)
                 Spacer(minLength: 0)
             }.contentShape(Rectangle()).opacity(enabled ? 1 : 0.45)
         }
@@ -654,10 +637,10 @@ struct RecordingPreview: View {
                 } message: {
                     Text(local("The recording has not been saved.", "这段录屏尚未保存。"))
                 }
-            Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(PreviewStyle.text)
+            Text(title).font(StashTheme.headingFont).foregroundStyle(PreviewStyle.text)
                 .lineLimit(1).padding(.leading, 6)
             Text("· \(PreviewStyle.clock(movie.duration)) · \(Int(movie.size.width)) × \(Int(movie.size.height))")
-                .font(.system(size: 13).monospacedDigit()).foregroundStyle(PreviewStyle.secondary).lineLimit(1)
+                .font(StashTheme.bodyFont.monospacedDigit()).foregroundStyle(PreviewStyle.secondary).lineLimit(1)
             Spacer(minLength: 12)
             HeaderIcon(symbol: trim.showQuality ? "play.rectangle" : "chart.bar",
                        label: trim.showQuality ? local("Back to preview", "返回预览") : lossTitle) {
@@ -678,12 +661,8 @@ struct RecordingPreview: View {
                     Text(local("Save to Shelf", "存入 Shelf")).fontWeight(.semibold)
                     Text("⌘C").fontWeight(.medium).opacity(0.85)
                 }
-                .font(.system(size: 12.5)).foregroundStyle(.white)
-                .padding(.horizontal, 12).frame(height: 30)
-                .background(Color.captureAccent, in: RoundedRectangle(cornerRadius: 8))
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(StashPrimaryButton())
             .keyboardShortcut("c", modifiers: .command)
             .help(local("Save the trimmed MP4 to the Shelf (⌘C)", "将裁剪后的 MP4 存入 Shelf (⌘C)"))
             .padding(.leading, 6)
@@ -703,7 +682,7 @@ struct RecordingPreview: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .overlay(alignment: .bottomLeading) {
                             Text("\(PreviewStyle.clock(clock.time)) / \(PreviewStyle.clock(movie.duration))")
-                                .font(.system(size: 12, design: .monospaced)).foregroundStyle(PreviewStyle.text)
+                                .font(StashTheme.codeFont).foregroundStyle(PreviewStyle.text)
                                 .padding(.horizontal, 8).padding(.vertical, 4)
                                 .background(PreviewStyle.background.opacity(0.85), in: RoundedRectangle(cornerRadius: 6))
                                 .padding(14).allowsHitTesting(false)
@@ -717,7 +696,7 @@ struct RecordingPreview: View {
                           time: clock.time, minimum: minimum, scrub: scrub)
                 HStack(spacing: 10) {
                     Text("\(PreviewStyle.clock(trim.start, fraction: true)) – \(PreviewStyle.clock(trim.end, fraction: true))")
-                        .font(.system(size: 13, design: .monospaced)).foregroundStyle(PreviewStyle.text)
+                        .font(StashTheme.codeFont).foregroundStyle(PreviewStyle.text)
                     Text(local("selected of \(PreviewStyle.clock(movie.duration))",
                                "已选 · 共 \(PreviewStyle.clock(movie.duration))"))
                         .foregroundStyle(PreviewStyle.secondary)
@@ -727,21 +706,21 @@ struct RecordingPreview: View {
                         trim.end = movie.duration
                     }
                     .buttonStyle(CaptureActionButton()).controlSize(.small).disabled(!trimmed)
-                }.font(.system(size: 13))
+                }.font(StashTheme.bodyFont)
             }.disabled(session.busy)
         }.padding(24)
     }
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(local("Export", "导出")).font(.system(size: 15, weight: .semibold))
+            Text(local("Export", "导出")).font(StashTheme.headingFont)
             VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(local("Format", "格式"))
                 PillPicker(title: local("Format", "格式"),
                            options: MovieExporter.Format.allCases.map { ($0, $0.rawValue) }, selection: $trim.format)
                 Text(local("Used by Save as… The Shelf always keeps MP4.", "用于「另存为」。Shelf 始终保存 MP4。"))
-                    .font(.system(size: 11.5)).foregroundStyle(PreviewStyle.secondary)
+                    .font(StashTheme.detailFont).foregroundStyle(PreviewStyle.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -803,12 +782,12 @@ struct RecordingPreview: View {
                 .buttonStyle(CaptureActionButton())
             }
             if let warning = session.warning {
-                Text(warning).font(.callout).foregroundStyle(Color.captureAccentLight)
+                Text(warning).font(StashTheme.detailFont).foregroundStyle(Color.capturePaused)
                     .lineLimit(4).fixedSize(horizontal: false, vertical: true).help(warning)
             } else if session.exported {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(local("Saved. Press Esc to close.", "已保存，按 Esc 关闭。"), systemImage: "checkmark.circle")
-                        .font(.callout).foregroundStyle(PreviewStyle.secondary)
+                        .font(StashTheme.detailFont).foregroundStyle(PreviewStyle.secondary)
                     if session.savedFile != nil {
                         Button(local("Show in Finder", "在访达中显示")) { session.showSavedFile() }
                             .buttonStyle(CaptureActionButton())
@@ -817,7 +796,7 @@ struct RecordingPreview: View {
             }
         }
         .toggleStyle(PreviewCheckbox())
-        .font(.system(size: 13)).foregroundStyle(PreviewStyle.text)
+        .font(StashTheme.bodyFont).foregroundStyle(PreviewStyle.text)
         .padding(.horizontal, 20).padding(.vertical, 22)
         .frame(width: 300).frame(maxHeight: .infinity, alignment: .top)
         .background(PreviewStyle.sidebar)
