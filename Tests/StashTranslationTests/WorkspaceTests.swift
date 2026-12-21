@@ -759,6 +759,7 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     next["AppleLanguages"] = [language]
     defaults.setVolatileDomain(next, forName: UserDefaults.argumentDomain)
     defer { defaults.setVolatileDomain(previous, forName: UserDefaults.argumentDomain) }
+    #expect(TranslationPreferences.name("en") == Locale(identifier: language).localizedString(forIdentifier: "en"))
     try await body()
 }
 

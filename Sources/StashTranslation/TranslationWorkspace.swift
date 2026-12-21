@@ -20,7 +20,8 @@ final class TranslationResult {
     /// The original service's error when Apple Translation stood in for it.
     private(set) var fallbackReason: String?
     /// The text is already in the target language. Nothing was translated or sent.
-    private(set) var alreadyIn: String?
+    private var originalLanguage: String?
+    var alreadyIn: String? { originalLanguage.map(TranslationPreferences.name) }
     private(set) var requestedDestination: String?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
@@ -38,7 +39,7 @@ final class TranslationResult {
             // Apple Translation has no identity pair. Show the text as it is.
             guard sourceAllowed() else { return }
             text = request.text
-            alreadyIn = TranslationPreferences.name(request.target)
+            originalLanguage = request.target
             complete = true
             return
         }
@@ -75,7 +76,7 @@ final class TranslationResult {
                     text = ""
                     if TranslationRequest.sameLanguage(request.source, request.target) {
                         text = request.text
-                        alreadyIn = TranslationPreferences.name(request.target)
+                        originalLanguage = request.target
                     } else {
                         try await local.translate(request, receive: append)
                     }
@@ -84,7 +85,7 @@ final class TranslationResult {
                 guard id == generation, sourceAllowed() else { return }
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationFailure.empty }
                 complete = true
-                guard alreadyIn == nil else { return }
+                guard originalLanguage == nil else { return }
                 onTranslated()
                 if id == generation, preferences.options.save, sourceAllowed() {
                     onSuccess(request.text, text)
@@ -118,7 +119,7 @@ final class TranslationResult {
         complete = false
         fallback = false
         fallbackReason = nil
-        alreadyIn = nil
+        originalLanguage = nil
         saved = false
         requestedDestination = nil
     }

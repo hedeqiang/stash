@@ -1,5 +1,4 @@
 import SwiftUI
-import StashUI
 
 enum Prompt: String, Codable, CaseIterable {
     case translate, polish, explain
@@ -219,7 +218,8 @@ final class TranslationPreferences {
         switch tag {
         case "zh-Hans": localized("Chinese (Simplified)", "简体中文")
         case "zh-Hant": localized("Chinese (Traditional)", "繁体中文")
-        default: InterfaceLanguage.current.locale.localizedString(forIdentifier: tag) ?? tag
+        // macOS regional formatting can differ from the preferred interface language.
+        default: Locale(identifier: localized("en", "zh-Hans")).localizedString(forIdentifier: tag) ?? tag
         }
     }
 }
