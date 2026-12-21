@@ -221,7 +221,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             clipboard.observe(source: source?.localizedName ?? "—", bundle: id,
                               ignored: id.isEmpty || next.isEmpty || ignored.contains(id) || ignored.contains(next))
         }
-        guard read, let value = clipboard.consume(ignored: ignored) else { return }
+        guard read, let value = clipboard.consume(ignored: ignored,
+            ignoreVerificationCodes: defaults.bool(forKey: "ignoreVerificationCodes")) else { return }
         do {
             let thumb = value.entry.kind.isPicture ? value.payload.flatMap(Bitmap.thumbnail) : nil
             let entry = try store.insert(value.entry, payload: value.payload, thumbnail: thumb)

@@ -52,6 +52,68 @@ import Testing
     }
 }
 
+@Test func verificationCodeHeuristicNeedsAStandaloneNumberOrContext() {
+    for value in ["0042", "12345", " 012345\n", "1234567", "01234567", "123 456", "１２３４５６",
+                  "123-456", "【示例】您的验证码是 093841，请勿转发。", "驗證碼：123456", "动态口令：888888",
+                  "Your verification code is A7F92B.", "435 286 is your sign-in code.", "OTP: 012345", "Your code is 123456",
+                  "Your one-time password is 456123.", "2FA code: 901234"] {
+        #expect(ClipboardValue.looksLikeVerificationCode(value))
+    }
+    for value in ["", "123", "123456789", "订单号 345678", "第 2026 年", "2026-12-21", "Order ID 435281",
+                  "#123456", "#5B8DEF", "A7F92B", "https://example.com/123456", "otp", "2FA enabled",
+                  "验证码已过期", "Security code not found", "OTP: 123456789", "git switch -c ticket-123456",
+                  String(repeating: "x", count: 2049) + " OTP 123456"] {
+        #expect(!ClipboardValue.looksLikeVerificationCode(value))
+    }
+}
+
+@MainActor @Test func verificationCodeFilteringIsOptionalAndNeverChangesThePasteboard() throws {
+    let paste = NSPasteboard.withUniqueName()
+    defer { paste.releaseGlobally() }
+    let clipboard = Clipboard(board: paste)
+    func copy(_ value: String) {
+        paste.clearContents()
+        paste.setString(value, forType: .string)
+        clipboard.observe(source: "Demo", bundle: "example.demo", ignored: false)
+    }
+    copy("012345")
+    #expect(clipboard.consume()?.entry.text == "012345")
+    copy("012345")
+    let stamp = paste.changeCount
+    #expect(clipboard.consume(ignoreVerificationCodes: true) == nil)
+    #expect(!clipboard.hasPending && paste.changeCount == stamp)
+    #expect(paste.string(forType: .string) == "012345")
+    #expect(clipboard.consume() == nil)
+    copy("Order 012345")
+    #expect(clipboard.consume(ignoreVerificationCodes: true)?.entry.text == "Order 012345")
+    copy("#123456")
+    #expect(clipboard.consume(ignoreVerificationCodes: true)?.entry.kind == .color)
+    copy("验证码 123456")
+    #expect(clipboard.consume(ignoreVerificationCodes: true) == nil)
+    copy("123456")
+    #expect(clipboard.consume(ignoreVerificationCodes: false)?.entry.text == "123456")
+}
+
+@MainActor @Test func verificationCodeFilterHandlesRichTextAndMultipleItems() throws {
+    let paste = NSPasteboard.withUniqueName()
+    defer { paste.releaseGlobally() }
+    let label = NSAttributedString(string: "Your verification code is 493817")
+    let data = try label.data(from: NSRange(location: 0, length: label.length),
+                              documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+    paste.clearContents()
+    paste.setData(data, forType: .rtf)
+    #expect(ClipboardValue.read(paste, source: "Demo")?.entry.kind == .rich)
+    #expect(ClipboardValue.read(paste, source: "Demo", ignoreVerificationCodes: true) == nil)
+    paste.setString("Message", forType: .string)
+    #expect(ClipboardValue.read(paste, source: "Demo", ignoreVerificationCodes: true) == nil)
+    paste.clearContents()
+    let publicItem = NSPasteboardItem(), codeItem = NSPasteboardItem()
+    publicItem.setString("Ordinary text", forType: .string)
+    codeItem.setString("123456", forType: .string)
+    try #require(paste.writeObjects([publicItem, codeItem]))
+    #expect(ClipboardValue.read(paste, source: "Demo", ignoreVerificationCodes: true) == nil)
+}
+
 @MainActor @Test func skipNextIsBoundToTheCopyAfterTheShortcut() {
     let paste = NSPasteboard.withUniqueName()
     defer { paste.releaseGlobally() }

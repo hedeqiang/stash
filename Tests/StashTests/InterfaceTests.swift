@@ -241,8 +241,13 @@ struct InterfaceTests {
             try await render("Settings-\(page)-Light", 1024, 782, view, defaults, appearance: .aqua)
             try await inChinese {
                 try await render("Settings-\(page)-zh", 1024, 782, view, defaults)
-                let height = page == .shortcuts ? 1200 : page == .privacy ? 1060 : page == .translate ? 870 : 782
+                let height = page == .shortcuts ? 1200 : page == .privacy ? 1200 : page == .translate ? 870 : 782
                 try await render("Settings-\(page)-zh-Light", 1024, height, view, defaults, appearance: .aqua)
+                if page == .privacy {
+                    defaults.set(true, forKey: "ignoreVerificationCodes")
+                    defer { defaults.removeObject(forKey: "ignoreVerificationCodes") }
+                    try await render("Settings-privacy-Codes-zh", 1024, 680, view, defaults, appearance: .aqua)
+                }
             }
         }
     }

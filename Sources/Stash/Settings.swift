@@ -774,6 +774,7 @@ struct SettingsView: View {
     @AppStorage("retention") var days = 30
     @AppStorage("ignored") var ignored = ClipboardValue.defaultIgnored.joined(separator: "\n")
     @AppStorage("onDemand") var onDemand = false
+    @AppStorage("ignoreVerificationCodes") var ignoreVerificationCodes = false
     @Local var launch = SMAppService.mainApp.status
     @Local var diskUsage = ""
     /// A shorter retention waiting for confirmation, with the number of items it deletes now.
@@ -977,6 +978,14 @@ struct SettingsView: View {
         case .privacy:
             Section(L("Permissions", "系统权限")) {
                 ForEach(AppPermission.allCases) { kind in PermissionRow(state: permissions, kind: kind) }
+            }
+            Section {
+                Toggle(L("Ignore likely verification codes", "忽略疑似验证码"), isOn: $ignoreVerificationCodes)
+            } header: {
+                Text(L("Clipboard history", "剪贴板历史"))
+            } footer: {
+                Text(L("Skip 4–8 digit numbers and short messages with a verification code. This can also skip years and order numbers. You can still paste normally.",
+                       "跳过单独复制的 4–8 位数字和含验证码的短消息。年份、订单号也可能被跳过。仍可正常粘贴。"))
             }
             DiagnosticsView()
             Section {

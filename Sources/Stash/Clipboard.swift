@@ -178,7 +178,24 @@ struct ClipboardValue {
         return urls
     }
 
-    static func read(_ board: NSPasteboard, source: String, ignored: Set<String> = []) -> ClipboardValue? {
+    /// An opt-in heuristic for copied text. Limit work on long documents and never
+    /// classify an ordinary number embedded in prose without a verification cue.
+    static func looksLikeVerificationCode(_ text: String) -> Bool {
+        guard text.utf8.prefix(2049).count <= 2048 else { return false }
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.range(of: #"^(?:\d{4,8}|\d{3}[\p{Zs}-]\d{3})$"#, options: .regularExpression) != nil {
+            return true
+        }
+        let cue = #"验证码|驗證碼|校验码|动态码|动态口令|登录码|一次性密码|一次性密碼|"#
+            + #"\b(?:otp|2fa|passcode|one[ -]?time (?:password|code|passcode)|(?:your|verification|security|login|sign[ -]?in|authentication) code)\b"#
+        guard value.range(of: cue, options: [.regularExpression, .caseInsensitive]) != nil else { return false }
+        // Include codes such as A7F92B, but not words or substrings of long identifiers.
+        let token = #"(?<![a-z0-9])(?:\d{3}[\p{Zs}-]\d{3}|(?=[a-z0-9]{0,7}\d)[a-z0-9]{4,8})(?![a-z0-9])"#
+        return value.range(of: token, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    static func read(_ board: NSPasteboard, source: String, ignored: Set<String> = [],
+                     ignoreVerificationCodes: Bool = false) -> ClipboardValue? {
         let types = Set((board.types ?? []).map(\.rawValue))
         guard types.isDisjoint(with: privateTypes) else { return nil }
         let origin = NSPasteboard.PasteboardType("org.nspasteboard.source")
@@ -209,7 +226,20 @@ struct ClipboardValue {
             return result.payload == nil ? nil : result
         }
         let rtf = board.data(forType: .rtf)
-        let text = board.string(forType: .string) ?? rtf.flatMap { NSAttributedString(rtf: $0, documentAttributes: nil)?.string }
+        let plain = board.string(forType: .string)
+        let text = plain ?? rtf.flatMap { NSAttributedString(rtf: $0, documentAttributes: nil)?.string }
+        if ignoreVerificationCodes {
+            if let text, looksLikeVerificationCode(text) { return nil }
+            // AppKit joins multiple strings. Check individual items, including any
+            // rich payload that would be retained alongside a different plain label.
+            for item in items {
+                if items.count > 1, let part = item.string(forType: .string),
+                   looksLikeVerificationCode(part) { return nil }
+                if items.count > 1 || plain != nil, let data = item.data(forType: .rtf),
+                   let rich = NSAttributedString(rtf: data, documentAttributes: nil),
+                   looksLikeVerificationCode(rich.string) { return nil }
+            }
+        }
         let url = board.string(forType: .URL)
         if items.count == 1, let link = CopiedLink.read(board, text: text, url: url) {
             var result = value(.link, link.url)
@@ -309,11 +339,12 @@ final class Clipboard {
         pending = (source, bundle)
     }
 
-    func consume(ignored: Set<String> = []) -> ClipboardValue? {
+    func consume(ignored: Set<String> = [], ignoreVerificationCodes: Bool = false) -> ClipboardValue? {
         guard let pending else { return nil }
         self.pending = nil
         guard !paused, !suspended, !changed, !ignored.contains(pending.bundle) else { return nil }
-        let value = ClipboardValue.read(board, source: pending.name, ignored: ignored)
+        let value = ClipboardValue.read(board, source: pending.name, ignored: ignored,
+                                        ignoreVerificationCodes: ignoreVerificationCodes)
         return !changed ? value : nil
     }
 
