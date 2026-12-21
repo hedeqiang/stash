@@ -1,0 +1,92 @@
+{
+  "version": "1.0",
+  "colorSpace": "sRGB",
+  "unit": "pt",
+  "colors": {
+    "canvas": {"dark": "#17191A", "light": "#EEEFEA", "usage": "画布、网格底"},
+    "base": {"dark": "#1F2123", "light": "#F7F7F4", "usage": "面板、侧栏"},
+    "card": {"dark": "#292C2E", "light": "#FFFFFF", "usage": "卡片、浮窗"},
+    "hover": {"dark": "#353A3C", "light": "#E6E8E5", "usage": "悬停、次按钮"},
+    "line": {"dark": "#404547", "light": "#DADDD8", "usage": "装饰分隔线"},
+    "text": {"dark": "#F2F3EF", "light": "#242825", "usage": "标题、正文"},
+    "muted": {"dark": "#B8BDBB", "light": "#59625D", "usage": "来源、说明"},
+    "accent": {"dark": "#B7CBBB", "light": "#455F51", "usage": "焦点、主操作"},
+    "onAccent": {"dark": "#1B2B23", "light": "#FFFFFF", "usage": "主操作上的文字"},
+    "pressed": {"dark": "#9FB5A6", "light": "#354B40", "usage": "主操作按下"},
+    "selected": {"dark": "#343F39", "light": "#DFE9E1", "usage": "当前范围、开关"},
+    "link": {"dark": "#B6CBE0", "light": "#435F79", "usage": "链接、次级入口"},
+    "warning": {"dark": "#DEC59E", "light": "#73572D", "usage": "待处理、暂停"},
+    "danger": {"dark": "#E4B1AB", "light": "#854442", "usage": "错误、危险操作"},
+    "success": {"dark": "#B2D2B7", "light": "#416449", "usage": "完成、有权限"}
+  },
+  "spacing": [4, 8, 12, 16, 24, 32],
+  "radii": {
+    "tag": 6,
+    "control": 8,
+    "card": 12,
+    "panel": 16
+  },
+  "type": {
+    "title": [20, 26, "semibold"],
+    "heading": [15, 22, "semibold"],
+    "body": [13, 20, "regular"],
+    "control": [13, 18, "medium"],
+    "detail": [12, 18, "regular"],
+    "meta": [11, 16, "regular"],
+    "code": [12, 18, "monospaced"]
+  },
+  "control": {
+    "buttonHeight": 32,
+    "searchHeight": 34,
+    "minHitSize": 28,
+    "switchWidth": 34,
+    "switchHeight": 20,
+    "selectionStroke": 2
+  },
+  "shelf": {
+    "height": 352,
+    "header": 64,
+    "cardWidth": 204,
+    "cardHeight": 216,
+    "cardInset": 12,
+    "previewWidth": 180,
+    "previewHeight": 144,
+    "cardGap": 12,
+    "scrollSpace": 16,
+    "footer": 56,
+    "margin": 24
+  },
+  "library": {
+    "initialWidth": 1380,
+    "initialHeight": 700,
+    "contentInset": 20,
+    "cellHeight": 170,
+    "minWidth": 920,
+    "minHeight": 530,
+    "regularWidth": 1140,
+    "sidebarWidth": 224,
+    "compactSidebarWidth": 188,
+    "inspectorWidth": 300,
+    "compactInspectorWidth": 274,
+    "minCellWidth": 169,
+    "cellGap": 14
+  },
+  "capture": {
+    "toolbarHeight": 48,
+    "selectionGap": 12,
+    "minimumEdgeInset": 8
+  },
+  "settings": {
+    "minWidth": 790,
+    "minHeight": 560,
+    "sidebarWidth": 184,
+    "contentInset": 32,
+    "maxFormWidth": 860,
+    "minRowHeight": 44
+  },
+  "motionMs": {
+    "feedback": 100,
+    "appear": 120,
+    "reduceMotion": 0
+  }
+}
