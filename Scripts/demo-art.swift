@@ -7,11 +7,56 @@ extension Demo {
     static let quoteFont = NSFont(name: "Georgia", size: 18) ?? .systemFont(ofSize: 18)
     static let quoteWidth = (quote as NSString).size(withAttributes: [.font: quoteFont]).width
 
+    static func mountains(in bounds: CGRect, opening: Bool) {
+        // Layer ridgelines at different elevations above the lake.
+        let shades = [0xA5B3A7, 0x83998C, 0x59786E, 0x375B55, 0x203F3B]
+        let peaks: [[CGFloat]] = opening ? [
+            [286,267,292,280,245,284,235,221,174,207,162,135,167],
+            [312,330,315,305,302,269,248,237,194,226,190,157,132],
+            [356,343,366,316,351,302,288,240,257,234,196,220,178],
+            [404,393,365,386,365,363,328,328,287,301,275,236,203],
+            [503,461,438,451,474,438,407,420,372,332,368,304,261]
+        ] : [
+            [159,185,179,140,158,129,167,133,119,135,164,175,197],
+            [216,195,184,160,189,177,202,181,143,172,148,170,164],
+            [167,196,200,234,238,211,243,205,190,172,190,146,123],
+            [199,204,230,249,256,274,282,263,262,239,219,196,189],
+            [240,255,284,300,308,314,337,319,308,301,275,263,241]
+        ]
+        for (i, row) in peaks.enumerated() {
+            let p = NSBezierPath()
+            p.move(to: .init(x: 0, y: bounds.height))
+            for n in 0...Int(bounds.width * 2) {
+                let x = CGFloat(n) / 2
+                let u = x / bounds.width * 12, j = min(Int(u), 11)
+                var y = row[j] + (row[j+1] - row[j]) * (u - CGFloat(j))
+                for f: CGFloat in [0.15, 0.37, 0.81, 1.95] {
+                    y += sin(x * f + CGFloat(i * 7)) * (opening ? 0.6 : 0.5) / f
+                }
+                p.line(to: .init(x: x, y: y))
+            }
+            p.line(to: .init(x: bounds.width, y: bounds.height))
+            color(shades[i]).setFill()
+            p.fill()
+        }
+    }
+
     static func prepare(_ folder: URL) throws {
         func save(_ image: CGImage, _ name: String) throws {
             let bitmap = NSBitmapImageRep(cgImage: image)
             try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(name + ".png"))
         }
+        let landscape = try raster(CGSize(width: 2560, height: 1440)) {
+            let g = NSGraphicsContext.current!.cgContext
+            g.scaleBy(x: 2, y: 2)
+            let bounds = CGRect(x: 0, y: 0, width: 1280, height: 720)
+            NSGradient(colors: [color(0xC5D4CC), color(0xF4EBD8), color(0xDED4BC)])!
+                .draw(in: bounds, angle: 76)
+            color(0xC98567).setFill()
+            NSBezierPath(ovalIn: CGRect(x: 913, y: 70, width: 168, height: 168)).fill()
+            mountains(in: bounds, opening: true)
+        }
+        try save(landscape, "Landscape")
         let cover = try raster(CGSize(width: 1000, height: 800)) {
             let g = NSGraphicsContext.current!.cgContext
             g.scaleBy(x: 2, y: 2)
@@ -19,31 +64,7 @@ extension Demo {
             NSGradient(starting: color(0xC2D0C8), ending: color(0xF7E4C8))!.draw(in: bounds, angle: 88)
             color(0xCD8566).setFill()
             NSBezierPath(ovalIn: CGRect(x: 330, y: 67, width: 97, height: 97)).fill()
-            // Layer ridgelines at different elevations above the lake.
-            let shades = [0xA5B3A7, 0x83998C, 0x59786E, 0x375B55, 0x203F3B]
-            let peaks: [[CGFloat]] = [
-                [159,185,179,140,158,129,167,133,119,135,164,175,197],
-                [216,195,184,160,189,177,202,181,143,172,148,170,164],
-                [167,196,200,234,238,211,243,205,190,172,190,146,123],
-                [199,204,230,249,256,274,282,263,262,239,219,196,189],
-                [240,255,284,300,308,314,337,319,308,301,275,263,241]
-            ]
-            for (i, row) in peaks.enumerated() {
-                let p = NSBezierPath()
-                p.move(to: .init(x: 0, y: 400))
-                for n in 0...1000 {
-                    let x = CGFloat(n) / 2
-                    let u = x / 500 * 12, j = min(Int(u), 11)
-                    var y = row[j] + (row[j+1] - row[j]) * (u - CGFloat(j))
-                    for f: CGFloat in [0.15, 0.37, 0.81, 1.95] {
-                        y += sin(x * f + CGFloat(i * 7)) * 0.5 / f
-                    }
-                    p.line(to: .init(x: x, y: y))
-                }
-                p.line(to: .init(x: 500, y: 400))
-                color(shades[i]).setFill()
-                p.fill()
-            }
+            mountains(in: bounds, opening: false)
             let lake = NSBezierPath()
             lake.move(to: CGPoint(x: 188, y: 307))
             lake.curve(to: CGPoint(x: 11, y: 400), controlPoint1: CGPoint(x: 600, y: 318), controlPoint2: CGPoint(x: 15, y: 349))

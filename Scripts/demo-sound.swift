@@ -56,7 +56,7 @@ extension Demo {
                 }
             }
         }
-        for frame in [5, 114, 229, 438, 486, 744, 789, 840] {
+        for frame in [10, 114, 229, 438, 486, 744, 789, 840] {
             var filtered = 0.0
             mix(Double(frame) / Double(fps), 0.41) { t in
                 filtered += (noise() - filtered) * 0.08

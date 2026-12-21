@@ -20,7 +20,7 @@
   </p>
 </div>
 
-https://github.com/user-attachments/assets/ef4c57bb-2445-47ec-b62a-2f1b260ee314
+https://github.com/user-attachments/assets/a3c65192-c699-4efe-849c-241566677d33
 
 > 按下 **⇧⌘V** 呼出横向 Shelf，直接输入关键词（支持检索截图中的文字），按 **Return** 立即粘贴回原应用。
 

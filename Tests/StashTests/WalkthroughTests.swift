@@ -129,12 +129,13 @@ import Testing
         let store = try History(root: folder.appendingPathComponent(UUID().uuidString))
         let cover = try Data(contentsOf: folder.appendingPathComponent("Cover.png"))
         try store.insert(Entry(kind: .code, text: "font-family: Georgia;\nline-height: 1.6;", source: "Code", detail: "CSS"))
-        try store.insert(Entry(kind: .link, text: "https://example.org/journal", source: "Safari", detail: "Field Journal"))
+        try store.insert(Entry(kind: .translation, text: "清晨，薄雾沿着河流升起。", source: "Stash",
+                               original: "In the morning, mist rises along the river."))
         try store.insert(Entry(kind: .color, text: "#526E63", source: "取色器"))
         let art = Entry(kind: .image, text: "春季封面", source: "预览", ocr: "Alpine", detail: "1000 × 800")
         try store.insert(art, payload: cover, thumbnail: cover)
         try store.insert(Entry(kind: .text, text: "山谷手记  /  春季特刊\n\n清晨五点，在谷口等第一班渡船。", source: "备忘录"))
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: 352),
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1116, height: 352),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .darkAqua)
@@ -149,6 +150,10 @@ import Testing
         }
         let model = Browser(store)
         let shelf = mount(Shelf(model: model))
+        // Five whole cards fit the opening shot. Keep the same Shelf as it docks.
+        try await Task.sleep(for: .milliseconds(140))
+        try take(shelf, "Opening")
+        window.setContentSize(CGSize(width: 1280, height: 352))
         for i in 0...6 {
             model.query = String("Alpine".prefix(i))
             try await Task.sleep(for: .milliseconds(120))

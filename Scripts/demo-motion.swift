@@ -4,7 +4,7 @@ extension Demo {
     // Frame numbers at 30 fps. The sound mix uses these same events.
     static let typing = [46, 52, 58, 66, 71, 77]
     static let clicks = [38, 108, 113, 195, 296, 382, 485, 529, 560, 634]
-    static let keys = [(5, "剪贴板", "⇧⌘V"), (229, "划词翻译", "⌥D"), (348, "区域截图", "⇧⌘4"),
+    static let keys = [(21, "剪贴板", "⇧⌘V"), (229, "划词翻译", "⌥D"), (348, "区域截图", "⇧⌘4"),
                        (438, "截取", "↩"), (613, "箭头", "A"), (704, "保存到 Shelf", "⌘S"),
                        (744, "剪贴板", "⇧⌘V"), (789, "快速预览", "空格")]
 
@@ -74,7 +74,7 @@ extension Demo {
                 g.translateBy(x: -x * amount, y: -y * amount)
                 g.scaleBy(x: 1 + amount, y: 1 + amount)
             }
-            focus(0.84 * (ease(12, 59) - ease(107, 159)), 28, 565)
+            focus(0.84 * (ease(15, 59) - ease(107, 159)), 28, 565)
             focus(0.64 * (ease(164, 210) - ease(310, 348)), 1165, 485)
             focus(0.48 * (ease(438, 474) - ease(485, 512)), 1260, 695)
             focus(1.17 * (ease(534, 577) - ease(671, 708)), 628, 418)
@@ -92,7 +92,7 @@ extension Demo {
                 try capture(g)
                 try annotate(g)
                 try shelf(g)
-                if frame < 840 { try cursor(g) }
+                if (13..<840).contains(frame) { try cursor(g) }
                 g.restoreGState()
                 hud(g)
             }
@@ -164,16 +164,38 @@ extension Demo {
         }
 
         func shelf(_ g: CGContext) throws {
-            guard (5..<128).contains(frame) || frame >= 744 else { return }
+            guard frame < 128 || frame >= 744 else { return }
             let done = frame >= 744
-            let u = done ? reveal(744, 762) : reveal(5, 24) - ease(114, 128)
+            let u = done ? reveal(744, 762) : 1 - ease(114, 128)
             let y = 720 - 352 * u
             let index = typing.filter { frame >= $0 }.count
-            let shade = done ? ease(744, 762) : ease(5, 24) - ease(108, 121)
+            let shade = done ? ease(744, 762) : 1 - ease(108, 121)
             fill(screen, 0, color(0x15201F).withAlphaComponent(shade * 0.44))
+            if frame < 40 {
+                let dock = ease(4, 31)
+                if frame < 28 {
+                    g.saveGState()
+                    g.setAlpha(1 - ease(12, 28))
+                    let r = screen.insetBy(dx: -24 * dock, dy: -13.5 * dock)
+                    paint(try asset("Landscape"), r, g)
+                    g.restoreGState()
+                    g.saveGState()
+                    g.setAlpha(1 - ease(9, 22))
+                    g.translateBy(x: 0, y: -48 * dock)
+                    paint(logo, CGRect(x: 73, y: 66, width: 122, height: 122), g)
+                    text("Stash", 206, 67, 96, .semibold, color(0x20332E))
+                    text("剪贴板    /    截图标注    /    划词翻译", 91, 205, 24, .medium, color(0x3C5049))
+                    g.restoreGState()
+                }
+                // The first frame is the poster. Slide this live panel into its dock
+                // before switching to the full width view outside the zoomed viewport.
+                let r = CGRect(x: 82 * (1 - dock), y: 287 + 81 * dock, width: 1116, height: 352)
+                panel(try asset("Opening"), r, g, radius: 19 * (1 - dock))
+                return
+            }
             let name = done ? "ShelfDone" : "Shelf\(index)"
             panel(try asset(name), CGRect(x: 0, y: y, width: 1280, height: 352), g, radius: 0)
-            if (38..<105).contains(frame) {
+            if (40..<105).contains(frame) {
                 let s = String("Alpine".prefix(index))
                 let width = (s as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width
                 if frame < 83 || frame >= 96 {
@@ -198,14 +220,14 @@ extension Demo {
             if (560...587).contains(frame) { return try recorded("Box", frame - 560) }
             if (634...658).contains(frame) { return try recorded("Line", frame - 634) }
 
-            var p = CGPoint(x: 451, y: 335)
+            var p = CGPoint(x: 422, y: 485)
             func travel(_ start: Int, _ end: Int, _ to: CGPoint, bend: CGFloat = 0) {
                 guard frame >= start else { return }
                 let t = min(1, CGFloat(frame - start) / CGFloat(end - start))
                 let u = t * t * (3 - 2 * t)
                 p = CGPoint(x: p.x + (to.x - p.x) * u, y: p.y + (to.y - p.y) * u + bend * 4*u*(1-u))
             }
-            travel(6, 35, CGPoint(x: 148, y: 400), bend: -25)
+            travel(13, 35, CGPoint(x: 148, y: 400), bend: -25)
             travel(48, 66, CGPoint(x: 213, y: 428), bend: -2)
             travel(78, 105, CGPoint(x: 141, y: 553), bend: 15)
             travel(127, 158, CGPoint(x: 503, y: 446), bend: 18)
@@ -246,7 +268,7 @@ extension Demo {
                 ring.fill()
             }
             g.saveGState()
-            g.setAlpha(1 - ease(807, 839))
+            g.setAlpha(ease(13, 18) - ease(807, 839))
             g.translateBy(x: p.x, y: p.y)
             let scale: CGFloat = delta < 3 ? 0.87 : 1
             g.scaleBy(x: scale, y: scale)
