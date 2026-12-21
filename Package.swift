@@ -17,7 +17,7 @@ let package = Package(
         .target(name: "StashShare", dependencies: ["StashUI"], exclude: ["Worker"]),
         .testTarget(name: "StashShareTests", dependencies: ["StashShare"]),
         .executableTarget(name: "Stash", dependencies: ["StashUI", "StashCapture", "StashEditor", "StashTranslation", "StashShare", "StashSync"]),
-        .testTarget(name: "StashTests", dependencies: ["Stash", "StashSync"]),
+        .testTarget(name: "StashTests", dependencies: ["Stash", "StashSync", "StashCapture", "StashEditor"]),
     ],
     swiftLanguageModes: [.v5]
 )
