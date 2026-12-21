@@ -77,7 +77,7 @@ final class CapturePanel: NSPanel {
     /// reaches the bottom of the screen, so controls never cover what is being captured.
     func show<Content: View>(at anchor: NSPoint, screen: NSScreen?, key: Bool = false, bar: Bool = false,
                              around area: CGRect? = nil, @ViewBuilder content: () -> Content) {
-        let root = NSHostingView(rootView: content()
+        let root = NSHostingView(rootView: content().stashLocale()
             .padding(bar ? 0 : 10)
             .background(bar ? Color.clear : Color.captureSurface, in: RoundedRectangle(cornerRadius: 14))
             .tint(.captureAccent).preferredColorScheme(.dark))

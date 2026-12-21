@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import StashUI
 
 @MainActor
 class FloatingPanel: NSPanel {
@@ -15,7 +16,7 @@ class FloatingPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         hasShadow = true
         becomesKeyOnlyIfNeeded = !interactive
-        let host = NSHostingView(rootView: view.clipShape(RoundedRectangle(cornerRadius: radius)))
+        let host = NSHostingView(rootView: view.stashLocale().clipShape(RoundedRectangle(cornerRadius: radius)))
         host.sizingOptions = []
         contentView = host
     }

@@ -886,6 +886,17 @@ struct SettingsView: View {
                         Button(L("Open Login Items…", "打开登录项…")) { SMAppService.openSystemSettingsLoginItems() }
                     }
                 }
+                Picker(L("Interface language", "界面语言"), selection: Binding(
+                    get: { InterfaceLanguage.current },
+                    set: { language in
+                        InterfaceLanguage.current = language
+                        (NSApp.delegate as? App)?.refreshInterfaceLanguage()
+                    }
+                )) {
+                    Text(L("System", "跟随系统")).tag(InterfaceLanguage.system)
+                    Text("简体中文").tag(InterfaceLanguage.simplifiedChinese)
+                    Text("English").tag(InterfaceLanguage.english)
+                }.pickerStyle(.segmented)
                 Picker(L("Appearance", "外观"), selection: $appearance) {
                     Text(L("System", "跟随系统")).tag("auto")
                     Text(L("Light", "浅色")).tag("light")

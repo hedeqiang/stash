@@ -1,6 +1,7 @@
 import SwiftUI
 import ScreenCaptureKit
 import Vision
+import StashUI
 
 public enum CaptureMode: String, CaseIterable {
     case region, window, display, text, translate, scroll, record
@@ -41,7 +42,7 @@ public enum CaptureMode: String, CaseIterable {
 }
 
 func local(_ english: String, _ chinese: String) -> String {
-    Locale.preferredLanguages.first?.hasPrefix("zh") == true ? chinese : english
+    InterfaceLanguage.text(english, chinese)
 }
 
 struct CaptureFailure: LocalizedError {

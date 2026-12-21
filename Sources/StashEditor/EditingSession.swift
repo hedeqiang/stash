@@ -3,7 +3,8 @@ import SwiftUI
 @MainActor
 final class EditingSession: ObservableObject {
     let image: CGImage
-    let title: String
+    private let customTitle: String?
+    var title: String { customTitle ?? L("Capture", "截图") }
     let onShare: (() -> Void)?
     let onTranslate: (() -> Void)?
     private let onSave: (CGImage, Data) throws -> Void
@@ -46,7 +47,7 @@ final class EditingSession: ObservableObject {
         format = defaults.string(forKey: "format").flatMap(ImageFormat.init(rawValue:)) ?? .png
         scale = defaults.object(forKey: "retina") as? Bool == false ? 1 : 2
         self.pixelsPerPoint = max(1, pixelsPerPoint)
-        self.title = title ?? L("Capture", "截图")
+        customTitle = title
         self.onShare = onShare
         self.onTranslate = onTranslate
         self.image = image

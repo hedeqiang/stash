@@ -34,7 +34,7 @@ end
 project.predictabilize_uuids
 ui = targets.find { |t| t.name == 'StashUI' }
 targets.each do |target|
-  target.add_dependency(ui) if %w[StashCapture StashEditor StashTranslation StashShare].include?(target.name)
+  target.add_dependency(ui) if %w[StashCapture StashEditor StashTranslation StashShare StashSync].include?(target.name)
 end
 app = targets.find { |t| t.name == 'Stash' }
 (targets - [app]).each do |lib|

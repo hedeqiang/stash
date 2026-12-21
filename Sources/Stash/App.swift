@@ -3,9 +3,16 @@ import SwiftUI
 import StashCapture
 import StashEditor
 import StashTranslation
+import StashUI
 
 func L(_ en: String, _ zh: String) -> String {
-    Locale.preferredLanguages.first?.hasPrefix("zh") == true ? zh : en
+    InterfaceLanguage.text(en, zh)
+}
+
+extension Date {
+    func interfaceString(_ style: Date.FormatStyle) -> String {
+        formatted(style.locale(InterfaceLanguage.current.locale))
+    }
 }
 
 @main
@@ -101,7 +108,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         shortcuts.invoke = { [weak self] in self?.performAction($0) }
         Preferences.appearance(defaults.string(forKey: "appearance") ?? Preferences.defaultAppearance)
-        installMenus()
+        installMainMenu()
+        status.button?.image = StashBrand.status
+        status.button?.toolTip = L("Stash · Right-click for all actions", "Stash · 右键查看全部操作")
+        status.button?.target = self
+        status.button?.action = #selector(statusClicked)
+        status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        panels.shortcutLabel = { [weak self] action in self?.shortcutLabel(action) }
         connectFeatures()
         localEvents = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             self?.key(event) == true ? nil : event
@@ -260,7 +273,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateStatusIcon()
     }
 
-    private func installMenus() {
+    func refreshInterfaceLanguage() {
+        guard !isolated else { return }
+        installMainMenu()
+        updateStatusIcon()
+    }
+
+    private func installMainMenu() {
         let main = NSMenu()
         let edit = NSMenu(title: L("Edit", "编辑"))
         for (title, action, key) in [(L("Undo", "撤销"), "undo:", "z"), (L("Cut", "剪切"), "cut:", "x"),
@@ -281,12 +300,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         main.addItem(windowItem)
         let editItem = NSMenuItem(); editItem.submenu = edit; main.addItem(editItem)
         NSApp.mainMenu = main
-        status.button?.image = StashBrand.status
-        status.button?.toolTip = L("Stash · Right-click for all actions", "Stash · 右键查看全部操作")
-        status.button?.target = self
-        status.button?.action = #selector(statusClicked)
-        status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        panels.shortcutLabel = { [weak self] action in self?.shortcutLabel(action) }
     }
 
     @objc private func statusClicked(_ button: NSStatusBarButton) {
@@ -651,13 +664,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settingsWindow?.delegate = session
     }
 
-    private func showWindow<V: View>(_ old: NSWindow?, title: String, size: CGSize, unified: Bool = false, content: V) -> NSWindow {
+    private func showWindow<V: View>(_ old: NSWindow?, title: @autoclosure @escaping () -> String, size: CGSize, unified: Bool = false, content: V) -> NSWindow {
         let frame = FloatingPanel.screen
         let size = CGSize(width: min(size.width, frame.width - 40), height: min(size.height, frame.height - 50))
         let window = old ?? NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.title = title
-        let host = NSHostingView(rootView: content)
+        let host = NSHostingView(rootView: content.stashLocale(in: window, title: title))
         if unified {
             window.styleMask.insert(.fullSizeContentView)
             window.titleVisibility = .hidden

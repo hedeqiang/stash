@@ -782,7 +782,7 @@ struct UpdateRow: View {
             case .idle:
                 Text(L("Last checked", "上次检查"))
                 Spacer()
-                Text(lastChecked > 0 ? Date(timeIntervalSince1970: lastChecked).formatted(date: .abbreviated, time: .shortened)
+                Text(lastChecked > 0 ? Date(timeIntervalSince1970: lastChecked).interfaceString(.init(date: .abbreviated, time: .shortened))
                                      : L("Never", "从未检查")).foregroundStyle(Ink.muted)
                 check
             case .checking:

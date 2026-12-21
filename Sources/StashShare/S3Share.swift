@@ -1,9 +1,10 @@
 import CryptoKit
 import Darwin
 import Foundation
+import StashUI
 
 func shareText(_ en: String, _ zh: String) -> String {
-    Locale.preferredLanguages.first?.hasPrefix("zh") == true ? zh : en
+    InterfaceLanguage.text(en, zh)
 }
 
 enum ShareFailure: LocalizedError, Equatable {

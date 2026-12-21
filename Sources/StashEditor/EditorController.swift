@@ -1,4 +1,5 @@
 import SwiftUI
+import StashUI
 
 @MainActor
 public final class EditorController: NSObject, NSWindowDelegate {
@@ -45,7 +46,6 @@ public final class EditorController: NSObject, NSWindowDelegate {
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                                   backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.title = session.title
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.backgroundColor = NSColor(Palette.controls)
@@ -56,7 +56,8 @@ public final class EditorController: NSObject, NSWindowDelegate {
         window.minSize = CGSize(width: 900, height: 540)
         session.window = window
         window.session = session
-        let content = NSHostingView(rootView: EditorView(session: session).ignoresSafeArea())
+        let editor = EditorView(session: session).stashLocale(in: window) { session.title }
+        let content = NSHostingView(rootView: editor.ignoresSafeArea())
         content.sizingOptions = []
         window.contentView = content
         return window

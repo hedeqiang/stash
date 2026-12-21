@@ -1,9 +1,10 @@
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import StashUI
 
 func L(_ en: String, _ zh: String) -> String {
-    Locale.preferredLanguages.first?.hasPrefix("zh") == true ? zh : en
+    InterfaceLanguage.text(en, zh)
 }
 
 enum ImageError: LocalizedError {

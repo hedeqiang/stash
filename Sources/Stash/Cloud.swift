@@ -188,7 +188,7 @@ final class CloudLink: ObservableObject {
                 })
                 guard !Task.isCancelled else { return }
                 let changes = count == 1 ? L("1 change", "1 项更改") : L("\(count) changes", "\(count) 项更改")
-                feedback = L("Up to date", "已同步") + " · " + changes + " · " + Date().formatted(date: .omitted, time: .shortened)
+                feedback = L("Up to date", "已同步") + " · " + changes + " · " + Date().interfaceString(.init(date: .omitted, time: .shortened))
             } catch {
                 guard !Task.isCancelled else { return }
                 if ShelfSync.requiresReset(error) { stopForReset() }

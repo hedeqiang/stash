@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import StashUI
 
 public enum SyncKind: String, Codable, Sendable { case entry, board }
 
@@ -58,7 +59,7 @@ enum SyncError: LocalizedError {
     case entitlement, account, accountChanged, invalid, staleCursor, conflict, busy, lostZone
 
     var errorDescription: String? {
-        let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+        let zh = InterfaceLanguage.current.usesChinese
         switch self {
         case .entitlement:
             return zh ? "当前版本未签署 iCloud 权限，请使用启用 CloudKit 的签名版本。" :

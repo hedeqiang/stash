@@ -168,7 +168,7 @@ struct Library: View {
     static func dayName(_ date: Date) -> String {
         if Calendar.current.isDateInToday(date) { return L("Today", "今天") }
         if Calendar.current.isDateInYesterday(date) { return L("Yesterday", "昨天") }
-        return date.formatted(date: .abbreviated, time: .omitted)
+        return date.interfaceString(.init(date: .abbreviated, time: .omitted))
     }
 
     private static let cellWidth: CGFloat = 169
@@ -474,7 +474,7 @@ struct Detail: View {
                         if item.kind != .link, !item.subtitle.isEmpty {
                             line(item.kind.isPicture ? L("Size", "尺寸") : L("Details", "详情"), item.subtitle)
                         }
-                        line(L("Added", "添加时间"), Library.dayName(item.date) + " " + item.date.formatted(date: .omitted, time: .shortened))
+                        line(L("Added", "添加时间"), Library.dayName(item.date) + " " + item.date.interfaceString(.init(date: .omitted, time: .shortened)))
                         line(model.transfer == .paste ? L("Pasted", "粘贴次数") : L("Copied", "复制次数"), Self.pasted(item.pastes))
                         boards
                     }.font(Ink.bodyFont)

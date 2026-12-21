@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import StashUI
 
 /// A second shortcut supersedes the first, but its temporary copy must wait
 /// until the previous clipboard snapshot has been restored.
@@ -127,7 +128,6 @@ public final class TranslationController: NSObject, NSWindowDelegate {
         panel.hasShadow = true
         panel.backgroundColor = .clear
         panel.isOpaque = false
-        panel.title = localized("Translation", "翻译")
         panel.handleKey = { [weak self] event in self?.handleKey(event) == true }
         let paste: (String) -> Void = { [weak self, weak workspace] output in
             guard let self, let workspace, self.workspace === workspace, workspace.checkSource() else { return }
@@ -160,7 +160,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
                 guard let self, self.panel === panel else { return }
                 self.resizePanel(comparing: comparing, idealHeight: height)
             }
-        ))
+        ).stashLocale(in: panel) { localized("Translation", "翻译") })
         host.sizingOptions = []
         panel.contentView = host
         let pointer = NSEvent.mouseLocation
@@ -270,7 +270,7 @@ public final class TranslationController: NSObject, NSWindowDelegate {
     private func auxiliary<Content: View>(_ content: Content, size: NSSize? = nil) -> NSPanel {
         let window = NSPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless],
                              backing: .buffered, defer: false)
-        let host = NSHostingView(rootView: content)
+        let host = NSHostingView(rootView: content.stashLocale())
         let contentSize = size ?? host.fittingSize
         host.sizingOptions = []
         window.contentView = host

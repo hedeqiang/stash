@@ -1,8 +1,9 @@
 import Foundation
 import NaturalLanguage
+import StashUI
 
 func localized(_ english: String, _ chinese: String) -> String {
-    Locale.preferredLanguages.first?.hasPrefix("zh") == true ? chinese : english
+    InterfaceLanguage.text(english, chinese)
 }
 
 /// An explicit, user-initiated translation. Language tags are BCP 47 identifiers.

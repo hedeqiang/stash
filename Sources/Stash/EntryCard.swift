@@ -228,7 +228,7 @@ struct Card: View {
         if seconds < 60 { return L("Just now", "刚刚") }
         if seconds < 3600 { return "\(seconds / 60)" + L(" min", " 分钟") }
         if seconds < 86400 { return "\(seconds / 3600)" + L(" h", " 小时") }
-        return date.formatted(.dateTime.month().day())
+        return date.interfaceString(.dateTime.month().day())
     }
     private func choose() {
         if index == nil { model.chooseInLibrary(item) }

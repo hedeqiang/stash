@@ -75,10 +75,12 @@ public final class ShareController {
     private func beginProgress() {
         let panel = NSPanel(contentRect: NSRect(origin: .zero, size: ShareProgress.size), styleMask: [.titled],
                             backing: .buffered, defer: false)
-        panel.title = shareText("Sharing with a private bucket", "正在分享至私有存储桶")
         panel.isReleasedWhenClosed = false
         panel.level = .floating
-        panel.contentView = NSHostingView(rootView: ShareProgress { [weak self] in self?.transfer?.cancel() })
+        let view = ShareProgress { [weak self] in self?.transfer?.cancel() }
+        panel.contentView = NSHostingView(rootView: view.stashLocale(in: panel) {
+            shareText("Sharing with a private bucket", "正在分享至私有存储桶")
+        })
         panel.center()
         progress = panel
         NSApp.activate(ignoringOtherApps: true)
