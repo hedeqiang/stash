@@ -4,10 +4,10 @@ import ImageIO
 import UniformTypeIdentifiers
 
 private let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
-// Graphite tile, warm off-white frame and one muted sage dot: quiet next to other Dock icons.
-private let graphite = color(0x29322E)
-private let paper = color(0xF0F1EA)
-private let sage = color(0xB7CBBB)
+// Neutral graphite tile with a white viewfinder and a light gray center.
+private let graphite = color(0x222222)
+private let paper = color(0xFAFAFA)
+private let centerGray = color(0xCFCFCF)
 private func color(_ rgb: Int, _ alpha: CGFloat = 1) -> CGColor {
     let components = [16, 8, 0].map { CGFloat((rgb >> $0) & 255) / 255 } + [alpha]
     return CGColor(colorSpace: sRGB, components: components)!
@@ -64,7 +64,7 @@ private func paintBase(_ g: CGContext, side: CGFloat, detail: Bool) {
     g.fillPath()
     g.restoreGState()
     gradient(
-        g, tile, [(0, color(0x39433E)), (0.5, color(0x29322E)), (1, color(0x212926))],
+        g, tile, [(0, color(0x353535)), (0.5, color(0x222222)), (1, color(0x171717))],
         from: .init(x: -d * 0.17, y: -d), to: .init(x: d * 0.17, y: d))
     if detail {
         let edge = tile.copy(
@@ -136,7 +136,7 @@ private func paintDock(_ g: CGContext, pixels: Int) {
     g.setFillColor(paper)
     g.addPath(glyph)
     g.fillPath()
-    g.setFillColor(sage)
+    g.setFillColor(centerGray)
     g.fillEllipse(in: CGRect(x: -dot, y: -dot, width: dot * 2, height: dot * 2))
     g.restoreGState()
 }
@@ -203,7 +203,7 @@ try writeVector(resources.appendingPathComponent("StashBadge.pdf"), side: 30) { 
     g.setFillColor(paper)
     g.addPath(focus(15, 1.6, 0))
     g.fillPath()
-    g.setFillColor(sage)
+    g.setFillColor(centerGray)
     g.fillEllipse(in: CGRect(x: -2.1, y: -2.1, width: 4.2, height: 4.2))
 }
 

@@ -6,6 +6,14 @@ import Testing
 @testable import StashCapture
 
 struct RecordingTests {
+    @Test func previewClockRoundsBeforeSplittingMinutesAndSeconds() {
+        #expect(PreviewStyle.clock(7.963) == "0:08")
+        #expect(PreviewStyle.clock(7.963, fraction: true) == "0:08.0")
+        #expect(PreviewStyle.clock(59.96, fraction: true) == "1:00.0")
+        #expect(PreviewStyle.clock(0.48, fraction: true) == "0:00.5")
+        #expect(PreviewStyle.clock(-0.01) == "0:00")
+    }
+
     /// STASH_RECORDING_STRESS=1 [STASH_RECORDING_SECONDS=60] Scripts/test.sh --filter sustainedRecording
     /// This measures the real-time writer with synthetic pixels, without a display or audio device.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["STASH_RECORDING_STRESS"] == "1"))

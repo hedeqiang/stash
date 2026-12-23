@@ -416,3 +416,54 @@ import Testing
         #expect(library.selection == old.id)
     }
 }
+
+@Test func longPathsKeepTheirFileNameAndExtension() {
+    let directory = "/tmp/" + String(repeating: "文件夹/", count: 36)
+    var entry = Entry(kind: .file, text: directory + "QA-final.png", source: "Finder")
+    #expect(entry.displayTitle == "QA-final.png")
+    #expect(entry.subtitle == "PNG")
+    entry.text += "\n/tmp/second.jpg"
+    #expect(entry.displayTitle.hasSuffix("QA-final.png"))
+    #expect(entry.subtitle == "PNG")
+}
+
+@MainActor @Test func pinboardNamesAreUniqueForEditsAndOldDuplicatesRemainDistinguishable() throws {
+    try temporaryHistory { store in
+        let original = Board(name: "Work", color: 0)
+        let other = Board(name: "Other", color: 2)
+        try store.save(original)
+        try store.save(other)
+        let model = Browser(store)
+        model.failed = { _ in }
+        model.board(Board(name: " work ", color: 0))
+        var rename = other
+        rename.name = "WORK"
+        model.board(rename)
+        #expect(try store.boards() == [original, other])
+        var edit = original
+        edit.name = "  work  "
+        model.board(edit)
+        #expect(try store.boards().map(\.name) == ["work", "Other"])
+        try store.save(rename)
+        model.reload()
+        #expect(Set(model.boards.map(model.boardLabel)).count == 2)
+    }
+}
+
+@MainActor @Test func thumbnailsFollowMediaReplacementAndDeletion() throws {
+    func png(_ width: Int) throws -> Data {
+        let context = try #require(CGContext(data: nil, width: width, height: 20, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        return try #require(context.makeImage().flatMap(Bitmap.png))
+    }
+    try temporaryHistory { store in
+        let entry = try store.insert(Entry(kind: .screenshot, text: "Test", source: "Test"),
+                                     payload: png(50), thumbnail: png(30))
+        #expect(store.thumbnail(for: entry)?.representations.first?.pixelsWide == 30)
+        let edited = try store.saveEdit(entry.id, replacing: nil, rendered: png(40), layers: Data([1]),
+                                        thumbnail: png(25), detail: "Edited")
+        #expect(store.thumbnail(for: edited)?.representations.first?.pixelsWide == 25)
+        try store.delete([entry.id])
+        #expect(store.thumbnail(for: edited) == nil)
+    }
+}

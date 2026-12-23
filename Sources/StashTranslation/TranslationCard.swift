@@ -53,13 +53,11 @@ struct TranslationCard: View {
     private var pending: Bool { workspace.pending }
     private var local: Bool { workspace.provider == "apple" && workspace.compareWith == nil }
     private var wide: Bool { workspace.compareWith != nil || workspace.isScreenshot }
-    private var waitingOrFailed: Bool {
-        workspace.consent != nil || workspace.result.pending || workspace.result.failure != nil
-    }
-    /// Green when the text stays on this Mac, yellow when it goes to a remote service.
-    /// Waiting for consent, a language pack or a response is never shown as ready.
-    var engineIndicator: Color {
-        !waitingOrFailed && workspace.isLocal(workspace.provider) ? Style.ready : Style.warning
+    /// Keep network destination and pending state distinguishable without color.
+    var engineSymbol: String {
+        if workspace.result.failure != nil || workspace.consent != nil { return "exclamationmark.triangle" }
+        if pending { return "clock" }
+        return workspace.staysLocal ? "desktopcomputer" : "globe"
     }
     /// The footer marks only a problem: a fallback, or a notice that interrupted the work.
     /// The service button already shows where the text goes.
@@ -184,7 +182,7 @@ struct TranslationCard: View {
 
     private var engineLabel: some View {
         HStack(spacing: 7) {
-            Circle().fill(engineIndicator).frame(width: 7, height: 7)
+            Image(systemName: engineSymbol).font(StashTheme.detailFont).accessibilityHidden(true)
             Text(engineName)
                 .font(StashTheme.controlFont).lineLimit(1).truncationMode(.tail)
             Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(Style.muted)
@@ -538,8 +536,8 @@ struct TranslationCard: View {
             }
             if let status = workspace.footerStatus {
                 if let statusIndicator {
-                    Circle().fill(statusIndicator)
-                        .frame(width: 7, height: 7).padding(.trailing, 8)
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(statusIndicator)
+                        .font(StashTheme.detailFont).padding(.trailing, 4)
                         .accessibilityHidden(true)
                 }
                 // The service button identifies the fallback. Keep the error itself legible here.

@@ -79,7 +79,10 @@ struct NativeWindowTests {
                     let image = try await source.snapshot(cursor: false)
                     let bitmap = NSBitmapImageRep(cgImage: image)
                     let center = try #require(bitmap.colorAt(x: image.width / 2, y: image.height / 2)?.usingColorSpace(.sRGB))
-                    try #require(center.redComponent > 0.7 && center.greenComponent < 0.3 && center.blueComponent < 0.3)
+                    // Display profiles map system red to different sRGB values. Require a
+                    // bright red dominant channel, as in the decoded frame checks below.
+                    try #require(center.redComponent > 0.7 &&
+                                 center.redComponent > max(center.greenComponent, center.blueComponent) + 0.45)
                 }
                 if phase == .after {
                     // Stop showing the excluded frame before resuming the stream.

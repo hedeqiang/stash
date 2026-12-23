@@ -186,11 +186,11 @@ struct ClipboardValue {
         if value.range(of: #"^(?:\d{4,8}|\d{3}[\p{Zs}-]\d{3})$"#, options: .regularExpression) != nil {
             return true
         }
-        let cue = #"验证码|驗證碼|校验码|动态码|动态口令|登录码|一次性密码|一次性密碼|"#
+        let cue = #"验证码|驗證碼|校验码|校驗碼|动态码|動態碼|动态口令|動態口令|登录码|登入碼|一次性密码|一次性密碼|"#
             + #"\b(?:otp|2fa|passcode|one[ -]?time (?:password|code|passcode)|(?:your|verification|security|login|sign[ -]?in|authentication) code)\b"#
         guard value.range(of: cue, options: [.regularExpression, .caseInsensitive]) != nil else { return false }
         // Include codes such as A7F92B, but not words or substrings of long identifiers.
-        let token = #"(?<![a-z0-9])(?:\d{3}[\p{Zs}-]\d{3}|(?=[a-z0-9]{0,7}\d)[a-z0-9]{4,8})(?![a-z0-9])"#
+        let token = #"(?<![a-z0-9])(?:(?:\d{2}\p{Zs}){2}\d{2}|\d{3}[\p{Zs}-]\d{3}|(?=[a-z0-9]{0,7}\d)[a-z0-9]{4,8})(?![a-z0-9])"#
         return value.range(of: token, options: [.regularExpression, .caseInsensitive]) != nil
     }
 

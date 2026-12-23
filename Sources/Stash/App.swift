@@ -103,8 +103,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panels.quickChanged = { [weak self] active in self?.shortcuts.quickEdit(active) }
         panels.saveQuick = { [weak self] entry in self?.savePicture(entry, automatic: true) }
         panels.copyQuick = { [weak self] entry in
-            guard let self, let current = try? self.store.item(entry.id) else { return false }
-            return self.clipboard.write(current, url: self.store.url(current), plain: false)
+            guard let self, let current = try? self.store.item(entry.id),
+                  self.clipboard.write(current, url: self.store.url(current), plain: false) else { return false }
+            self.countUse(current)
+            return true
         }
         shortcuts.invoke = { [weak self] in self?.performAction($0) }
         Preferences.appearance(defaults.string(forKey: "appearance") ?? Preferences.defaultAppearance)
@@ -154,7 +156,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func shortcutLabel(_ action: Action) -> String? {
         if action == .settings { return "⌘," }
-        guard !shortcuts.conflicts.contains(action) else { return nil }
+        guard !shortcuts.unavailable(action) else { return nil }
         if let shortcut = shortcuts.bindings[action] { return shortcut.label }
         // Annotate uses ⌘E right after a capture unless the user bound it.
         return action == .edit && defaults.data(forKey: "shortcut.edit") == nil ? "⌘E" : nil
@@ -198,7 +200,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appChanged),
             name: NSWorkspace.didActivateApplicationNotification, object: nil)
         shortcuts.start()
-        if !shortcuts.conflicts.isEmpty { panels.notify(L("Some shortcuts are in use. Open Settings → Shortcuts.", "部分快捷键已被占用，请在设置 → 快捷键中更改。")) }
+        if Action.allCases.contains(where: shortcuts.unavailable) { panels.notify(L("Some shortcuts are in use. Open Settings → Shortcuts.", "部分快捷键已被占用，请在设置 → 快捷键中更改。")) }
         timer = Clipboard.monitor { [weak self] in self?.tick() }
         tick()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
@@ -252,6 +254,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        shortcuts.refreshSystemKeys()
         if panels.showing || libraryWindow?.isVisible == true { refreshTransferMode() }
     }
 
@@ -321,7 +324,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                  history: !isolated, pins: panels.hasPins, queued: !model.queue.isEmpty,
                                  transfer: model.transfer, queueHeadDeleted: model.queueHeadDeleted,
                                  updateTitle: isolated ? nil : Updater.shared.phase.menuTitle)
-        menu.shortcuts = shortcuts.bindings.filter { !shortcuts.conflicts.contains($0.key) }
+        menu.shortcuts = shortcuts.bindings.filter { !shortcuts.unavailable($0.key) }
         menu.choose = { [weak self] command in
             guard let self else { return }
             self.panels.statusMenu.dismiss()
@@ -350,7 +353,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var label = action.label
             if action == .pasteNext { label = model.transfer.title(queued: true, deleted: model.queueHeadDeleted) }
             if let shortcut = shortcuts.bindings[action] {
-                label += "      " + shortcut.label + (shortcuts.conflicts.contains(action) ? " ⚠︎" : "")
+                label += "      " + shortcut.label + (shortcuts.unavailable(action) ? " ⚠︎" : "")
             }
             add(label, #selector(clicked), value: action.rawValue, icon: action.icon)
             // Both are switches. A checkmark reads better than a changing title.
@@ -401,7 +404,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func performAction(_ action: Action) {
         if let app = foreground { previous = app }
-        if action != .shelf { panels.dismiss() }
+        // Keep focus until pasteNext has resolved the preview or window selection.
+        if action != .shelf && action != .pasteNext { panels.dismiss() }
         if isolated {
             switch action {
             case .selection, .input, .translate, .region, .window, .display, .record, .scroll, .text, .pause, .skip, .settings:
@@ -440,7 +444,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                           : L("Next copy will be saved as usual", "下一次复制将照常保存"))
         case .selection: translation.translateSelection()
         case .input: translation.open(target: previous)
-        case .pasteNext: if let entry = model.nextForTransfer() { handle(.paste, item: entry) }
+        case .pasteNext:
+            if !model.queue.isEmpty {
+                // A missing head must never fall through to a different item.
+                if let entry = model.nextForTransfer() { handle(.paste, item: entry, from: model) }
+            } else if let entry = panels.review?.item ?? activeModel.selected {
+                handle(.paste, item: entry, consumeQueue: false, from: activeModel)
+            }
         case .preview, .edit, .pin:
             if let entry = panels.quickItem ?? activeModel.selected {
                 panels.hideQuick()
@@ -509,7 +519,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard !event.isARepeat else { return true }
                 handle(modifiers == .option ? .plain : .paste, item: review.item, consumeQueue: false, from: model)
             } else if code == 12 && modifiers == .command {
-                quit()
+                if panels.showing { panels.dismiss() } else { quit() }
             } else { return false }
             return true
         }
@@ -611,7 +621,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let searchable = CharacterSet.whitespacesAndNewlines.union(.controlCharacters).inverted
 
     @objc private func welcome() {
-        let content = Welcome(permissions: permissionState) { [weak self] enable in
+        shortcuts.loadBindings()
+        let content = Welcome(permissions: permissionState, shortcuts: shortcuts) { [weak self] enable in
             guard let self else { return }
             self.defaults.set(true, forKey: "welcomed")
             self.defaults.set(!enable, forKey: "paused")

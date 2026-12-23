@@ -37,7 +37,7 @@ struct Library: View {
                 }.frame(width: compact ? 274 : 300)
             }
         }.frame(minWidth: 920, minHeight: 530).font(Ink.bodyFont)
-            .background(Ink.base).foregroundStyle(Ink.text)
+            .background(Ink.base).foregroundStyle(Ink.text).tint(Ink.accent)
             .sheet(item: $model.editingFilter) { draft in SmartFilterEditor(model: model, draft: draft) }
             .sheet(item: model.boardEditor(inLibrary: true)) { board in BoardEdit(model: model, board: board) }
     }
@@ -47,7 +47,7 @@ struct Library: View {
         case .all: L("All items", "所有条目")
         case .ocr: L("Has text in image", "图片含文字")
         case .source(let source): L("From ", "来自 ") + source
-        case .board(let id): model.boards.first(where: { $0.id == id })?.name ?? filter.label
+        case .board(let id): model.boards.first(where: { $0.id == id }).map(model.boardLabel) ?? filter.label
         default: filter.label
         }
     }
@@ -475,7 +475,7 @@ struct Detail: View {
                             line(item.kind.isPicture ? L("Size", "尺寸") : L("Details", "详情"), item.subtitle)
                         }
                         line(L("Added", "添加时间"), Library.dayName(item.date) + " " + item.date.interfaceString(.init(date: .omitted, time: .shortened)))
-                        line(model.transfer == .paste ? L("Pasted", "粘贴次数") : L("Copied", "复制次数"), Self.pasted(item.pastes))
+                        line(L("Copies and pastes", "复制和粘贴次数"), Self.pasted(item.pastes))
                         boards
                     }.font(Ink.bodyFont)
                     ForEach(Array(Self.content(item).enumerated()), id: \.offset) { _, block in
@@ -542,11 +542,11 @@ struct Detail: View {
                         ForEach(chosen) { board in
                             Button { model.filter = .board(board.id) } label: {
                                 HStack(spacing: 6) {
-                                    Circle().fill(Ink.dots[board.color % Ink.dots.count]).frame(width: 7, height: 7)
-                                    Text(board.name).lineLimit(1).frame(maxWidth: 177)
+                                    Image(systemName: board.symbol).accessibilityHidden(true)
+                                    Text(model.boardLabel(board)).lineLimit(1).frame(maxWidth: 177)
                                 }.frame(height: 28).contentShape(Rectangle())
-                            }.buttonStyle(HoverButton()).help(board.name)
-                                .accessibilityLabel(L("Show pinboard ", "显示固定板 ") + board.name)
+                            }.buttonStyle(HoverButton()).help(model.boardLabel(board))
+                                .accessibilityLabel(L("Show pinboard ", "显示固定板 ") + model.boardLabel(board))
                         }
                     }
                 }.scrollIndicators(.hidden)
@@ -602,5 +602,8 @@ struct Detail: View {
             Text(value).monospacedDigit().lineLimit(2).multilineTextAlignment(.trailing)
                 .textSelection(.enabled).help(value)
         }.frame(minHeight: 30)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+            .accessibilityValue(value)
     }
 }

@@ -113,9 +113,10 @@ struct ServiceEditor: View {
                 if operation != nil {
                     ProgressView().controlSize(.small)
                 } else {
-                    Circle().fill(status.isEmpty ? (stored.map { $0.enabled && !$0.model.isEmpty } == true ? Style.ready : Style.dim.opacity(0.55))
-                                 : failed ? Style.warning : Style.ready)
-                        .frame(width: 7, height: 7)
+                    let ready = stored.map { $0.enabled && !$0.model.isEmpty } == true
+                    Image(systemName: failed ? "exclamationmark.triangle" :
+                            (status.isEmpty && !ready ? "circle" : "checkmark.circle"))
+                        .font(StashTheme.detailFont).foregroundStyle(Style.muted).accessibilityHidden(true)
                 }
                 Text(status.isEmpty ? idleStatus : status)
                     .font(StashTheme.detailFont).foregroundStyle(failed ? Style.warning : Style.muted)

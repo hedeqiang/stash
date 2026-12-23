@@ -59,7 +59,7 @@ struct ServiceIcon: View {
         if id == "apple" {
             Image(systemName: "apple.logo").font(.system(size: size * 0.66))
         } else if let image = Self.logos[id] {
-            Image(nsImage: image).renderingMode(id == "deepseek" ? .original : .template)
+            Image(nsImage: image).renderingMode(.template)
                 .resizable().interpolation(.high).scaledToFit()
                 .padding(size * (id == "ollama" ? 0.05 : 0.12))
         } else {
@@ -71,7 +71,7 @@ struct ServiceIcon: View {
         let shape = RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
         mark.foregroundStyle(TranslationStyle.label)
             .frame(width: size, height: size)
-            .background(id == "deepseek" ? Color.white : TranslationStyle.control, in: shape)
+            .background(TranslationStyle.control, in: shape)
             .overlay(shape.strokeBorder(TranslationStyle.border, lineWidth: 0.5))
             .accessibilityHidden(true)
     }
@@ -287,7 +287,7 @@ struct TranslationSettings: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Circle().fill(defaultIsLocal ? Style.ready : Style.warning).frame(width: 7, height: 7)
+                    Image(systemName: defaultIsLocal ? "desktopcomputer" : "globe").font(StashTheme.detailFont)
                     Text(name).layoutPriority(1)
                     Spacer(minLength: 4)
                     Text(preferences.defaultID == "apple" ? localized("Local", "本机") :

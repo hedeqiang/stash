@@ -93,20 +93,20 @@ struct ScopeBar: View {
     }
 
     private var scopeName: String {
-        model.boards.first { $0.id == model.pinboard }?.name ?? L("Inbox", "收件箱")
+        model.boards.first { $0.id == model.pinboard }.map(model.boardLabel) ?? L("Inbox", "收件箱")
     }
 
     @ViewBuilder private var boardChoices: some View {
         Picker(L("Pinboards", "固定板"), selection: $model.pinboard) {
             Text(L("Inbox", "收件箱")).tag(nil as UUID?)
-            ForEach(model.boards) { board in Text(board.name).tag(Optional(board.id)) }
+            ForEach(model.boards) { board in Text(model.boardLabel(board)).tag(Optional(board.id)) }
         }.pickerStyle(.inline).labelsHidden()
         Divider()
         Button(L("New pinboard…", "新建固定板…")) { model.startBoard(inLibrary: false) }
         if !model.boards.isEmpty {
             Menu(L("Edit pinboard…", "编辑固定板…")) {
                 ForEach(model.boards) { board in
-                    Button(board.name) { model.startBoard(board, inLibrary: false) }
+                    Button(model.boardLabel(board)) { model.startBoard(board, inLibrary: false) }
                 }
             }
         }
@@ -131,7 +131,7 @@ struct ScopeBar: View {
     }
 
     private var clearTitle: String {
-        L("Turn off and clear queue (\(model.queue.count) items)", "关闭并清空队列（\(model.queue.count) 项）")
+        L("Clear queue (\(model.queue.count) items)", "清空队列（\(model.queue.count) 项）")
     }
 
     private func clearQueue() {
@@ -140,19 +140,20 @@ struct ScopeBar: View {
     }
 
     private func queueToggle(compact: Bool) -> some View {
-        let active = model.queuing || !model.queue.isEmpty
-        let title = model.queuing ? clearTitle : L("Paste queue", "粘贴队列")
+        let active = model.queuing
+        let title = active ? L("Finish editing the queue", "完成队列编辑") : L("Edit paste queue", "编辑粘贴队列")
         return Button {
-            if model.queuing { clearQueue() } else { model.queuing = true }
+            model.queuing.toggle()
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "list.number")
-                if !compact { Text(L("Queue", "队列")) }
-                if active { Text("\(model.queue.count)").monospacedDigit() }
+                Image(systemName: active ? "checkmark" : "list.number")
+                if !compact { Text(active ? L("Done", "完成") : L("Queue", "队列")) }
+                if active || !model.queue.isEmpty { Text("\(model.queue.count)").monospacedDigit() }
             }.padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
-                .foregroundStyle(active ? Ink.accent : Ink.text)
-                .background(active ? Ink.selected : .clear, in: RoundedRectangle(cornerRadius: 8))
-        }.buttonStyle(HoverButton(radius: 8)).fixedSize().help(title).accessibilityLabel(title)
+                .foregroundStyle(active ? Ink.onAccent : Ink.text)
+                .background(active ? Ink.accent : .clear, in: RoundedRectangle(cornerRadius: 8))
+        }.buttonStyle(HoverButton(radius: 8)).fixedSize().help(title)
+            .accessibilityLabel(title + L(", \(model.queue.count) queued", "，队列中有 \(model.queue.count) 项"))
             .accessibilityAddTraits(.isToggle).accessibilityValue(model.queuing ? L("On", "开") : L("Off", "关"))
     }
 
@@ -164,7 +165,7 @@ struct ScopeBar: View {
             if let item = model.selected {
                 Menu(L("Pin selected item", "固定所选条目")) { PinboardChoices(model: model, item: item, inLibrary: false) }
             }
-            if model.queuing || !model.queue.isEmpty { Button(clearTitle, action: clearQueue) }
+            if !model.queue.isEmpty { Button(clearTitle, action: clearQueue) }
             if model.historyPaused { Button(L("Resume clipboard history", "继续记录剪贴板"), action: model.resumeHistory) }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 16, weight: .medium)).frame(width: 32, height: 32)
@@ -315,7 +316,7 @@ struct Shelf: View {
                     .overlay(alignment: .top) { Ink.line.frame(height: 1) }
             }.padding(.horizontal, layout.inset)
         }
-        .font(Ink.bodyFont).foregroundStyle(Ink.text).background(Ink.base)
+        .font(Ink.bodyFont).foregroundStyle(Ink.text).background(Ink.base).tint(Ink.accent)
         .onDrop(of: [Browser.dragType], isTargeted: $overShelf) { _ in false }
         .task(id: overShelf || overBoard) {
             if overShelf || overBoard { dropping = true }
@@ -370,7 +371,8 @@ private struct TransferBar: View {
             } else if let item = model.selected {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) {
-                        hint(L("Space", "空格"), L("Preview", "预览")) { model.act(.preview, item) }
+                        let key = model.searchFocused ? L("↓ then Space", "↓ 再按空格") : L("Space", "空格")
+                        hint(key, L("Preview", "预览")) { model.act(.preview, item) }
                         contextualAction(item)
                     }.fixedSize()
                     contextualAction(item)

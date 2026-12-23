@@ -154,6 +154,7 @@ final class Browser: ObservableObject {
     }
     @Published private(set) var queueHeadDeleted = false
     @Published var queuing = false
+    @Published var searchFocused = false
     @Published var multi = Set<UUID>()
     private var rangeAnchor: UUID?
     private var preferredColumn: Int?
@@ -503,6 +504,18 @@ final class Browser: ObservableObject {
                 set: { if self.boardInLibrary == inLibrary { self.editingBoard = $0 } })
     }
 
+    // Older stores and boards from other devices can already have duplicate names.
+    func boardLabel(_ board: Board) -> String {
+        let matches = boards.filter { $0.hasSameName(as: board) }
+        guard matches.count > 1, let index = matches.firstIndex(where: { $0.id == board.id }) else { return board.name }
+        return "\(board.name) (\(index + 1))"
+    }
+
+    func boardNameError(_ board: Board) -> String? {
+        guard boards.contains(where: { $0.id != board.id && $0.hasSameName(as: board) }) else { return nil }
+        return L("A pinboard with this name already exists.", "已有同名固定板，请换个名称。")
+    }
+
     func board(_ board: Board, remove: Bool = false) {
         do {
             if remove {
@@ -510,6 +523,10 @@ final class Browser: ObservableObject {
                 if filter == .board(board.id) { filter = .all }
                 if pinboard == board.id { pinboard = nil }
             } else {
+                var board = board
+                board.name = board.trimmedName
+                guard !board.name.isEmpty else { return }
+                if let message = boardNameError(board) { failed(message); return }
                 try store.save(board, pinning: editingBoard?.id == board.id ? pinOnSave : [])
             }
             editingBoard = nil

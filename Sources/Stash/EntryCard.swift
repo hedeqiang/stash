@@ -23,7 +23,7 @@ extension Entry {
     }
     var displayTitle: String {
         if kind == .file {
-            let name = URL(fileURLWithPath: title).lastPathComponent
+            let name = title
             let count = text.split(whereSeparator: \.isNewline).count
             return count > 1 ? "\(count)" + L(" files · ", " 个文件 · ") + name : name
         }
@@ -107,7 +107,7 @@ struct EntryPreview: View {
         return rgb + "\n" + L("Opacity ", "不透明度 ") + "\(percent)%"
     }
     @ViewBuilder private var bitmap: some View {
-        if let image = NSImage(contentsOf: layout == .full ? store.url(item) : store.url(item, "thumb.png")) {
+        if let image = layout == .full ? NSImage(contentsOf: store.url(item)) : store.thumbnail(for: item) {
             GeometryReader { bounds in
                 Image(nsImage: image).resizable().scaledToFit()
                     .frame(width: bounds.size.width, height: bounds.size.height)

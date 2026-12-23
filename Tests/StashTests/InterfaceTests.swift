@@ -38,7 +38,13 @@ struct InterfaceTests {
             appearance.performAsCurrentDrawingAppearance {
                 #expect((luminance(Ink.base) > 0.5) == (name == .aqua))
                 let labels = [Ink.text, Ink.muted, Ink.link, Ink.accent, Ink.warning, Ink.danger, Ink.success]
-                for surface in [Ink.base, Ink.canvas, Ink.card, Ink.hover, Ink.selected] {
+                let surfaces = [Ink.base, Ink.canvas, Ink.card, Ink.hover, Ink.selected]
+                for color in surfaces + labels + [Ink.onAccent, Ink.pressed, Ink.line] {
+                    guard let c = NSColor(color).usingColorSpace(.sRGB) else { Issue.record("Missing color"); continue }
+                    #expect(abs(c.redComponent - c.greenComponent) < 0.001)
+                    #expect(abs(c.greenComponent - c.blueComponent) < 0.001)
+                }
+                for surface in surfaces {
                     for label in labels { #expect(contrast(label, surface) >= 4.5) }
                 }
                 for action in [Ink.accent, Ink.pressed] { #expect(contrast(Ink.onAccent, action) >= 4.5) }
@@ -231,6 +237,8 @@ struct InterfaceTests {
                                   system: { [SystemHotKey(code: 21, modifiers: 768)] })
         shortcuts.start()
         #expect(shortcuts.usedByMacOS(.region) && !shortcuts.usedByMacOS(.window))
+        let conflicts = Welcome(permissions: asked, shortcuts: shortcuts, stage: 1, done: { _ in })
+        try await render("Permission-Shortcuts", 570, 382, conflicts, defaults)
         for page in Page.allCases {
             let session = SettingsSession(page: page) { Issue.record("Unexpected discard"); return false }
             let view = SettingsView(session: session, shortcuts: shortcuts, translation: .init(), store: store,

@@ -434,6 +434,23 @@ struct PanelTests {
 }
 
 extension PanelTests {
+    @Test func restorePinsUpdatesBothTheWindowAndItsCurrentControls() {
+        _ = NSApplication.shared
+        let panels = Panels()
+        let panel = PreviewKeyPanel(EmptyView(), size: CGSize(width: 200, height: 120))
+        let id = UUID()
+        defer { panels.unpin(id); panel.close() }
+        let first = PinState(), replacement = PinState()
+        first.through = true
+        replacement.through = true
+        panels.setPin(panel, for: id, state: first)
+        panels.setPin(panel, for: id, state: replacement)
+        panel.ignoresMouseEvents = true
+        panels.restorePins()
+        #expect(!panel.ignoresMouseEvents && !replacement.through)
+        #expect(first.through)
+    }
+
     @Test func escapeAndCommandWCloseOnlyTheFocusedPin() throws {
         _ = NSApplication.shared
         let app = App(isolated: true)

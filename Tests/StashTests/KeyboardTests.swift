@@ -269,6 +269,38 @@ struct KeyboardTests {
         #expect(try f.app.store.list().map(\.pastes) == [2, 0, 1, 1])
     }
 
+    @Test func emptyQueueFollowsTheFocusedSelectionAndNeverFallsBackFromEmptyResults() throws {
+        let f = try Fixture()
+        defer { f.close() }
+        f.shelf.transfer = .copy
+        f.library.transfer = .copy
+        f.library.query = "Two"
+        let board = f.app.clipboard.board
+        #expect(f.shelf.selected?.text == "One")
+        f.app.performAction(.pasteNext)
+        #expect(board.string(forType: .string) == "Two")
+        f.library.query = "no matching text"
+        let stamp = board.changeCount
+        f.app.performAction(.pasteNext)
+        #expect(board.changeCount == stamp)
+        f.window.routed = false
+        f.app.performAction(.pasteNext)
+        #expect(board.string(forType: .string) == "One")
+    }
+
+    @Test func explicitCopyCountsOnceWithoutConsumingTheQueue() throws {
+        let f = try Fixture()
+        defer { f.close() }
+        f.library.transfer = .copy
+        let entry = try #require(f.library.selected)
+        f.shelf.enqueue(entry)
+        #expect(try f.key(kVK_ANSI_C, .command, text: "c"))
+        #expect(try f.app.store.item(entry.id)?.pastes == 1)
+        #expect(f.shelf.queue == [entry.id])
+        #expect(try f.key(kVK_Return))
+        #expect(try f.app.store.item(entry.id)?.pastes == 2)
+    }
+
     @Test func copyModeDescribesWhatReturnDoesAndAdvancesTheQueue() throws {
         let f = try Fixture()
         defer { f.close() }

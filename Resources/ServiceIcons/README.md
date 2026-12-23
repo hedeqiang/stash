@@ -6,7 +6,7 @@ The [upstream revision](https://github.com/lobehub/lobe-icons/tree/979a584b5e04a
 is distributed under the [MIT license](LICENSE).
 The only change is whitespace separating SVG arc flags for Apple's SVG parser.
 
-Stash displays OpenAI, Anthropic and Ollama as template images and preserves
-DeepSeek’s blue artwork. These marks identify the respective services. All
+Stash displays all four service marks as monochrome template images.
+These marks identify the respective services. All
 trademarks belong to their owners. Apple’s logo is a system symbol supplied by
 macOS.

@@ -120,6 +120,30 @@ private func preferences(_ engine: ScriptedEngine, suite: String) -> Translation
     #expect(!capture.editing)
 }
 
+@MainActor @Test func clearingInputRetiresBothTranslationsAndDisablesDelivery() async {
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let engine = ScriptedEngine()
+    let prefs = preferences(engine, suite: suite)
+    prefs.options.save = false
+    let workspace = TranslationWorkspace(preferences: prefs, text: "Hello", isSelection: false) { _, _ in
+        Issue.record("A stale translation was saved")
+    }
+    workspace.compareWith = "second"
+    workspace.request()
+    await settle(workspace)
+    #expect(workspace.result.complete && workspace.comparison.complete)
+    workspace.sourceText = ""
+    #expect(workspace.editing && !workspace.hasDraft)
+    #expect(!workspace.result.complete && workspace.result.text.isEmpty)
+    #expect(!workspace.comparison.complete && workspace.comparison.text.isEmpty)
+    workspace.save(workspace.result)
+    workspace.submit { _ in Issue.record("Delivered with empty input") }
+    workspace.sourceText = "  "
+    workspace.submit { _ in Issue.record("Delivered with blank input") }
+    #expect(engine.requests.count == 2)
+}
+
 @MainActor @Test func savingIsAStateThatAutomaticSavesAlreadySatisfy() async {
     let suite = UUID().uuidString
     defer { UserDefaults.standard.removePersistentDomain(forName: suite) }

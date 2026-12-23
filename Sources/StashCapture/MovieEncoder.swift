@@ -147,7 +147,18 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
     private var lastInputPosition: CMTime?
     private var requestedAt: CMTime?
     private var quality = RecordingQuality()
-    private var stopped = false
+    // A recording keeps writing while other apps are active. Limit the latency
+    // request to live capture and respect the Mac's normal idle sleep settings.
+    private final class RecordingActivity {
+        private let token = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+            reason: "Real-time screen recording")
+        deinit { ProcessInfo.processInfo.endActivity(token) }
+    }
+    private var activity: RecordingActivity?
+    private var stopped = false {
+        didSet { if stopped { activity = nil } }
+    }
     private var finishing = false
     private var interruption: Error?
     private var timer: DispatchSourceTimer?
@@ -207,6 +218,7 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
         super.init()
         guard writer.startWriting() else { throw writer.error ?? Self.encodingError }
         writer.startSession(atSourceTime: .zero)
+        activity = RecordingActivity()
         quality.preparation = CACurrentMediaTime() - setup
         if options.camera || options.shortcuts {
             let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -350,7 +362,10 @@ final class MovieEncoder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureV
 
     func setPaused(_ paused: Bool, at time: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) {
         queue.async {
+            guard !self.stopped, self.timeline.isPaused != paused else { return }
             self.timeline.setPaused(paused, at: time)
+            guard self.timeline.isPaused == paused else { return }
+            self.activity = paused ? nil : RecordingActivity()
             if paused { self.overlays = VideoOverlays() }
         }
     }

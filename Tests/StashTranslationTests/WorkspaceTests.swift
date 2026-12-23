@@ -473,18 +473,18 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     let card = TranslationCard(workspace: workspace, copy: { _ in }, paste: { _ in }, manage: nil, close: {})
     workspace.request()
     let choice = try #require(workspace.consent)
-    #expect(card.engineIndicator == TranslationStyle.warning)
+    #expect(card.engineSymbol == "exclamationmark.triangle")
     #expect(card.statusIndicator == nil)
     workspace.allow(choice)
     for _ in 0..<40 where workspace.pending { await Task.yield() }
     try #require(workspace.result.complete)
     // The service button marks a remote destination. The footer stays quiet.
-    #expect(card.engineIndicator == TranslationStyle.warning)
+    #expect(card.engineSymbol == "globe")
     #expect(card.statusIndicator == nil)
     workspace.choose("apple")
     for _ in 0..<80 where system.job == nil { await Task.yield() }
     try #require(system.job?.phase == .needsDownload)
-    #expect(card.engineIndicator == TranslationStyle.warning)
+    #expect(card.engineSymbol == "clock")
     #expect(card.statusIndicator == nil)
     workspace.notice = localized("Cancelled. Press Return to retry.", "已取消，按回车可重试。")
     #expect(card.statusIndicator == TranslationStyle.warning)
@@ -822,6 +822,32 @@ private func configured(_ engine: SyntheticEngine, suite: String) -> Translation
     for _ in 0..<80 where workspace.pending { await Task.yield() }
     #expect(workspace.result.complete)
     #expect(workspace.footerStatus == nil)
+}
+
+@MainActor @Test func changingDraftCancelsTheOldPackAndCanSubmitAnotherLanguage() async throws {
+    let suite = UUID().uuidString
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let prefs = TranslationPreferences(defaults: UserDefaults(suiteName: suite)!)
+    let engine = SystemEngine { source, _ in source == Locale.Language(identifier: "de") ? .supported : .installed }
+    let input = TranslationWorkspace(preferences: prefs, text: "Guten Morgen", isSelection: false,
+                                     local: engine) { _, _ in }
+    defer { input.reset() }
+    input.source = "de"
+    input.target = "zh-Hans"
+    input.request()
+    for _ in 0..<80 where engine.job == nil { await Task.yield() }
+    let old = try #require(engine.job)
+    #expect(old.phase == .needsDownload)
+    input.sourceText = "The train leaves at nine tomorrow morning."
+    input.source = "en"
+    #expect(input.hasDraft && !input.pending)
+    input.submit { _ in Issue.record("Draft revision pasted an old result") }
+    for _ in 0..<80 where engine.job == nil || engine.job?.id == old.id { await Task.yield() }
+    let current = try #require(engine.job)
+    #expect(current.id != old.id && current.text == input.sourceText && current.phase == .translating)
+    await engine.perform(current, prepare: {}) { _ in "新译文" }
+    for _ in 0..<80 where input.pending { await Task.yield() }
+    #expect(input.result.text == "新译文")
 }
 
 @MainActor @Test func languagePackConsentAndPreparationUseOnlyTheCurrentJob() async throws {

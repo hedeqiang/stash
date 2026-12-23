@@ -15,21 +15,22 @@ public enum StashTheme {
         })
     }
 
-    public static let canvas = adaptive(0x17191A, 0xEEEFEA)
-    public static let base = adaptive(0x1F2123, 0xF7F7F4)
-    public static let card = adaptive(0x292C2E, 0xFFFFFF)
-    public static let hover = adaptive(0x353A3C, 0xE6E8E5)
-    public static let line = adaptive(0x404547, 0xDADDD8)
-    public static let text = adaptive(0xF2F3EF, 0x242825)
-    public static let muted = adaptive(0xB8BDBB, 0x59625D)
-    public static let accent = adaptive(0xB7CBBB, 0x455F51)
-    public static let onAccent = adaptive(0x1B2B23, 0xFFFFFF)
-    public static let pressed = adaptive(0x9FB5A6, 0x354B40)
-    public static let selected = adaptive(0x343F39, 0xDFE9E1)
-    public static let link = adaptive(0xB6CBE0, 0x435F79)
-    public static let warning = adaptive(0xDEC59E, 0x73572D)
-    public static let danger = adaptive(0xE4B1AB, 0x854442)
-    public static let success = adaptive(0xB2D2B7, 0x416449)
+    // Keep chrome neutral. Use shape, labels and luminance for state changes.
+    public static let canvas = adaptive(0x171717, 0xF6F6F6)
+    public static let base = adaptive(0x202020, 0xFFFFFF)
+    public static let card = adaptive(0x292929, 0xFAFAFA)
+    public static let hover = adaptive(0x323232, 0xEFEFEF)
+    public static let line = adaptive(0x393939, 0xE4E4E4)
+    public static let text = adaptive(0xF3F3F3, 0x202020)
+    public static let muted = adaptive(0xB5B5B5, 0x606060)
+    public static let accent = adaptive(0xFAFAFA, 0x171717)
+    public static let onAccent = adaptive(0x171717, 0xFFFFFF)
+    public static let pressed = adaptive(0xCECECE, 0x414141)
+    public static let selected = adaptive(0x3A3A3A, 0xE5E5E5)
+    public static let link = text
+    public static let warning = text
+    public static let danger = accent
+    public static let success = text
     public static let overlay = adaptive(0xFFFFFF, 0x000000)
 
     public static let titleFont = Font.system(size: 20, weight: .semibold)

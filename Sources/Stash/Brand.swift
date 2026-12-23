@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// The status mark is a monochrome template. The Shelf badge retains the
-/// central cutout and the tile color at both light and dark appearances.
+/// The in-app badge and status mark stay monochrome in both appearances.
 @MainActor
 enum StashBrand {
     private static func vector(_ name: String) -> NSImage? {

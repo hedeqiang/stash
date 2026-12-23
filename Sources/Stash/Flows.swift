@@ -14,8 +14,8 @@ extension App {
             }
         }
         capture.shortcutLabel = { [weak self] mode in
-            guard let self, let action = Action(rawValue: mode.rawValue), !self.shortcuts.conflicts.contains(action) else { return nil }
-            return self.shortcuts.bindings[action]?.label
+            guard let action = Action(rawValue: mode.rawValue) else { return nil }
+            return self?.shortcutLabel(action)
         }
         cloud.share.onOpenSettings = { [weak self] in self?.showSettings(.cloud) }
         cloud.share.onCopy = { [weak self] link in
@@ -120,7 +120,7 @@ extension App {
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .video)
         let seconds = try await asset.load(.duration).seconds
-        guard !tracks.isEmpty, seconds.isFinite, seconds > 0, seconds < Double(Int.max) else {
+        guard !tracks.isEmpty, seconds.isFinite, seconds > 0, seconds.rounded() < Double(Int.max) else {
             throw StorageError(L("The recording has no playable video.", "录屏中没有可播放的视频。"))
         }
         // Keep the duration first. Cards read it from the start of the detail.
@@ -135,7 +135,7 @@ extension App {
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 480, height: 480)
         let image = try? await generator.image(at: .zero).image
-        let duration = Int(seconds)
+        let duration = Int(seconds.rounded())
         let detail = String(format: "%d:%02d · ", duration/60, duration%60) + pixels + "MP4"
         let movie = Entry(kind: .recording, text: L("Recording ", "录屏 ") + Self.timestamp(),
                           source: source, detail: detail)
@@ -204,7 +204,11 @@ extension App {
                 }
                 return
             }
-            if action == .copy { panels.notify(L("Copied", "已复制")); return }
+            if action == .copy {
+                countUse(item)
+                panels.notify(L("Copied", "已复制"))
+                return
+            }
             // The queue lives on the Shelf, whichever window sent the item.
             if (browser ?? model).transfer == .copy {
                 if consumeQueue { model.queue.removeAll { $0 == item.id } }
@@ -313,8 +317,7 @@ extension App {
         }
     }
 
-    /// "Pasted" counts every time Stash hands an item to another app: an
-    /// automatic paste, or a copy that stands in for it without Accessibility.
+    /// One use per successful explicit copy, copy fallback or delivered paste.
     func countUse(_ entry: Entry) {
         do {
             guard var current = try store.item(entry.id) else { return }

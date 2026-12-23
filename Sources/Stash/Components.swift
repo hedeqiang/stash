@@ -5,11 +5,6 @@ typealias Local<Value> = SwiftUI.State<Value>
 typealias Ink = StashTheme
 typealias Primary = StashPrimaryButton
 
-extension StashTheme {
-    // Persisted board colors refer to positions in this array.
-    static let dots = [0x8A9EBA, 0xD3B384, 0x8FB29B, 0xC294A9, 0xA49CC1, 0xCA9177].map(rgb)
-}
-
 // Pointer feedback is independent of keyboard selection and the current drop target.
 private struct SelectionIndicator: ViewModifier {
     let selected: Bool
@@ -146,6 +141,7 @@ struct SearchBar: View {
                     focused = true
                 }
                 .onChange(of: focused) { _, now in
+                    if !inLibrary { model.searchFocused = now }
                     guard now, caretToEnd else { return }
                     caretToEnd = false
                     let key = pendingKey

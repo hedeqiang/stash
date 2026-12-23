@@ -185,3 +185,37 @@ struct ShortcutTests {
     #expect(AboutText.copyright.contains("MIT"))
     #expect(Page.allCases.last == .about)
 }
+
+@MainActor @Test func suggestedCaptureKeysRespectSystemCustomAndDisabledBindings() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let system = [kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7].map {
+        SystemHotKey(code: UInt32($0), modifiers: UInt32(shiftKey | cmdKey))
+    } + [SystemHotKey(code: UInt32(kVK_ANSI_5), modifiers: UInt32(optionKey | shiftKey | cmdKey))]
+    var active = Set<Action>()
+    let keys = Shortcuts(defaults: defaults, register: { action, _ in
+        active.insert(action)
+        return { active.remove(action) }
+    }, system: { system })
+    keys.assign(.record, nil)
+    keys.assign(.scroll, Shortcut.initial(.scroll))
+    keys.assign(.pin, Shortcut(code: UInt32(kVK_ANSI_3), modifiers: UInt32(optionKey | shiftKey | cmdKey), key: "3"))
+    keys.loadBindings()
+    #expect(active.isEmpty && keys.unavailable(.region))
+    #expect(keys.captureAlternatives.map { $0.0 } == [.region])
+    keys.useCaptureAlternatives()
+    #expect(active.isEmpty)
+    keys.start()
+    #expect(!keys.unavailable(.region) && active.contains(.region))
+    #expect(keys.bindings[.region]?.label == "⌥⇧⌘4")
+    #expect(keys.unavailable(.window) && keys.unavailable(.scroll))
+    #expect(keys.bindings[.record] == nil)
+    keys.toggleRecording(.region, in: nil)
+    let blocked = try #require(Shortcut.initial(.region))
+    #expect(!keys.record(blocked))
+    #expect(keys.recording == .region && keys.warning != nil)
+    keys.recording = nil
+    keys.reset(.region)
+    #expect(keys.unavailable(.region))
+}

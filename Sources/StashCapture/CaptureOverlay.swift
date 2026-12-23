@@ -502,11 +502,19 @@ enum CaptureDecoration {
     }
     static let surface = dark(.captureSurface)
     static let highlight = dark(.captureAccent)
-    static let red = dark(.captureRecording)
+    static let recordingInk = dark(.captureRecording)
     static let paused = dark(.capturePaused)
-    private static let recordingHint = red
     private static let windowFill = highlight.withAlphaComponent(0.28)
-    private static let windowOutline = highlight
+
+    // The background may be solid white or black, including during a live recording.
+    private static func outline(_ path: NSBezierPath, width: CGFloat, ink: NSColor? = nil) {
+        surface.setStroke()
+        path.lineWidth = width + 2
+        path.stroke()
+        (ink ?? highlight).setStroke()
+        path.lineWidth = width
+        path.stroke()
+    }
 
     // Flipped view coordinates. The size label sits above the selection.
     private static let labelHeight: CGFloat = 30
@@ -529,7 +537,7 @@ enum CaptureDecoration {
         let path = NSBezierPath(rect: bounds)
         path.windingRule = .evenOdd
         if !area.isEmpty { path.appendRect(area) }
-        NSColor(srgbRed: 0.08, green: 0.095, blue: 0.13, alpha: 0.53).setFill()
+        NSColor(white: 0.09, alpha: 0.53).setFill()
         path.fill()
     }
 
@@ -545,18 +553,14 @@ enum CaptureDecoration {
         let path = NSBezierPath(roundedRect: area, xRadius: 10, yRadius: 10)
         windowFill.setFill()
         path.fill()
-        windowOutline.setStroke()
-        path.lineWidth = 3
-        path.stroke()
+        outline(path, width: 3)
         if let note { label(note.0, hint: note.1, relativeTo: area, in: bounds, centered: true, middle: true) }
     }
 
     /// Full-screen mode marks the whole display with an inset accent border.
     static func display(bounds: CGRect, note: (String, String)?) {
         let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 7.5, dy: 7.5), xRadius: 6, yRadius: 6)
-        highlight.setStroke()
-        border.lineWidth = 3
-        border.stroke()
+        outline(border, width: 3)
         if let note { label(note.0, hint: note.1, relativeTo: bounds, in: bounds, centered: true, middle: true) }
     }
 
@@ -565,10 +569,7 @@ enum CaptureDecoration {
                           dragging: Bool = false) {
         shade(bounds, outside: area)
         if !area.isEmpty {
-            (recording ? red : NSColor.white).setStroke()
-            let outline = NSBezierPath(rect: area)
-            outline.lineWidth = 1.5
-            outline.stroke()
+            outline(NSBezierPath(rect: area), width: 1.5, ink: recording ? recordingInk : .white)
             for (index, point) in handles.enumerated() {
                 // Mid-edge handles remain available without covering the content at rest.
                 if index % 2 == 1, pointer.map({ hypot($0.x - point.x, $0.y - point.y) > 14 }) ?? true { continue }
@@ -583,7 +584,7 @@ enum CaptureDecoration {
             let hint = dragging ? local("Drag to select", "拖动选区")
                 : "↩ \(action)  ·  " + local("double-click", "双击")
             label(note?.0 ?? size, hint: note?.1 ?? hint, relativeTo: area, in: bounds,
-                  tint: recording ? recordingHint : highlight)
+                  tint: recording ? recordingInk : highlight)
         } else {
             let hint = local("Drag to select  ·  Arrows to move  ·  ⌥ Arrows to resize",
                              "拖动选区  ·  方向键移动  ·  ⌥ 方向键调整大小")
@@ -595,19 +596,16 @@ enum CaptureDecoration {
     /// Scrolling capture strokes just outside the area, so the border never covers captured content.
     static func scrollOutline(_ area: CGRect) {
         let border = NSBezierPath(roundedRect: area.insetBy(dx: -2, dy: -2), xRadius: 3, yRadius: 3)
-        border.lineWidth = 2
-        highlight.setStroke()
-        border.stroke()
+        outline(border, width: 2)
     }
 
     /// The live indicator only outlines the area. Nothing dims the screen, so the menu bar,
     /// Dock and other windows stay usable. `top` is the menu bar height, which the label never covers.
     static func recording(bounds: CGRect, area: CGRect, pixels: CGSize, fps: Int, paused: Bool, top: CGFloat = 0) {
-        let color = paused ? Self.paused : red
-        color.setStroke()
-        let border = NSBezierPath(roundedRect: area.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5)
-        border.lineWidth = 2
-        border.stroke()
+        let color = paused ? Self.paused : recordingInk
+        let border = NSBezierPath(roundedRect: area.insetBy(dx: 2, dy: 2), xRadius: 5, yRadius: 5)
+        if paused { border.setLineDash([8, 6], count: 2, phase: 0) }
+        outline(border, width: 2, ink: color)
         // The control bar shows the state too, so the label is omitted when it cannot sit above the area.
         guard recordingLabelFits(above: area, top: top) else { return }
         let status = paused ? local("PAUSED", "已暂停") : "REC"

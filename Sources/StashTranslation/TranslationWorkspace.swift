@@ -140,8 +140,11 @@ final class TranslationWorkspace {
         didSet {
             guard sourceText != oldValue else { return }
             automaticLanguage = TranslationRequest.detect(sourceText)
-            // Revising typed text makes the shown result stale. Return translates again.
-            if isInput && !editing && !sourceText.isEmpty { editing = true }
+            // Retire both lanes, including pending downloads and consent for the old text.
+            if isInput && !editing {
+                reset()
+                editing = true
+            }
             if editing { notice = nil }
         }
     }
@@ -267,10 +270,11 @@ final class TranslationWorkspace {
     /// The first Return submits the draft. Only a later, deliberate Return
     /// can paste a completed result. Never let Return approve a destination.
     func submit(paste: (String) -> Void) {
-        guard checkSource(), !pending, consent == nil else { return }
+        guard checkSource(), !pending, consent == nil,
+              !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if result.complete, !editing {
             paste(result.text)
-        } else if !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        } else {
             request()
         }
     }

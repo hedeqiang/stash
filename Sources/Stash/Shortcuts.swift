@@ -111,16 +111,46 @@ struct SystemHotKey: Equatable {
         return systemKeys.contains { $0.matches(shortcut) }
     }
 
-    func start() {
+    func unavailable(_ action: Action) -> Bool {
+        conflicts.contains(action) || usedByMacOS(action)
+    }
+
+    /// Offer a consistent alternative for factory capture keys only. Never
+    /// overwrite a custom binding or a deliberate disable, even on first run.
+    var captureAlternatives: [(Action, Shortcut)] {
+        let actions: [Action] = [.display, .region, .window, .scroll, .record]
+        return actions.compactMap { action in
+            guard defaults.data(forKey: "shortcut." + action.rawValue) == nil,
+                  unavailable(action), var key = bindings[action] else { return nil }
+            key.modifiers |= UInt32(optionKey)
+            guard !systemKeys.contains(where: { $0.matches(key) }),
+                  duplicate(of: key, except: action) == nil else { return nil }
+            return (action, key)
+        }
+    }
+
+    func useCaptureAlternatives() {
+        refreshSystemKeys()
+        for (action, key) in captureAlternatives { assign(action, key) }
+    }
+
+    /// Preview the actual keys during onboarding without registering global shortcuts.
+    func loadBindings() {
         guard !started else { return }
-        if register == nil { installHandler() }
-        started = true
         refreshSystemKeys()
         for action in Action.allCases {
             let data = defaults.data(forKey: "shortcut." + action.rawValue)
             let shortcut = data.flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) }
             bind(action, data == nil ? Shortcut.initial(action) : shortcut)
         }
+    }
+
+    func start() {
+        guard !started else { return }
+        loadBindings()
+        if register == nil { installHandler() }
+        started = true
+        resume()
     }
 
     private func installHandler() {
@@ -222,6 +252,11 @@ struct SystemHotKey: Equatable {
     @discardableResult
     func record(_ shortcut: Shortcut) -> Bool {
         guard let action = recording else { return false }
+        if systemKeys.contains(where: { $0.matches(shortcut) }) {
+            warning = L("macOS uses \(shortcut.label). Try another shortcut.",
+                        "macOS 已使用 \(shortcut.label)，请换一个快捷键。")
+            return false
+        }
         if let other = duplicate(of: shortcut, except: action) {
             warning = L("\(shortcut.label) is used for “\(other.label)”. Try another.",
                         "\(shortcut.label) 已用于「\(other.label)」，请换一个。")
@@ -265,6 +300,27 @@ struct SystemHotKey: Equatable {
     }
 }
 
+struct CaptureShortcutSuggestion: View {
+    @ObservedObject var shortcuts: Shortcuts
+
+    var body: some View {
+        let alternatives = shortcuts.captureAlternatives
+        if !alternatives.isEmpty {
+            let keys = alternatives.map { $0.1.label }.joined(separator: "  ")
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L("Some capture shortcuts are in use.", "部分截图或录屏快捷键已被占用。"))
+                    Text(keys).font(Ink.detailFont).foregroundStyle(Ink.muted)
+                }
+                Spacer(minLength: 4)
+                Button(L("Use these keys", "使用建议键")) { shortcuts.useCaptureAlternatives() }
+                    .fixedSize().disabled(shortcuts.recording != nil)
+            }.font(Ink.bodyFont)
+            .help(alternatives.map { $0.0.label + "  " + $0.1.label }.joined(separator: "\n"))
+        }
+    }
+}
+
 struct ShortcutSettings: View {
     @ObservedObject var shortcuts: Shortcuts
 
@@ -282,6 +338,9 @@ struct ShortcutSettings: View {
             Section {
                 Text(L("Click a shortcut, then press a combination with ⌘, ⌥ or ⌃. Esc cancels.", "点击快捷键后按下含 ⌘、⌥ 或 ⌃ 的组合，Esc 取消。"))
                     .font(Ink.detailFont).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            if !shortcuts.captureAlternatives.isEmpty {
+                Section { CaptureShortcutSuggestion(shortcuts: shortcuts) }
             }
             if let warning = shortcuts.warning {
                 Section {

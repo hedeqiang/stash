@@ -332,19 +332,19 @@ final class Panels {
             self?.pins[item.id]?.alphaValue = value
             self?.pins[item.id]?.ignoresMouseEvents = through
         } close: { [weak self] in self?.closePin(item.id) }, size: size, radius: 12)
-        pinStates[item.id] = state
         panel.isMovableByWindowBackground = true
         panel.setFrameOrigin(CGPoint(x: frame.midX - size.width/2, y: frame.midY - size.height/2))
-        setPin(panel, for: item.id)
+        setPin(panel, for: item.id, state: state)
         watchPinModifiers()
         panel.orderFrontRegardless()
         // Key straight away, so the Esc and ⌘W its close button promises work before any click.
         panel.makeKey()
     }
 
-    func setPin(_ panel: FloatingPanel, for id: UUID) {
+    func setPin(_ panel: FloatingPanel, for id: UUID, state: PinState = PinState()) {
         unpin(id)
         pins[id] = panel
+        pinStates[id] = state
     }
 
     func discard(_ ids: Set<UUID>) {
@@ -740,7 +740,7 @@ struct StatusSheet: View {
         scrolls = ideal > availableHeight
         var thumbnails = [UUID: NSImage]()
         for entry in choices.recent where entry.kind.isPicture || entry.kind == .recording {
-            thumbnails[entry.id] = NSImage(contentsOf: store.url(entry, "thumb.png"))
+            thumbnails[entry.id] = store.thumbnail(for: entry)
         }
         images = thumbnails
     }

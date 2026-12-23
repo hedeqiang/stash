@@ -315,7 +315,7 @@ struct RecordingQualityView: View {
     }
 }
 
-private enum PreviewStyle {
+enum PreviewStyle {
     static let background = StashTheme.canvas
     static let sidebar = StashTheme.base
     static let line = StashTheme.line
@@ -330,11 +330,11 @@ private enum PreviewStyle {
     static let icon = StashTheme.text
 
     static func clock(_ seconds: Double, fraction: Bool = false) -> String {
-        let value = max(0, seconds)
-        let whole = Int(value)
+        let scale = fraction ? 10 : 1
+        let ticks = Int((max(0, seconds) * Double(scale)).rounded())
+        let whole = ticks / scale
         let base = String(format: "%d:%02d", whole / 60, whole % 60)
-        guard fraction else { return base }
-        return base + String(format: ".%d", min(9, Int((value - Double(whole)) * 10)))
+        return fraction ? base + ".\(ticks % 10)" : base
     }
 }
 

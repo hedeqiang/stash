@@ -63,7 +63,7 @@ private struct IgnoredAppRow: View {
         let app = Self.resolve(id)
         HStack(spacing: 10) {
             Group {
-                if let icon = app?.icon { Image(nsImage: icon).resizable() }
+                if let icon = app?.icon { Image(nsImage: icon).resizable().grayscale(1) }
                 else { Image(systemName: "app.dashed").font(.system(size: 18)).foregroundStyle(Ink.muted) }
             }.frame(width: 24, height: 24).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
@@ -594,6 +594,7 @@ struct PermissionRow: View {
 
 struct Welcome: View {
     @ObservedObject var permissions = PermissionState()
+    var shortcuts: Shortcuts? = nil
     @Local var stage = 0
     /// "Keep history off" still walks through the permission steps.
     @Local var keepHistory = true
@@ -649,6 +650,7 @@ struct Welcome: View {
                     .padding(.horizontal, 15).padding(.vertical, 6)
                     .background(Ink.card, in: RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
+                if stage == 1, let shortcuts { CaptureShortcutSuggestion(shortcuts: shortcuts) }
             }
             Spacer(minLength: 0)
             HStack(spacing: 12) {

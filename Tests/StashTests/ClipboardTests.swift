@@ -53,13 +53,13 @@ import Testing
 }
 
 @Test func verificationCodeHeuristicNeedsAStandaloneNumberOrContext() {
-    for value in ["0042", "12345", " 012345\n", "1234567", "01234567", "123 456", "１２３４５６",
+    for value in ["您的校驗碼為 123456", "Verification code: 12 34 56", "0042", "12345", " 012345\n", "1234567", "01234567", "123 456", "１２３４５６",
                   "123-456", "【示例】您的验证码是 093841，请勿转发。", "驗證碼：123456", "动态口令：888888",
                   "Your verification code is A7F92B.", "435 286 is your sign-in code.", "OTP: 012345", "Your code is 123456",
                   "Your one-time password is 456123.", "2FA code: 901234"] {
         #expect(ClipboardValue.looksLikeVerificationCode(value))
     }
-    for value in ["", "123", "123456789", "订单号 345678", "第 2026 年", "2026-12-21", "Order ID 435281",
+    for value in ["", "123", "123456789", "订单号 345678", "订单号 12 34 56", "12 34 56", "第 2026 年", "2026-12-21", "Order ID 435281",
                   "#123456", "#5B8DEF", "A7F92B", "https://example.com/123456", "otp", "2FA enabled",
                   "验证码已过期", "Security code not found", "OTP: 123456789", "git switch -c ticket-123456",
                   String(repeating: "x", count: 2049) + " OTP 123456"] {

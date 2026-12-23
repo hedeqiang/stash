@@ -17,7 +17,7 @@ struct PinboardChoices: View {
 
     var body: some View {
         ForEach(model.boards) { board in
-            Toggle(board.name, isOn: Binding(get: { items.allSatisfy { $0.boards.contains(board.id) } }, set: { on in
+            Toggle(model.boardLabel(board), isOn: Binding(get: { items.allSatisfy { $0.boards.contains(board.id) } }, set: { on in
                 model.modify(all: items) { entry in
                     if on { entry.boards.insert(board.id) } else { entry.boards.remove(board.id) }
                 }
@@ -26,6 +26,12 @@ struct PinboardChoices: View {
         if !model.boards.isEmpty { Divider() }
         Button(L("New pinboard…", "新建固定板…")) { model.startBoard(pinning: items, inLibrary: inLibrary) }
     }
+}
+
+extension Board {
+    // Preserve the six existing color indices on disk and in iCloud.
+    static let symbols = ["pin", "bookmark", "star", "flag", "briefcase", "folder"]
+    var symbol: String { Self.symbols[max(0, color) % Self.symbols.count] }
 }
 
 struct BoardEdit: View {
@@ -37,14 +43,19 @@ struct BoardEdit: View {
         VStack(alignment: .leading, spacing: 18) {
             Text(L("Pinboard", "固定板")).font(Ink.headingFont)
             TextField(L("Name", "名称"), text: $board.name).textFieldStyle(.roundedBorder)
+            if let message = model.boardNameError(board) {
+                Label(message, systemImage: "exclamationmark.triangle").font(Ink.detailFont)
+            }
             HStack {
-                ForEach(Ink.dots.indices, id: \.self) { i in
+                ForEach(Board.symbols.indices, id: \.self) { i in
+                    let selected = board.symbol == Board.symbols[i]
                     Button { board.color = i } label: {
-                        Circle().fill(Ink.dots[i]).frame(width: 24, height: 24)
-                            .overlay { if board.color == i { Image(systemName: "checkmark").foregroundStyle(.black) } }
-                            .frame(width: 28, height: 28).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel(L("Color ", "颜色 ") + "\(i + 1)")
-                        .accessibilityAddTraits(board.color == i ? .isSelected : [])
+                        Image(systemName: Board.symbols[i]).frame(width: 32, height: 30)
+                            .foregroundStyle(selected ? Ink.onAccent : Ink.text)
+                            .background(selected ? Ink.accent : Ink.card, in: RoundedRectangle(cornerRadius: 7))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
             HStack {
@@ -56,7 +67,7 @@ struct BoardEdit: View {
                 Spacer()
                 Button(L("Cancel", "取消")) { model.editingBoard = nil }.keyboardShortcut(.cancelAction)
                 Button(L("Save", "保存")) { model.board(board) }.keyboardShortcut(.defaultAction)
-                    .buttonStyle(Primary()).disabled(board.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .buttonStyle(Primary()).disabled(board.trimmedName.isEmpty || model.boardNameError(board) != nil)
             }
         }.font(Ink.bodyFont).padding(24).frame(width: 336).foregroundStyle(Ink.text).background(Ink.base).tint(Ink.accent)
         .alert(L("Delete “\(board.name)”?", "删除「\(board.name)」？"),
@@ -86,7 +97,7 @@ struct BoardChip: View {
     }
     var body: some View {
         Button(action: choose) { label }.buttonStyle(HoverButton())
-            .help(board?.name ?? L("Inbox", "收件箱"))
+            .help(board.map(model.boardLabel) ?? L("Inbox", "收件箱"))
             .stashSelection(chosen)
             .contextMenu { if let board { Button(L("Edit pinboard…", "编辑固定板…")) { model.startBoard(board, inLibrary: inLibrary) } } }
             .onChange(of: targeted) { _, value in targetChanged(value) }
@@ -101,9 +112,9 @@ struct BoardChip: View {
 
     private var label: some View {
         HStack(spacing: 6) {
-            if let board { Circle().fill(Ink.dots[board.color % Ink.dots.count]).frame(width: 8, height: 8) }
+            if let board { Image(systemName: board.symbol).frame(width: 18).accessibilityHidden(true) }
             else { Image(systemName: "tray") }
-            Text(board?.name ?? L("Inbox", "收件箱")).lineLimit(1)
+            Text(board.map(model.boardLabel) ?? L("Inbox", "收件箱")).lineLimit(1)
                 .frame(maxWidth: inLibrary ? nil : 185, alignment: .leading)
             if inLibrary {
                 Spacer(minLength: 0)

@@ -53,6 +53,9 @@ struct Entry: Identifiable, Codable, Equatable {
         return fields.joined(separator: " ").lowercased()
     }
     var title: String {
+        if kind == .file, let path = text.split(maxSplits: 1, whereSeparator: \.isNewline).first {
+            return URL(fileURLWithPath: String(path)).lastPathComponent
+        }
         // A grid can ask for this several times per card. Never split the whole clipboard payload.
         let first = text.drop(while: \.isNewline).prefix(96).prefix(while: { !$0.isNewline })
         return first.isEmpty ? kind.title : String(first)
@@ -63,6 +66,12 @@ struct Board: Codable, Identifiable, Hashable {
     var id = UUID()
     var name: String
     var color: Int
+
+    var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    func hasSameName(as other: Board) -> Bool {
+        trimmedName.localizedCaseInsensitiveCompare(other.trimmedName) == .orderedSame
+    }
 }
 
 struct StorageError: LocalizedError {
@@ -75,6 +84,12 @@ final class History {
     @MainActor lazy var linkPreviews = LinkPreviews()
     var didDelete: ((Set<UUID>) -> Void)?
     let root: URL
+    private let thumbnails: NSCache<NSUUID, NSImage> = {
+        let cache = NSCache<NSUUID, NSImage>()
+        cache.countLimit = 128
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
     private var db: OpaquePointer?
     private var needsCheckpoint = false
     private let files = FileManager.default
@@ -361,6 +376,19 @@ final class History {
         directory(e.id).appendingPathComponent(name ?? e.displayFile)
     }
 
+    // Keep repeated grid layouts off disk. Edits and downloads install media through
+    // importMedia, which invalidates the previous image only after commit.
+    func thumbnail(for entry: Entry) -> NSImage? {
+        let key = entry.id as NSUUID
+        if let image = thumbnails.object(forKey: key) { return image }
+        guard let image = NSImage(contentsOf: url(entry, "thumb.png")) else { return nil }
+        if let rep = image.representations.first, (1...1024).contains(rep.pixelsWide),
+           (1...1024).contains(rep.pixelsHigh) {
+            thumbnails.setObject(image, forKey: key, cost: rep.pixelsWide * rep.pixelsHigh * 4)
+        }
+        return image
+    }
+
     static func digest(_ entry: Entry, payload: Data?) -> String {
         var hash = SHA256()
         for field in [entry.kind.rawValue, entry.text, entry.original] {
@@ -486,7 +514,7 @@ final class History {
     /// Saves the board and adds every listed item to it, or changes nothing.
     func save(_ board: Board, pinning entryIDs: [UUID]) throws {
         try transaction {
-            try run("INSERT OR REPLACE INTO boards VALUES(?,?)", [board.id.uuidString, try encoder.encode(board)])
+            try run("INSERT INTO boards(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", [board.id.uuidString, try encoder.encode(board)])
             for entryID in entryIDs {
                 guard var entry = try item(entryID) else {
                     throw StorageError(L("This item is no longer available.", "此条目已被删除。"))
@@ -602,6 +630,7 @@ final class History {
             try recoverImports()
             throw error
         }
+        thumbnails.removeObject(forKey: entry.id as NSUUID)
         try recoverImports()
     }
 
@@ -682,6 +711,7 @@ final class History {
             if !staged.isEmpty { try recoverMedia() }
             throw error
         }
+        for id in ids { thumbnails.removeObject(forKey: id as NSUUID) }
         didDelete?(ids)
         // Never stop cleaning other entries because one directory is temporarily locked.
         for path in staged { try? files.removeItem(at: path) }
