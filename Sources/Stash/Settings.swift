@@ -47,33 +47,32 @@ enum IgnoredApps {
 private struct IgnoredAppRow: View {
     let id: String
     let remove: () -> Void
-    @MainActor private static var cache: [String: (name: String, icon: NSImage)?] = [:]
+    @MainActor private static var cache: [String: String?] = [:]
 
-    @MainActor private static func resolve(_ id: String) -> (name: String, icon: NSImage)? {
+    @MainActor private static func displayName(_ id: String) -> String? {
         if let cached = cache[id] { return cached }
         let found = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { url in
-            (name: FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: ""),
-             icon: NSWorkspace.shared.icon(forFile: url.path))
+            FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
         }
         cache[id] = found
         return found
     }
 
     var body: some View {
-        let app = Self.resolve(id)
+        let name = Self.displayName(id)
         HStack(spacing: 10) {
-            Group {
-                if let icon = app?.icon { Image(nsImage: icon).resizable().grayscale(1) }
-                else { Image(systemName: "app.dashed").font(.system(size: 18)).foregroundStyle(Ink.muted) }
-            }.frame(width: 24, height: 24).accessibilityHidden(true)
+            // Drawing a workspace icon can wait synchronously on IconServices during layout.
+            Image(systemName: name == nil ? "app.dashed" : "app")
+                .font(.system(size: 18)).foregroundStyle(Ink.muted)
+                .frame(width: 24, height: 24).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(app?.name ?? id).lineLimit(1)
-                if app != nil {
+                Text(name ?? id).lineLimit(1)
+                if name != nil {
                     Text(id).font(Ink.metaFont).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
                 }
             }
             Spacer()
-            Symbol("minus.circle", L("Remove \(app?.name ?? id)", "移除 \(app?.name ?? id)"), remove)
+            Symbol("minus.circle", L("Remove \(name ?? id)", "移除 \(name ?? id)"), remove)
         }.accessibilityElement(children: .contain)
     }
 }
